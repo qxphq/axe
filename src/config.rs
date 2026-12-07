@@ -134,20 +134,7 @@ pub fn path() -> PathBuf {
 
 const EXAMPLE: &str = r#"{
   "providers": {
-    "local": {
-      "base_url": "http://llm.local:8000/v1"
-    },
     "deepseek": {
-      "base_url": "https://api.deepseek.com",
-      "api_key_env": "DEEPSEEK_API_KEY"
-    },
-    "opencode-go": {
-      "base_url": "https://opencode.ai/inference/go/openai/v1",
-      "models_url": "https://opencode.ai/inference/go/v1/models",
-      "api_key_env": "OPENCODE_API_KEY",
-      "session_header": "x-opencode-session"
-    },
-    "deepseek-thinking": {
       "base_url": "https://api.deepseek.com",
       "api_key_env": "DEEPSEEK_API_KEY",
       "thinking": {
@@ -156,9 +143,14 @@ const EXAMPLE: &str = r#"{
         "medium": {"reasoning_effort": "medium"},
         "high": {"reasoning_effort": "high"}
       }
+    },
+    "opencode-go": {
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "models_url": "https://opencode.ai/inference/go/v1/models",
+      "api_key_env": "OPENCODE_API_KEY",
+      "session_header": "x-opencode-session"
     }
   },
-  "model": "local/qwen3.8-flash-next-chat",
   "explore_by_default": true,
   "explore_commands": [],
   "search": {
@@ -591,8 +583,11 @@ mod tests {
     fn example_config_parses() {
         let v: Value = serde_json::from_str(EXAMPLE).unwrap();
         let cfg = parse_value(&v).unwrap();
-        assert!(cfg.providers.len() >= 3);
-        assert_eq!(cfg.model.as_deref(), Some("local/qwen3.8-flash-next-chat"));
+        assert!(cfg.providers.len() >= 2);
+        assert_eq!(
+            cfg.model, None,
+            "no seed: the first model a provider lists wins"
+        );
         assert!(cfg.explore_by_default);
         assert!(cfg
             .providers
@@ -941,7 +936,7 @@ mod tests {
             assert_eq!(mode, 0o600, "it can hold keys, so only its owner reads it");
             // The example parses, so the next run is a config like any other.
             let cfg = load().unwrap();
-            assert!(cfg.providers.len() >= 3);
+            assert!(cfg.providers.len() >= 2);
         });
     }
 
