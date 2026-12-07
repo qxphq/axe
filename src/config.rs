@@ -26,7 +26,7 @@ pub struct ProviderConfig {
     /// A body field that carries the same id, for a provider that routes its
     /// cache by it (`prompt_cache_key`).
     pub session_field: Option<String>,
-    /// Tokens an answer may take: `None` is the default, `Some(0)` no ceiling.
+    /// Tokens an answer may take: `None` or `Some(0)` sends no ceiling.
     pub max_tokens: Option<u64>,
     /// The field `max_tokens` travels in: `max_tokens` unless a provider wants
     /// OpenAI's `max_completion_tokens`.
@@ -38,12 +38,9 @@ pub struct ProviderConfig {
     pub thinking: Vec<(String, Value)>,
 }
 
-/// What an answer may take when the provider says nothing: pi's default, and
-/// enough for any answer this REPL shows. `0` turns the ceiling off.
-pub const MAX_TOKENS: u64 = 16_384;
-
 /// Tokens kept in reserve below the window before a session compacts on its
-/// own — pi's default. A window with less than half of it to spare uses half.
+/// own — pi's default, widened to a provider's larger `max_tokens`. A window
+/// with less than half of it to spare uses half.
 pub const COMPACT_RESERVE: u64 = 16_384;
 
 /// Tokens of the newest conversation `/compact` keeps verbatim beside the

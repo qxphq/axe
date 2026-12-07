@@ -212,8 +212,7 @@ fn request_body(provider: &Provider, level: Option<&str>, ceiling: bool) -> Valu
         return body;
     };
     if ceiling {
-        let tokens = provider.cfg.max_tokens.unwrap_or(config::MAX_TOKENS);
-        if tokens > 0 {
+        if let Some(tokens) = provider.cfg.max_tokens.filter(|tokens| *tokens > 0) {
             let field = provider
                 .cfg
                 .max_tokens_field
@@ -1348,16 +1347,20 @@ impl Session {
     }
 
     /// Whether the next request would leave the answer no room: pi's trigger,
-    /// measured where it can be and estimated where it cannot. No window
-    /// reported, no trigger; a window smaller than the reserve keeps half of it
-    /// free instead, so a small model is not compacted on every turn. `line`
+    /// measured where it can be and estimated where it cannot. The reserve is
+    /// `COMPACT_RESERVE`, or the provider's `max_tokens` when that is larger;
+    /// with no ceiling the provider's own default is unknown, so the reserve
+    /// is a guess. No window reported, no trigger; a window smaller than the
+    /// reserve keeps half of it free instead, so a small model is not
+    /// compacted on every turn. `line`
     /// is the request about to be sent: it is not in the history yet, so it is
     /// not summarized, but it travels with the request and counts.
     fn over_threshold(&self, line: &str) -> bool {
         let Some(window) = self.context() else {
             return false;
         };
-        let reserve = config::COMPACT_RESERVE.min(window / 2);
+        let ceiling = self.providers[self.provider].cfg.max_tokens.unwrap_or(0);
+        let reserve = config::COMPACT_RESERVE.max(ceiling).min(window / 2);
         let line = weight(&json!({ "role": "user", "content": line })) / 4;
         self.messages.answered() && self.used_tokens() + line + reserve > window
     }
@@ -1658,9 +1661,9 @@ impl Session {
         screen: &mut ui::Screen,
     ) -> Result<Vec<String>, String> {
         let started = Instant::now();
-        // pi's trigger: within the reserve of the window, the answer has
+        // pi's trigger: within the reserve of the window, the answer likely has
         // nowhere to go, so the session is summarized before the request rather
-        // than after the provider refused it. The user's line is not in the
+        // than after the provider refused or cut it. The user's line is not in the
         // history yet, so it is not part of what gets summarized.
         let mut pending = Vec::new();
         if self.over_threshold(input) {
@@ -3685,15 +3688,14 @@ mod tests {
         assert!(!body.contains("max_tokens"), "{body}");
     }
 
-    /// pi's ceiling: an answer gets `max_tokens` unless the provider config
-    /// says otherwise, under the field name the provider reads; a summary
-    /// request stays uncapped on purpose.
+    /// A turn is uncapped unless the provider config sets `max_tokens`, which
+    /// travels under the field name the provider reads; a summary request
+    /// stays uncapped whatever the config says.
     #[test]
-    fn a_turn_carries_the_answer_ceiling_and_a_summary_does_not() {
+    fn a_turn_carries_only_a_configured_ceiling_and_a_summary_none() {
         let provider = test_provider();
         let turn = request_body(&provider, None, true);
-        assert_eq!(turn["max_tokens"], json!(config::MAX_TOKENS));
-        // The thinking level is merged on top, so a level can move the ceiling.
+        assert!(turn.get("max_tokens").is_none(), "{turn}");
         let mut tuned = test_provider();
         tuned.cfg.max_tokens = Some(4096);
         tuned.cfg.max_tokens_field = Some("max_completion_tokens".into());
@@ -3744,8 +3746,8 @@ mod tests {
 
     /// pi's trigger: within the reserve of the window there is no room for the
     /// answer, so the session compacts before the request, not after it was
-    /// refused. Without a window, or without an answer to summarize, it does
-    /// not fire.
+    /// refused. A configured ceiling larger than the reserve widens it.
+    /// Without a window, or without an answer to summarize, it does not fire.
     #[test]
     fn the_compaction_trigger_fires_only_near_the_window() {
         let server = Server::new(vec![sse(&[
@@ -3757,6 +3759,13 @@ mod tests {
         assert!(!session.over_threshold(""), "nothing to summarize yet");
         session.record(json!({ "role": "assistant", "content": "an answer" }));
         assert!(!session.over_threshold(""), "the history is small");
+        // A ceiling larger than the reserve is the room the answer needs.
+        session.used = Some(150_000);
+        session.used_bytes = session.messages.bytes();
+        assert!(!session.over_threshold(""), "16K reserve fits");
+        session.providers[0].cfg.max_tokens = Some(64_000);
+        assert!(session.over_threshold(""), "64K ceiling does not");
+        session.providers[0].cfg.max_tokens = None;
         // Within the reserve of the window: no room for the answer.
         session.providers[0].models[0].context = Some(8_192);
         session.used = Some(8_000);
