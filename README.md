@@ -91,7 +91,7 @@ A provider entry describes the differences between servers, never code paths:
 | `models_url` | where the model list lives, when not `base_url` + `/models` |
 | `session_header` | header that must carry a stable session id |
 | `session_field` | body field that carries the same id, for a provider that routes its cache by it (`prompt_cache_key`) |
-| `max_tokens` | tokens an answer may take; `16384` unless set, `0` for no ceiling |
+| `max_tokens` | tokens an answer may take; unset or `0` sends none, so the provider's default applies |
 | `max_tokens_field` | the field that ceiling travels in (`max_tokens`, or `max_completion_tokens`) |
 | `store` | whether the provider may retain the request (`false` opts out) |
 | `thinking` | level name → object merged into the request body |
