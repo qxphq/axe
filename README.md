@@ -76,7 +76,7 @@ pick in one directory is state, not config, and so is `/model -g`'s default.
 | `explore_by_default` | start sessions in explore mode; default `true` |
 | `explore_commands` | program names explore mode may also run, looked up on `PATH` ([Modes](#modes)) |
 | `search.brave` | Brave token via `api_key_env`; unset → DuckDuckGo |
-| `thinking` | default level per `provider/id` for a fresh directory |
+| `thinking` | default level per `provider/id` for a directory that pins none |
 | `system` | text appended to the built-in prompt |
 | `agents` | extra instructions file; `~/` expands, relative to the config |
 | `skills` | extra skill directories or `SKILL.md` files |
@@ -368,7 +368,7 @@ path with a space in it is not completed.
 | --- | --- |
 | `/model [id]` | switch to a model; bare, a chooser over every provider's models, narrowed by typing; without a terminal it only lists |
 | `/model -g [id]` | set the global default: the model a directory that pins none starts on; same chooser; the directory's own choice is dropped so it follows |
-| `/thinking [level]` | show or set the thinking level; bare, a chooser over the levels the provider configures |
+| `/thinking [-g] [level]` | show or set the thinking level; bare, a chooser over the levels the provider configures; `-g` sets the default a directory that remembers none follows, and drops this directory's own level for the model |
 | `/thoughts` | show or hide the model's reasoning |
 | `/explore` | toggle explore mode (also Shift+Tab); the line it prints says what the model may do now |
 | `/new` | start a new session, naming the one it left, clearing the screen, and turning explore mode back on |
@@ -522,8 +522,9 @@ directory with every byte outside `[A-Za-z0-9._-]` written as `%XX` — so
 | `sessions/<id>.jsonl.gz` | a body older than the 30 most recent, gzipped |
 
 `$XDG_STATE_HOME/axe/default.json` (or `~/.local/state/axe/default.json`)
-holds the global default model: what `/model -g` writes, and what a directory
-whose `state.json` names no model follows, before the config's `model`.
+holds the global defaults: what `/model -g` and `/thinking -g` write, and what a
+directory whose `state.json` names no model follows, before the config's `model`
+and `thinking`.
 
 Directories are `0700` and files `0600`: a session is plaintext, readable by
 its owner only. With neither `XDG_STATE_HOME` nor `HOME` set, axe says so at
