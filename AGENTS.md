@@ -337,6 +337,8 @@ invariants a change must not break.
   and a change there pushes the mode note, restarts the MCP servers and runs
   every later call under it. A flip no boundary reached is taken when the turn
   ends; two flips are none. `/explore` typed mid-turn is a command and waits.
+  `/thoughts` waits too, for its notice and its write, but it is display, not
+  history: its flip reaches the sink at once, and `↑` taking it back undoes it.
 - Sessions: `<id>.json` is the mutable sidecar; `<id>.jsonl` is append-only; bodies
   older than `sessions::KEEP` are gzipped. The sidecar stays readable, so listing
   and search work without unpacking. A compacted body carries a marked summary,
