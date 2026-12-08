@@ -434,7 +434,8 @@ still works. `↑` takes them all back into the prompt, in order and above
 whatever was typed, and empties the queue: a line the turn has already read
 cannot be called back, and its echo stays in the transcript. A command
 (`/model`, `/sessions`, `!cmd`) needs the prompt and the session, so it waits
-for the turn to end.
+for the turn to end. `/thoughts` waits too, for its notice, but the reasoning
+still streaming is shown or hidden from the next chunk on.
 
 Interrupting takes two presses — for a turn, a `!cmd` and a `/compact` alike:
 the first puts the offer on the row under the prompt, any other key withdraws
