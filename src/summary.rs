@@ -287,6 +287,7 @@ mod tests {
                 prompt: 900,
                 completion: 2000,
                 cached: 0,
+                decode: None,
             }),
             finish_reason: Some("length".into()),
             complete: true,

@@ -396,8 +396,11 @@ the right: the session's name, the directory (home written `~`), the
 provider/model, the thinking level, and how much of the context window the
 request fills — the provider's own count once a round reports one plus an
 estimate of what came after it, with the cache hit beside it
-(`412/8192 (5%) · 390 cached`) — colored by the theme's own ANSI names, the
-window green until 70% full, yellow to 90%, then red, and `read-only` yellow. A
+(`412/8192 (5%) · 390 cached`), `read-only` in explore mode, and last the speed
+the last answer was written at (`98 t/s`: generated tokens after the first, over
+the time from the first to the last streamed chunk, shown when the provider
+counts them) — colored by the theme's own ANSI names, the window green until
+70% full, yellow to 90%, then red, and `read-only` yellow. A
 wide row clips nothing but a title that does not fit; only a status long enough
 to fill the row holds it to half. The name is the first request until the model
 names the session after the first answer.

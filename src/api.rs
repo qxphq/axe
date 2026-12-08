@@ -1,7 +1,7 @@
 //! The OpenAI-compatible chat API: model listing, the chat request, SSE
 //! parsing, tool-call accumulation, and usage.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -68,6 +68,9 @@ impl Reply {
     }
 }
 
+/// The shortest decode span a speed is reported for.
+const SPAN_MIN: Duration = Duration::from_millis(100);
+
 /// What the provider counted for one request: the whole prompt it read
 /// (history included), the answer it wrote, and how much of that prompt was a
 /// cache hit. Providers disagree on where a hit is reported — OpenAI and
@@ -79,6 +82,21 @@ pub struct Usage {
     pub prompt: u64,
     pub completion: u64,
     pub cached: u64,
+    /// Ours, not the provider's: from the first generated chunk to the last,
+    /// which is the time the answer took to write once the prompt was read.
+    pub decode: Option<Duration>,
+}
+
+impl Usage {
+    /// Generated tokens per second. The first token came with the prompt's
+    /// prefill, before the clock started, so it is not counted. A span under
+    /// `SPAN_MIN` measures the read, not the model: a buffering proxy hands
+    /// over a whole answer at once.
+    pub fn speed(&self) -> Option<f64> {
+        let span = self.decode.filter(|span| *span >= SPAN_MIN)?;
+        let tokens = self.completion.saturating_sub(1);
+        (tokens > 0).then(|| tokens as f64 / span.as_secs_f64())
+    }
 }
 
 pub fn list_models(
@@ -237,6 +255,9 @@ struct Assembler {
     partials: Vec<(String, String, String)>,
     usage: Option<Usage>,
     finish_reason: Option<String>,
+    /// The first and the latest chunk the model generated: the decode span.
+    first: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl Assembler {
@@ -267,6 +288,7 @@ impl Assembler {
                 prompt,
                 completion: usage["completion_tokens"].as_u64().unwrap_or(0),
                 cached,
+                decode: None,
             });
         }
 
@@ -277,6 +299,11 @@ impl Assembler {
             self.finish_reason = Some(reason.to_string());
         }
         let delta = &choice["delta"];
+        if generated(delta) {
+            let now = Instant::now();
+            self.first.get_or_insert(now);
+            self.last = Some(now);
+        }
         // Providers disagree on the key; any non-empty delta means the model is
         // still reasoning and no answer has started.
         let reasoning = delta["reasoning_content"]
@@ -349,7 +376,10 @@ impl Assembler {
             reasoning: self.reasoning,
             reasoning_field: self.reasoning_field,
             calls,
-            usage: self.usage,
+            usage: self.usage.map(|usage| Usage {
+                decode: self.first.zip(self.last).map(|(first, last)| last - first),
+                ..usage
+            }),
             finish_reason: self.finish_reason,
             // The stream told the reader; only `stream_chat` knows it.
             complete: false,
@@ -357,9 +387,55 @@ impl Assembler {
     }
 }
 
+/// Whether a delta carries something the model wrote: text, reasoning, or a
+/// piece of a call. A role or an empty string is the server talking.
+fn generated(delta: &Value) -> bool {
+    let some = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    some(&delta["content"])
+        || some(&delta["reasoning_content"])
+        || some(&delta["reasoning"])
+        || delta["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_skips_the_prefilled_token_and_needs_a_span() {
+        let usage = |completion, decode| Usage {
+            prompt: 10,
+            completion,
+            cached: 0,
+            decode,
+        };
+        let two = Some(Duration::from_secs(2));
+        assert_eq!(usage(101, two).speed(), Some(50.0));
+        assert_eq!(usage(1, two).speed(), None);
+        assert_eq!(usage(101, Some(Duration::ZERO)).speed(), None);
+        // A burst read at once is not a speed.
+        assert_eq!(usage(101, Some(Duration::from_micros(20))).speed(), None);
+        assert_eq!(usage(101, None).speed(), None);
+    }
+
+    #[test]
+    fn only_generated_deltas_time_the_decode() {
+        let mut assembler = Assembler::default();
+        let (mut text, mut reasoning) = (|_: &str| {}, |_: &str| {});
+        for chunk in [
+            r#"{"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+            r#"{"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"usage":{"prompt_tokens":5,"completion_tokens":2}}"#,
+        ] {
+            let chunk: Value = serde_json::from_str(chunk).unwrap();
+            assembler.absorb(&chunk, &mut text, &mut reasoning).unwrap();
+        }
+        // One generated chunk: a span that starts and ends there.
+        let usage = assembler.finish().usage.unwrap();
+        assert_eq!(usage.decode, Some(Duration::ZERO));
+    }
 
     #[test]
     fn model_lists_read_each_context_key() {
