@@ -1686,6 +1686,7 @@ impl Session {
         // and the unfinished line. The turn's thread owns the history.
         let mut held = Held {
             shown: self.shown(),
+            thoughts: Arc::new(AtomicBool::new(self.state.thoughts)),
             ..Held::default()
         };
         // What the prompt shows, for the turn to read at its next boundary.
@@ -1706,7 +1707,7 @@ impl Session {
         let provider = &self.providers[self.provider];
         let model = self.model.clone();
         let extra = request_body(provider, self.thinking.as_deref(), true);
-        let thoughts = self.state.thoughts;
+        let thoughts = held.thoughts.clone();
         let mode = self.mode;
         let turn_tx = tx.clone();
         let turn_cancel = &cancel;
@@ -1718,6 +1719,7 @@ impl Session {
                     out: TextSink::default(),
                     thoughts,
                     thought: None,
+                    showing: false,
                 };
                 let turn = turn::Turn {
                     ep: &provider.ep,
@@ -2075,6 +2077,10 @@ struct Held {
     shown: Shown,
     /// The mode the turn last took, its note already in the history.
     applied: Option<tools::Mode>,
+    /// Whether reasoning is shown. `/thoughts` flips it at once, for the
+    /// sink's next chunk; the line itself still waits for the turn's end,
+    /// where its notice and the saved state catch up.
+    thoughts: Arc<AtomicBool>,
     /// ESC asks first: one press offers the interrupt, the next takes it.
     armed: bool,
     /// Whether the turn was actually stopped, for the line that says so.
@@ -2241,6 +2247,10 @@ impl Held {
                     .push_back(input);
                 true
             }
+            Command::Thoughts => {
+                self.thoughts.fetch_xor(true, Ordering::Relaxed);
+                false
+            }
             _ => false,
         };
         self.queued.push(Pending { line, turn });
@@ -2248,6 +2258,12 @@ impl Held {
     }
 
     fn recall(&mut self, screen: &mut ui::Screen, queue: &Queue) {
+        // A `/thoughts` taken back is not typed after all: its flip is undone.
+        for entry in &self.queued {
+            if !entry.turn && matches!(parse_command(&entry.line), Command::Thoughts) {
+                self.thoughts.fetch_xor(true, Ordering::Relaxed);
+            }
+        }
         let (kept, read) = take_back(queue, &self.queued);
         self.awaiting += read;
         self.queued.clear();
@@ -2392,10 +2408,14 @@ struct ChannelSink {
     tx: Sender<Event>,
     out: TextSink,
     /// Reasoning is shown in the transcript unless `/thoughts` turned it off.
-    thoughts: bool,
+    /// Read on every chunk, so a flip mid-turn takes the next one.
+    thoughts: Arc<AtomicBool>,
     /// When the hidden reasoning of this round began, for the one line that
     /// replaces it in the transcript.
     thought: Option<Instant>,
+    /// Whether this round's reasoning reached the transcript, so a flip to
+    /// hidden ends the paragraph it left open.
+    showing: bool,
 }
 
 impl ChannelSink {
@@ -2407,6 +2427,7 @@ impl ChannelSink {
     /// a tool call, or the round itself. What reaches the transcript then is
     /// its duration, on one line, where the thought would have been.
     fn end_thought(&mut self) {
+        self.showing = false;
         if let Some(start) = self.thought.take() {
             self.send(Event::Thought(format!(
                 "Thought ({:.1}s)\n",
@@ -2475,9 +2496,21 @@ impl Sink for ChannelSink {
         // The model working, shown or not: the row says so either way. The
         // turn loop drops a repeat, so one per delta costs nothing extra.
         self.send(Event::Status("⋯ Thinking".to_string()));
-        if self.thoughts {
+        if self.thoughts.load(Ordering::Relaxed) {
+            // Shown from here on: what was hidden so far is its duration, a
+            // paragraph of its own above the text that follows.
+            if self.thought.is_some() {
+                self.end_thought();
+                self.send(Event::Thought("\n".to_string()));
+            }
+            self.showing = true;
             self.send(Event::Thought(text.to_string()));
         } else {
+            // Hidden from here on: the shown part's open line and paragraph
+            // end, so the duration line cannot run into it.
+            if std::mem::take(&mut self.showing) {
+                self.send(Event::Thought("\n\n".to_string()));
+            }
             // The thought is hidden, but not its cost: its first chunk starts
             // the clock, and `end_thought` puts the duration in its place.
             self.thought.get_or_insert_with(Instant::now);
@@ -3074,8 +3107,9 @@ mod tests {
         let mut sink = ChannelSink {
             tx,
             out: TextSink::default(),
-            thoughts: false,
+            thoughts: Arc::new(AtomicBool::new(false)),
             thought: None,
+            showing: false,
         };
         sink.reasoning("think");
         sink.text("hi");
@@ -3091,6 +3125,35 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, Event::Thought(_))));
+    }
+
+    #[test]
+    fn channel_sink_takes_a_thoughts_flip_on_the_next_chunk() {
+        let (tx, rx) = mpsc::channel();
+        let thoughts = Arc::new(AtomicBool::new(true));
+        let mut sink = ChannelSink {
+            tx,
+            out: TextSink::default(),
+            thoughts: thoughts.clone(),
+            thought: None,
+            showing: false,
+        };
+        sink.reasoning("shown");
+        thoughts.store(false, Ordering::Relaxed);
+        sink.reasoning("hidden");
+        thoughts.store(true, Ordering::Relaxed);
+        sink.reasoning("again");
+        let mut shown = String::new();
+        while let Ok(event) = rx.try_recv() {
+            if let Event::Thought(text) = event {
+                shown.push_str(&text);
+            }
+        }
+        // The shown part's paragraph ends before the duration line, and the
+        // duration line is its own paragraph above what is shown next.
+        assert!(shown.starts_with("shown\n\nThought ("), "{shown:?}");
+        assert!(shown.ends_with("s)\n\nagain"), "{shown:?}");
+        assert!(!shown.contains("hidden"), "{shown:?}");
     }
 
     #[test]
