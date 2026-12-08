@@ -677,7 +677,14 @@ impl Session {
                 Cmd::Exit => break,
                 Cmd::Continue => {}
                 Cmd::Turn(input) => {
-                    pending.extend(self.messages_turn(&input, &tx, &rx, &mut screen)?);
+                    // A `/thoughts` still waiting here took effect when it was
+                    // typed; only its notice and its write are behind.
+                    let flips = pending
+                        .iter()
+                        .filter(|line| matches!(parse_command(line), Command::Thoughts))
+                        .count();
+                    let owed = flips % 2 == 1;
+                    pending.extend(self.messages_turn(&input, owed, &tx, &rx, &mut screen)?);
                 }
                 Cmd::Shell(command) => pending.extend(self.shell(&command, &mut screen, &rx)),
                 Cmd::Compact => pending.extend(self.compact(&mut Console::Screen {
@@ -1653,9 +1660,12 @@ impl Session {
     }
 
     /// Run one turn on its own thread while this one keeps drawing.
+    /// `owed`: a `/thoughts` queued behind this request already flipped the
+    /// setting the transcript shows, so the turn starts from the flipped one.
     fn messages_turn(
         &mut self,
         input: &str,
+        owed: bool,
         tx: &Sender<Event>,
         rx: &Receiver<Event>,
         screen: &mut ui::Screen,
@@ -1686,7 +1696,7 @@ impl Session {
         // and the unfinished line. The turn's thread owns the history.
         let mut held = Held {
             shown: self.shown(),
-            thoughts: Arc::new(AtomicBool::new(self.state.thoughts)),
+            thoughts: Arc::new(AtomicBool::new(self.state.thoughts != owed)),
             ..Held::default()
         };
         // What the prompt shows, for the turn to read at its next boundary.
@@ -2711,7 +2721,7 @@ mod tests {
         );
 
         session
-            .messages_turn("go on", &tx, &rx, &mut screen)
+            .messages_turn("go on", false, &tx, &rx, &mut screen)
             .unwrap();
         let roles: Vec<&str> = session
             .messages
@@ -3387,7 +3397,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(40, 20);
 
         let leftover = session
-            .messages_turn("say hello", &tx, &rx, &mut screen)
+            .messages_turn("say hello", false, &tx, &rx, &mut screen)
             .unwrap();
         assert!(leftover.is_empty());
         assert_eq!(session.messages.conversation()[0]["content"], "say hello");
@@ -3397,6 +3407,28 @@ mod tests {
         assert!(screen.status().is_empty(), "the status row is cleared");
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("hello")), "{rows:?}");
+    }
+
+    /// A `/thoughts` queued behind this request already flipped what the
+    /// transcript shows: the turn starts from the flip, not from the state
+    /// its notice has yet to write.
+    #[test]
+    fn a_turn_starts_from_a_thoughts_flip_still_queued() {
+        let server = Server::new(vec![sse(&[
+            r#"{"choices":[{"delta":{"reasoning_content":"pondering\n"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"done\n"}}]}"#,
+            "[DONE]",
+        ])]);
+        let mut session = session_at(&server);
+        assert!(!session.state.thoughts);
+        let (tx, rx) = events();
+        let mut screen = ui::Screen::test_screen(40, 20);
+        session
+            .messages_turn("go", true, &tx, &rx, &mut screen)
+            .unwrap();
+        let rows = screen.transcript();
+        assert!(rows.iter().any(|row| row.contains("pondering")), "{rows:?}");
+        assert!(!session.state.thoughts, "the queued line writes it");
     }
 
     #[test]
@@ -3413,7 +3445,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
 
         session
-            .messages_turn("look it up", &tx, &rx, &mut screen)
+            .messages_turn("look it up", false, &tx, &rx, &mut screen)
             .unwrap();
         assert_eq!(
             session.messages.conversation()[1]["tool_calls"][0]["id"],
@@ -3433,7 +3465,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
 
         let leftover = session
-            .messages_turn("do it", &tx, &rx, &mut screen)
+            .messages_turn("do it", false, &tx, &rx, &mut screen)
             .unwrap();
         assert!(leftover.is_empty());
         assert_eq!(
@@ -3462,7 +3494,7 @@ mod tests {
         tx.send(Event::Key(esc)).unwrap();
 
         session
-            .messages_turn("stop me", &tx, &rx, &mut screen)
+            .messages_turn("stop me", false, &tx, &rx, &mut screen)
             .unwrap();
         let rows = screen.transcript();
         assert!(
@@ -3481,7 +3513,9 @@ mod tests {
         let mut session = session_at(&server);
         let (tx, rx) = events();
         let mut screen = ui::Screen::test_screen(60, 20);
-        session.messages_turn("go", &tx, &rx, &mut screen).unwrap();
+        session
+            .messages_turn("go", false, &tx, &rx, &mut screen)
+            .unwrap();
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("half")), "{rows:?}");
         assert!(
@@ -3502,7 +3536,9 @@ mod tests {
         tx.send(Event::Resize).unwrap();
         tx.send(Event::Eof).unwrap();
 
-        session.messages_turn("go", &tx, &rx, &mut screen).unwrap();
+        session
+            .messages_turn("go", false, &tx, &rx, &mut screen)
+            .unwrap();
         // The paste went into the line, which the turn never took: the event
         // loop is the only place it could land.
         assert_eq!(screen.take(), "pasted text");
