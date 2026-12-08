@@ -22,7 +22,10 @@
 //! doing, and the rows left over sit above the prompt, where a blank row reads
 //! as space rather than as a separator between two messages.
 
-use std::io::{self, IsTerminal, Stdout, Write};
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::rc::Rc;
 
 #[cfg(test)]
 use ratatui::backend::TestBackend;
@@ -32,7 +35,7 @@ use ratatui::crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyModifiers,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use ratatui::crossterm::{cursor, execute, terminal};
+use ratatui::crossterm::{cursor, execute, queue, terminal};
 use ratatui::layout::{Alignment, Position, Rect, Size};
 use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
@@ -423,7 +426,7 @@ impl Frame {
 // ---- the terminal ----
 
 enum Term {
-    Real(Terminal<Tail<Stdout>>),
+    Real(Terminal<Tail<Held>>),
     #[cfg(test)]
     Test(Terminal<TestBackend>),
 }
@@ -476,6 +479,28 @@ impl Term {
             }
             #[cfg(test)]
             Term::Test(term) => term.get_cursor_position(),
+        }
+    }
+
+    /// Open or close one paint: its bytes leave as one write when it closes
+    /// (see `Held`), inside a synchronized update, so a terminal that knows the
+    /// mode shows the frame whole or not at all and one that does not ignores
+    /// the markers.
+    fn sync(&mut self, begin: bool) {
+        match self {
+            Term::Real(term) => {
+                let out = term.backend_mut();
+                if begin {
+                    out.2.hold(true);
+                    let _ = queue!(out, terminal::BeginSynchronizedUpdate);
+                } else {
+                    let _ = queue!(out, terminal::EndSynchronizedUpdate);
+                    out.2.hold(false);
+                    let _ = Write::flush(out);
+                }
+            }
+            #[cfg(test)]
+            Term::Test(_) => {}
         }
     }
 
@@ -552,8 +577,9 @@ impl Term {
             // would flush the erased frame and leave it on screen for a round
             // trip: the prompt blinks. The caller put the cursor there, so the
             // backend answers that once instead.
-            Term::Real(_) => {
-                let mut backend = backend();
+            Term::Real(term) => {
+                // The paint goes on in the new backend, bytes and all.
+                let mut backend = backend(term.backend().2.clone());
                 backend.1 = Some(Position::new(0, top));
                 Term::Real(Terminal::with_options(backend, options())?)
             }
@@ -721,7 +747,7 @@ impl Screen {
             .height()
             .clamp(1, height.max(1));
         let mut term = match Terminal::with_options(
-            backend(),
+            backend(Pending::new()),
             TerminalOptions {
                 viewport: Viewport::Inline(rows),
             },
@@ -924,7 +950,9 @@ impl Screen {
         let Some(menu) = self.menu.take() else { return };
         // Shrink to the prompt first, so committed rows land above a live
         // region of its normal height rather than over the chooser's rows.
+        self.term.sync(true);
         let _ = self.draw();
+        self.term.sync(false);
         if commit && !menu.rows.is_empty() {
             let lines: Vec<Line<'static>> = menu
                 .rows
@@ -1276,6 +1304,8 @@ impl Screen {
         // the frame. Either way the block starts at `frame.top - max(total,
         // slack)`, which is exactly under the block before it.
         let fits = self.slack.min(total);
+        // The block and the frame under it are one paint.
+        self.term.sync(true);
         let mut above = rows;
         let rest = above.split_off(fits as usize);
         // The head fills the slack from its top, and the rest is inserted next
@@ -1293,6 +1323,7 @@ impl Screen {
                 .insert_before(total - fits, |buf| paint(buf, rest, margin));
         }
         let _ = self.draw();
+        self.term.sync(false);
     }
 
     /// Model text, a line at a time. The lines are markdown: they are
@@ -1738,7 +1769,9 @@ impl Screen {
     /// setter marks the screen dirty, so no caller has to remember a draw.
     pub fn repaint(&mut self) {
         if self.dirty {
+            self.term.sync(true);
             let _ = self.draw();
+            self.term.sync(false);
         }
         if let Some(bytes) = self.notice.take() {
             self.emit(&bytes);
@@ -2618,8 +2651,84 @@ pub fn is_interactive() -> bool {
 /// The screen's own handle on stdout: while a `Screen` exists it is the only
 /// writer, and this is where it gets the stream.
 #[allow(clippy::disallowed_methods)] // the screen's backend
-fn backend() -> Tail<Stdout> {
-    Tail(CrosstermBackend::new(io::stdout()), None)
+fn backend(paint: Pending) -> Tail<Held> {
+    let held = Held {
+        paint: paint.clone(),
+    };
+    Tail(CrosstermBackend::new(held), None, paint)
+}
+
+/// The paint in progress: whether one is open, the bytes it holds, and where
+/// they go. It outlives a backend, because `Term::reshape` builds a new one
+/// mid-paint.
+#[derive(Clone)]
+struct Pending(Rc<RefCell<Painting>>);
+
+struct Painting {
+    open: bool,
+    bytes: Vec<u8>,
+    /// Stdout's descriptor, not `Stdout`: that one is line-buffered, and
+    /// writes a frame with a newline in it as two.
+    out: Option<File>,
+}
+
+impl Pending {
+    #[allow(clippy::disallowed_methods)] // the screen's backend
+    fn new() -> Self {
+        use std::os::fd::AsFd;
+        let out = io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .ok()
+            .map(File::from);
+        Pending(Rc::new(RefCell::new(Painting {
+            open: false,
+            bytes: Vec::new(),
+            out,
+        })))
+    }
+
+    /// Open or close the paint, returning whether it was open.
+    fn hold(&self, open: bool) -> bool {
+        std::mem::replace(&mut self.0.borrow_mut().open, open)
+    }
+}
+
+#[allow(clippy::disallowed_methods)] // the screen's backend
+fn write_stdout(bytes: &[u8]) -> io::Result<()> {
+    let mut out = io::stdout();
+    out.write_all(bytes)?;
+    out.flush()
+}
+
+/// Stdout that holds a paint until it ends. ratatui's backend flushes after
+/// every cursor move and clear, and a terminal that renders between two of
+/// those writes shows the frame erased; while a paint is open a flush keeps
+/// the bytes, and the flush that closes it sends them as one write.
+struct Held {
+    paint: Pending,
+}
+
+impl Write for Held {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.paint.0.borrow_mut().bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut paint = self.paint.0.borrow_mut();
+        if paint.open || paint.bytes.is_empty() {
+            return Ok(());
+        }
+        let Painting { bytes, out, .. } = &mut *paint;
+        match out {
+            Some(out) => out.write_all(bytes)?,
+            // No descriptor to copy: stdout, in as many writes as it takes.
+            None => write_stdout(bytes)?,
+        }
+        bytes.clear();
+        Ok(())
+    }
 }
 
 /// The terminal, with one rule added: a cell whose symbol is empty ends its
@@ -2635,7 +2744,7 @@ fn backend() -> Tail<Stdout> {
 ///
 /// The second field is a cursor position the caller already knows, answered
 /// once in place of asking the terminal (see `Term::reshape`).
-struct Tail<W: Write>(CrosstermBackend<W>, Option<Position>);
+struct Tail<W: Write>(CrosstermBackend<W>, Option<Position>, Pending);
 
 impl<W: Write> Write for Tail<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -2699,6 +2808,12 @@ impl<W: Write> Backend for Tail<W> {
         if let Some(at) = self.1.take() {
             return Ok(at);
         }
+        // The answer is about the cursor the terminal has seen: what a paint
+        // still holds has to reach it before the question does.
+        let open = self.2.hold(false);
+        let sent = Backend::flush(&mut self.0);
+        self.2.hold(open);
+        sent?;
         self.0.get_cursor_position()
     }
 

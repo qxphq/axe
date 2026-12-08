@@ -130,6 +130,10 @@ invariants a change must not break.
     last. A terminal is trusted with a narrowing that also changed the height
     only after a width-only one confirmed it rewraps. No caller draws for a state change, so work that
     finishes off the UI thread cannot strand the row.
+    A paint leaves as one write inside a synchronized update (`ui::Held`
+    holds ratatui's flushes until it closes, and `Term::reshape` hands the
+    open paint to the backend it builds): a terminal must never get the
+    chance to show a frame that is erased but not yet redrawn.
     Startup banner and piped output run before/without a `Screen`, and only
     through `text::out`/`err`/`warn`: `clippy.toml` refuses `print!`,
     `io::stdout()` and `io::stdin()` everywhere but their owners, and a debug
