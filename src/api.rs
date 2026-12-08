@@ -123,7 +123,9 @@ fn parse_models(body: &str) -> Result<Vec<ModelInfo>, String> {
                 .as_u64()
                 .or_else(|| entry["context_window"].as_u64())
                 // opencode reports the window under `limit`, with the output cap.
-                .or_else(|| entry["limit"]["context"].as_u64());
+                .or_else(|| entry["limit"]["context"].as_u64())
+                // vLLM and the servers that copy its API call it this.
+                .or_else(|| entry["max_model_len"].as_u64());
             models.push(ModelInfo {
                 id: id.to_string(),
                 context,
@@ -365,14 +367,16 @@ mod tests {
             r#"{"data":[
                 {"id":"a","context_length":100},
                 {"id":"b","context_window":200},
-                {"id":"c","limit":{"context":300}}
+                {"id":"c","limit":{"context":300}},
+                {"id":"d","max_model_len":400}
             ]}"#,
         )
         .unwrap();
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 4);
         assert_eq!(models[0].context, Some(100));
         assert_eq!(models[1].context, Some(200));
         assert_eq!(models[2].context, Some(300));
+        assert_eq!(models[3].context, Some(400));
     }
 
     /// A cache hit is reported in three places by three providers; all three
