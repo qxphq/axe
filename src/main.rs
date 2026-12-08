@@ -286,6 +286,9 @@ struct Session {
     /// the last request is estimated on top, so the fill does not go stale
     /// between rounds.
     used_bytes: u64,
+    /// Tokens per second the last turn's final round was written at, when the
+    /// provider counted its tokens.
+    speed: Option<f64>,
     /// What a request sends: the prompt, the starting notes, the conversation.
     messages: Messages,
     /// The session id: also the provider's `session_header` value.
@@ -1287,6 +1290,10 @@ impl Session {
         if mode.explore() {
             parts.push((ui::Info::Mode, "read-only".to_string()));
         }
+        // Last, so a narrow row loses the measurement before the mode.
+        if let Some(speed) = self.speed {
+            parts.push((ui::Info::Speed, format!("{speed:.0} t/s")));
+        }
         parts
     }
 
@@ -1902,6 +1909,7 @@ impl Session {
     fn count(&mut self, used: Option<api::Usage>) {
         self.used = used.map(|usage| usage.prompt.saturating_add(usage.completion));
         self.cached = used.map(|usage| usage.cached).unwrap_or(0);
+        self.speed = used.and_then(|usage| usage.speed());
         self.used_bytes = match used {
             Some(_) => self.messages.bytes(),
             None => 0,
@@ -3207,6 +3215,7 @@ mod tests {
             used: None,
             cached: 0,
             used_bytes: 0,
+            speed: None,
             messages,
             sid: "abc".into(),
             store: None,
@@ -3906,7 +3915,10 @@ mod tests {
             prompt: 1_000,
             completion: 10,
             cached: 900,
+            decode: Some(Duration::from_secs(1)),
         }));
+        // The row's speed: nine tokens after the first, in one second.
+        assert!(info_text(&session).contains("9 t/s"));
         session.forget_count();
         assert_eq!(
             (session.used, session.cached, session.used_bytes),

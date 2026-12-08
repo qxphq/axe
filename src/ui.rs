@@ -111,6 +111,9 @@ pub enum Info {
     /// The window, and how full it is when the provider counted one. The only
     /// piece whose color means something: green, then yellow, then red.
     Fill(Option<u8>),
+    /// How fast the last answer was written: a measurement, read only when
+    /// wanted, so dim.
+    Speed,
     /// A mode that takes tools away.
     Mode,
 }
@@ -128,6 +131,7 @@ impl Info {
                 70..90 => CAUTION,
                 _ => ERROR_STYLE,
             },
+            Info::Speed => DIM,
             Info::Mode => CAUTION,
         }
     }
