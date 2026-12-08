@@ -268,6 +268,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         used: None,
         cached: 0,
         used_bytes: 0,
+        speed: None,
         messages,
         sid,
         store,

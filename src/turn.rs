@@ -281,6 +281,11 @@ pub fn run_turn(
         // see. The row says what the turn is doing until a more specific state
         // — the answer, a thought, the command being run — replaces it.
         sink.status("⋯ Waiting for provider");
+        // A speed belongs to the round that measured it: one that reports no
+        // count, or is cut, leaves none rather than an earlier round's.
+        if let Some(count) = &mut used {
+            count.decode = None;
+        }
 
         // Both callbacks borrow the sink, so it is shared rather than captured
         // twice. The borrow ends with the block, so the turn can still report
