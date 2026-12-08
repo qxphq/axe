@@ -1,5 +1,5 @@
 //! The per-directory state file: the cwd key, load, and an atomic write, plus
-//! the global default model one level up. Sessions live under the same project
+//! the global defaults one level up. Sessions live under the same project
 //! directory.
 
 use std::env;
@@ -90,44 +90,105 @@ fn file(cwd: &Path) -> Option<PathBuf> {
     Some(project(cwd)?.join("state.json"))
 }
 
-/// `<state>/axe/default.json`: the selection a directory that pins none starts
-/// on. It lives here, not in the config, because the config is read-only input.
+/// `<state>/axe/default.json`: what a directory that pins none starts on. It
+/// lives here, not in the config, because the config is read-only input.
 fn default_file() -> Option<PathBuf> {
     Some(root()?.join("default.json"))
 }
 
-/// The global default model, `provider/id`. Best effort: a missing or broken
-/// file is no default, never a failed start.
-pub fn load_default() -> Option<String> {
-    let file = default_file()?;
-    let raw = fs::read_to_string(&file).ok()?;
+/// The defaults: the model a directory without a pin starts on, and the
+/// thinking level remembered per `provider/id` — the config's `thinking` shape,
+/// because a level means nothing to a provider that does not define one. Every
+/// read is best effort: a missing or broken file is no default, never a failed
+/// start.
+#[derive(Default)]
+pub struct Defaults {
+    /// `provider/id`.
+    pub model: Option<String>,
+    /// `provider/id` -> level.
+    pub thinking: Vec<(String, String)>,
+}
+
+impl Defaults {
+    pub fn thinking_for(&self, spec: &str) -> Option<String> {
+        level_of(&self.thinking, spec)
+    }
+
+    pub fn set_thinking(&mut self, spec: &str, level: &str) {
+        set_level(&mut self.thinking, spec, level)
+    }
+}
+
+/// One `provider/id` -> level list, the shape both `state.json` and
+/// `default.json` keep the levels in.
+fn level_of(list: &[(String, String)], spec: &str) -> Option<String> {
+    list.iter()
+        .find(|(s, _)| s == spec)
+        .map(|(_, level)| level.clone())
+}
+
+fn set_level(list: &mut Vec<(String, String)>, spec: &str, level: &str) {
+    match list.iter_mut().find(|(s, _)| s == spec) {
+        Some((_, remembered)) => *remembered = level.to_string(),
+        None => list.push((spec.to_string(), level.to_string())),
+    }
+}
+
+/// Read both defaults.
+pub fn load_default() -> Defaults {
+    let Some(file) = default_file() else {
+        return Defaults::default();
+    };
+    let raw = match fs::read_to_string(&file) {
+        Ok(raw) => raw,
+        Err(_) => return Defaults::default(),
+    };
     match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => v["model"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+        Ok(v) => Defaults {
+            model: v["model"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            thinking: v["thinking"]
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(k, l)| Some((k.clone(), l.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
         Err(e) => {
             crate::text::warn(&format!("cannot parse {}: {e}", file.display()));
-            None
+            Defaults::default()
         }
     }
 }
 
-/// Write the global default whole, through a temporary like `State::save`.
-pub fn save_default(spec: &str) -> Result<(), String> {
-    let file = default_file()
-        .ok_or("cannot save the default model: neither XDG_STATE_HOME nor HOME is set")?;
+/// Write the whole thing, through a temporary like `State::save`: a caller that
+/// changes one key loads first, or the other key is lost.
+pub fn save_default(defaults: &Defaults) -> Result<(), String> {
+    let file =
+        default_file().ok_or("cannot save the defaults: neither XDG_STATE_HOME nor HOME is set")?;
     let Some(dir) = file.parent() else {
         return Ok(());
     };
-    private_dir(dir).map_err(|e| format!("cannot save the default model: {e}"))?;
-    let value = serde_json::json!({ "model": spec });
+    private_dir(dir).map_err(|e| format!("cannot save the defaults: {e}"))?;
+    let thinking: serde_json::Map<String, Value> = defaults
+        .thinking
+        .iter()
+        .map(|(spec, level)| (spec.clone(), Value::String(level.clone())))
+        .collect();
+    let value = serde_json::json!({
+        "model": defaults.model,
+        "thinking": thinking,
+    });
     let text = serde_json::to_string_pretty(&value)
         .map(|text| format!("{text}\n"))
-        .map_err(|e| format!("cannot save the default model: {e}"))?;
+        .map_err(|e| format!("cannot save the defaults: {e}"))?;
     let tmp = file.with_extension("json.tmp");
-    write_private(&tmp, &text).map_err(|e| format!("cannot save the default model: {e}"))?;
-    fs::rename(&tmp, &file).map_err(|e| format!("cannot save the default model: {e}"))
+    write_private(&tmp, &text).map_err(|e| format!("cannot save the defaults: {e}"))?;
+    fs::rename(&tmp, &file).map_err(|e| format!("cannot save the defaults: {e}"))
 }
 
 /// Prompt lines remembered for this directory.
@@ -391,10 +452,7 @@ impl State {
     }
 
     pub fn thinking_for(&self, spec: &str) -> Option<String> {
-        self.thinking
-            .iter()
-            .find(|(s, _)| s == spec)
-            .map(|(_, level)| level.clone())
+        level_of(&self.thinking, spec)
     }
 
     pub fn set_model(&mut self, spec: &str) {
@@ -402,10 +460,7 @@ impl State {
     }
 
     pub fn set_thinking(&mut self, spec: &str, level: &str) {
-        match self.thinking.iter_mut().find(|(s, _)| s == spec) {
-            Some((_, remembered)) => *remembered = level.to_string(),
-            None => self.thinking.push((spec.to_string(), level.to_string())),
-        }
+        set_level(&mut self.thinking, spec, level)
     }
 }
 
@@ -585,19 +640,34 @@ mod tests {
     #[test]
     fn the_global_default_roundtrips_and_a_broken_one_is_none() {
         testenv::home("default-model", |home| {
-            assert!(load_default().is_none(), "no file is no default");
-            save_default("p/m").unwrap();
-            assert_eq!(load_default().as_deref(), Some("p/m"));
+            assert!(load_default().model.is_none(), "no file is no default");
+            assert!(load_default().thinking.is_empty());
+            let mut defaults = Defaults {
+                model: Some("p/m".into()),
+                ..Defaults::default()
+            };
+            defaults.set_thinking("p/m", "high");
+            save_default(&defaults).unwrap();
+            let loaded = load_default();
+            assert_eq!(loaded.model.as_deref(), Some("p/m"));
+            assert_eq!(loaded.thinking_for("p/m").as_deref(), Some("high"));
+            assert!(loaded.thinking_for("p/other").is_none());
             let mode =
                 |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&default_file().unwrap()), 0o600);
             assert_eq!(mode(&home.join("state/axe")), 0o700);
 
             fs::write(default_file().unwrap(), "{ not json").unwrap();
-            assert!(load_default().is_none());
-            // An empty spec is no default either.
-            fs::write(default_file().unwrap(), r#"{"model": ""}"#).unwrap();
-            assert!(load_default().is_none());
+            assert!(load_default().model.is_none());
+            // An empty spec is no default either, and a level is a string.
+            fs::write(
+                default_file().unwrap(),
+                r#"{"model": "", "thinking": {"a/b": 3}}"#,
+            )
+            .unwrap();
+            let broken = load_default();
+            assert!(broken.model.is_none());
+            assert!(broken.thinking_for("a/b").is_none());
         });
     }
 
@@ -727,7 +797,7 @@ mod tests {
             state.save().unwrap();
             append_history(&cwd, "a line").unwrap();
             assert!(read_history(&cwd).is_empty());
-            assert!(save_default("p/m").is_err());
+            assert!(save_default(&Defaults::default()).is_err());
             assert_eq!(
                 fs::read_dir(&cwd).unwrap().count(),
                 0,

@@ -87,8 +87,10 @@ invariants a change must not break.
     the terminal; inside tmux an OSC rides a DCS passthrough, and it goes out
     through `Screen::repaint`, after the frame it reports on.
     Config `model` is the seed: the selection a directory starts on is its own
-    `state.json`, then `<state tree>/default.json` (what `/model -g` writes),
-    then the config.
+    `state.json`, then `<state tree>/default.json` (what `/model -g` and
+    `/thinking -g` write), then the config. A thinking level is remembered the
+    same way, per `provider/id`, so a default never lands on a provider that
+    does not configure it.
 11. **Verify against reality.** Test against `mock.py` (chunked SSE, keep-alive,
     session headers). No speculative fixes; reproduce first.
 12. **A scrolling REPL, not a TUI.** No alt-screen: the transcript is
@@ -252,8 +254,8 @@ invariants a change must not break.
   header and body caps, timeouts, cancellation by closing the socket.
 - `config.rs` — load and validate the config; resolve the `agents` file.
 - `state.rs` — per-directory state: the cwd key, load, an atomic write, the
-  prompt history file `Up` and Ctrl+R walk, and `default.json`, the model a
-  directory without a selection starts on.
+  prompt history file `Up` and Ctrl+R walk, and `default.json`, the model and
+  the `provider/id` thinking levels a directory without a selection follows.
 - `sessions.rs` — meta sidecar and append-only JSONL body per session; listing,
   search, system gzip for old bodies, UTC stamp, and the compaction marker a
   body continues from.

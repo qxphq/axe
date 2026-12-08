@@ -204,20 +204,15 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         &providers,
         [
             state.model.as_deref(),
-            global.as_deref(),
+            global.model.as_deref(),
             cfg.model.as_deref(),
         ],
     );
     // Thinking level follows the model: it is remembered per `provider/id`,
-    // first for this directory, then for the config, and turned into request
-    // fields by `thinking_body`.
+    // first for this directory, then for the state root's default, then for the
+    // config, and turned into request fields by `thinking_body`.
     let spec = format!("{}/{}", providers[provider].name, model);
-    let thinking = state.thinking_for(&spec).or_else(|| {
-        cfg.thinking
-            .iter()
-            .find(|(s, _)| *s == spec)
-            .map(|(_, level)| level.clone())
-    });
+    let thinking = level_of(&state, &global, &cfg.thinking, &spec);
     validate_level(&providers[provider].cfg, thinking.as_deref());
 
     // Built once. The mode lives in the history, not here, so a toggle leaves
@@ -277,6 +272,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         naming: None,
         warning: None,
         skills: loaded_skills.skills,
+        cfg_thinking: cfg.thinking,
         notify: cfg.notify,
     };
 
@@ -319,6 +315,24 @@ pub(crate) fn set_thinking(
                 names.join(", ")
             )
         })
+}
+
+/// The thinking level a `provider/id` starts on: this directory's own, then the
+/// state root's default, then the config's. One answer for both the start and a
+/// mid-session switch, so a default never applies in one and not the other.
+pub(crate) fn level_of(
+    state: &state::State,
+    global: &state::Defaults,
+    cfg: &[(String, String)],
+    spec: &str,
+) -> Option<String> {
+    state.thinking_for(spec).or_else(|| {
+        global.thinking_for(spec).or_else(|| {
+            cfg.iter()
+                .find(|(s, _)| s == spec)
+                .map(|(_, level)| level.clone())
+        })
+    })
 }
 
 /// Warn once at startup if the config remembers a level the provider dropped.

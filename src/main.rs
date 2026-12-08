@@ -48,8 +48,8 @@ use repl::{
 };
 use sessions::COMPACT_NOTE;
 use startup::{
-    dir_label, find, fullness, level, level_names, models, percent, place, scaled, session_id,
-    set_thinking, thinking_label, NO_SESSIONS,
+    dir_label, find, fullness, level, level_names, level_of, models, percent, place, scaled,
+    session_id, set_thinking, thinking_label, NO_SESSIONS,
 };
 use store::{weight, Live, Messages, Store};
 use text::{strip_control, terminal_text};
@@ -306,6 +306,10 @@ struct Session {
     warning: Option<String>,
     /// The skills discovered at startup; the catalogue is in the prompt.
     skills: Vec<skills::Skill>,
+    /// The config's `thinking`: `provider/id` -> level, the level a model
+    /// switch falls back to when neither this directory nor the default names
+    /// one.
+    cfg_thinking: Vec<(String, String)>,
     /// The terminal notification a long turn ends with (`"notify"`).
     notify: Option<config::Notify>,
 }
@@ -382,8 +386,9 @@ enum Command {
     /// The scope says whose selection it becomes: this directory's, or the
     /// default every directory without one starts on.
     Model(Option<String>, Scope),
-    /// None prints the current level; Some sets it.
-    Thinking(Option<String>),
+    /// None prints the current level; Some sets it. The scope says whose
+    /// default it becomes.
+    Thinking(Option<String>, Scope),
     Thoughts,
     Explore,
     /// `/mcp [load|add|remove|forget|name]`: the servers and their tools.
@@ -400,7 +405,7 @@ enum Command {
     Unknown(String),
 }
 
-/// Whose selection a `/model` line becomes.
+/// Whose selection a `/model` or `/thinking` line becomes.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Scope {
     /// This directory's state file.
@@ -409,9 +414,9 @@ enum Scope {
     Global,
 }
 
-/// Split `/model`'s argument into a scope and the rest. `-g`/`--global` is a
+/// Split such a line's argument into a scope and the rest. `-g`/`--global` is a
 /// flag only as a whole word, so a model id that starts with it stays a model.
-fn model_arg(rest: &str) -> (Scope, Option<String>) {
+fn scope_arg(rest: &str) -> (Scope, Option<String>) {
     let rest = rest.trim();
     for flag in ["--global", "-g"] {
         if let Some(after) = rest.strip_prefix(flag) {
@@ -449,7 +454,7 @@ fn parse_command(line: &str) -> Command {
         "/new" => return Command::New,
         "/compact" => return Command::Compact,
         "/model" => return Command::Model(None, Scope::Dir),
-        "/thinking" => return Command::Thinking(None),
+        "/thinking" => return Command::Thinking(None, Scope::Dir),
         "/thoughts" => return Command::Thoughts,
         "/explore" => return Command::Explore,
         "/mcp" => return Command::Mcp(String::new()),
@@ -458,14 +463,15 @@ fn parse_command(line: &str) -> Command {
         _ => {}
     }
     if let Some(rest) = input.strip_prefix("/model ") {
-        let (scope, spec) = model_arg(rest);
+        let (scope, spec) = scope_arg(rest);
         return Command::Model(spec, scope);
     }
     if let Some(rest) = input.strip_prefix("/mcp ") {
         return Command::Mcp(rest.trim().to_string());
     }
     if let Some(rest) = input.strip_prefix("/thinking ") {
-        return Command::Thinking(Some(rest.trim().to_string()));
+        let (scope, level) = scope_arg(rest);
+        return Command::Thinking(level, scope);
     }
     if let Some(rest) = input.strip_prefix("/sessions ") {
         return Command::Sessions(Some(rest.trim().to_string()));
@@ -526,6 +532,7 @@ fn safe_name(name: &str) -> bool {
 const HELP: &str = "/model [id]        list the models, or switch to one for this directory\n\
                     /model -g [id]     set the model new directories start with\n\
                     /thinking [level]  show or set the model's thinking level\n\
+                    /thinking -g [level]  set the level new directories start with\n\
                     /thoughts          show or hide the model's reasoning\n\
                     /sessions [query]  list, search and resume sessions\n\
                     /compact           replace the history with a summary of itself\n\
@@ -810,22 +817,21 @@ impl Session {
     }
 
     /// Switch model: reset the fill count, remember the level for the new
-    /// `provider/id` (state first, then config), persist the selection under
-    /// `scope`, and return the new info row.
+    /// `provider/id` (this directory, then the state root's default, then the
+    /// config), persist the selection under `scope`, and return the new info
+    /// row.
     fn set_model(&mut self, provider: usize, id: String, scope: Scope) -> Vec<(ui::Info, String)> {
         self.provider = provider;
         self.model = id;
         // The count belonged to the old model's window.
         self.forget_count();
         let spec = self.spec();
-        self.thinking = self.state.thinking_for(&spec).or_else(|| {
-            self.providers[provider]
-                .cfg
-                .thinking
-                .iter()
-                .find(|(name, _)| name == &spec)
-                .map(|(level, _)| level.clone())
-        });
+        self.thinking = level_of(
+            &self.state,
+            &state::load_default(),
+            &self.cfg_thinking,
+            &spec,
+        );
         match scope {
             Scope::Dir => {
                 self.state.set_model(&spec);
@@ -836,16 +842,20 @@ impl Session {
             // A global default only reaches a directory that pins no model, so
             // this one's pin goes: otherwise the new default would never apply
             // here and the command would read as a no-op.
-            Scope::Global => match state::save_default(&spec) {
-                Err(e) => self.warn(e),
-                Ok(()) => {
-                    if self.state.model.take().is_some() {
-                        if let Err(e) = self.state.save() {
-                            self.warn(format!("state: {e}"));
+            Scope::Global => {
+                let mut defaults = state::load_default();
+                defaults.model = Some(spec);
+                match state::save_default(&defaults) {
+                    Err(e) => self.warn(e),
+                    Ok(()) => {
+                        if self.state.model.take().is_some() {
+                            if let Err(e) = self.state.save() {
+                                self.warn(format!("state: {e}"));
+                            }
                         }
                     }
                 }
-            },
+            }
         }
         self.info()
     }
@@ -864,17 +874,44 @@ impl Session {
         }
     }
 
-    /// Apply a thinking level and remember it for this `provider/id`.
-    fn choose_level(&mut self, level: String, console: &mut Console) {
+    /// Apply a thinking level and remember it: for this directory's `provider/
+    /// id`, or for the default every directory that remembers none follows.
+    fn choose_level(&mut self, level: String, scope: Scope, console: &mut Console) {
         self.thinking = Some(level.clone());
         console.info(self.info());
         let spec = self.spec();
-        self.state.set_thinking(&spec, level.as_str());
-        if let Err(e) = self.state.save() {
+        let saved = match scope {
+            Scope::Dir => {
+                self.state.set_thinking(&spec, level.as_str());
+                self.state.save()
+            }
+            // A global level only reaches a directory that remembers none for
+            // this `provider/id`, so this one's goes: otherwise the default
+            // would never apply here and the command would read as a no-op.
+            Scope::Global => {
+                let mut defaults = state::load_default();
+                defaults.set_thinking(&spec, level.as_str());
+                state::save_default(&defaults).and_then(|()| {
+                    if self.state.thinking_for(&spec).is_some() {
+                        self.state.thinking.retain(|(s, _)| s != &spec);
+                        self.state.save()
+                    } else {
+                        Ok(())
+                    }
+                })
+            }
+        };
+        if let Err(e) = saved {
             self.warn(format!("state: {e}"));
         }
         let label = thinking_label(&self.providers[self.provider].cfg, &self.thinking);
-        console.output(&format!("Thinking: {label}\n"));
+        if scope == Scope::Global {
+            console.output(&format!(
+                "◦ Default thinking: {label} (a directory without one starts here)\n"
+            ));
+        } else {
+            console.output(&format!("Thinking: {label}\n"));
+        }
     }
 
     fn finalize_session(&mut self) {
@@ -1192,18 +1229,32 @@ impl Session {
     }
 
     /// `/thinking`: a chooser over the levels this provider configures. A
-    /// provider with one level has nothing to pick and never gets here.
-    fn browse_levels(&mut self, screen: &mut ui::Screen, rx: &Receiver<Event>, query: &str) {
+    /// provider with one level has nothing to pick and never gets here. The
+    /// pick becomes the default `scope` names.
+    fn browse_levels(
+        &mut self,
+        screen: &mut ui::Screen,
+        rx: &Receiver<Event>,
+        query: &str,
+        scope: Scope,
+    ) {
         let names = level_names(&self.providers[self.provider].cfg);
         let items: Vec<(String, String)> = names
             .iter()
             .map(|name| (name.clone(), name.clone()))
             .collect();
-        let on = self.thinking.clone();
+        let on = match scope {
+            Scope::Dir => self.thinking.clone(),
+            Scope::Global => state::load_default().thinking_for(&self.spec()),
+        };
+        let header = match scope {
+            Scope::Dir => "Thinking levels",
+            Scope::Global => "Default thinking level",
+        };
         let Some(level) = choose(
             screen,
             rx,
-            "Thinking levels",
+            header,
             "narrow",
             query,
             on.as_deref(),
@@ -1212,7 +1263,7 @@ impl Session {
             return;
         };
         let mut console = Console::Screen { screen, rx };
-        self.choose_level(level, &mut console);
+        self.choose_level(level, scope, &mut console);
     }
 
     /// The no-tty form: a numbered list, and a number to resume. A search
@@ -1975,7 +2026,7 @@ impl Session {
                 }
                 Cmd::Continue
             }
-            Command::Thinking(rest) => {
+            Command::Thinking(rest, scope) => {
                 let input = rest.as_deref().unwrap_or("").trim().to_string();
                 let label = thinking_label(&self.providers[self.provider].cfg, &self.thinking);
                 let levels = level_names(&self.providers[self.provider].cfg);
@@ -1983,14 +2034,23 @@ impl Session {
                     match console {
                         // One level is not a choice: the line says which it is.
                         Console::Screen { screen, rx } if levels.len() > 1 => {
-                            self.browse_levels(screen, rx, "")
+                            self.browse_levels(screen, rx, "", scope)
                         }
-                        _ => console.output(&format!("Thinking: {label}\n")),
+                        _ => match scope {
+                            Scope::Dir => console.output(&format!("Thinking: {label}\n")),
+                            Scope::Global => {
+                                let on = state::load_default().thinking_for(&self.spec());
+                                console.output(&format!(
+                                    "Default thinking: {} (a directory without one starts here)\n",
+                                    on.as_deref().unwrap_or("not set")
+                                ));
+                            }
+                        },
                     }
                     return Cmd::Continue;
                 }
                 match set_thinking(&self.providers[self.provider].cfg, &input) {
-                    Ok(level) => self.choose_level(level, console),
+                    Ok(level) => self.choose_level(level, scope, console),
                     Err(e) => console.error(&e),
                 }
                 Cmd::Continue
@@ -2582,10 +2642,21 @@ mod tests {
             parse_command("/model -gpt"),
             Command::Model(Some("-gpt".into()), Scope::Dir)
         );
-        assert_eq!(parse_command("/thinking"), Command::Thinking(None));
+        assert_eq!(
+            parse_command("/thinking"),
+            Command::Thinking(None, Scope::Dir)
+        );
         assert_eq!(
             parse_command("/thinking high"),
-            Command::Thinking(Some("high".into()))
+            Command::Thinking(Some("high".into()), Scope::Dir)
+        );
+        assert_eq!(
+            parse_command("/thinking -g high"),
+            Command::Thinking(Some("high".into()), Scope::Global)
+        );
+        assert_eq!(
+            parse_command("/thinking --global"),
+            Command::Thinking(None, Scope::Global)
         );
         assert_eq!(
             parse_command("/sessions q"),
@@ -3030,7 +3101,7 @@ mod tests {
             // The default a directory with no pin starts on; this directory's
             // pin would shadow it, so it goes.
             session.set_model(0, "m".into(), Scope::Global);
-            assert_eq!(state::load_default().as_deref(), Some("p/m"));
+            assert_eq!(state::load_default().model.as_deref(), Some("p/m"));
             assert_eq!(state::load(&cwd).model, None);
             assert!(session.warning.is_none());
         });
@@ -3224,6 +3295,7 @@ mod tests {
             naming: None,
             warning: None,
             skills: Vec::new(),
+            cfg_thinking: Vec::new(),
             notify: None,
         }
     }
@@ -4374,28 +4446,61 @@ mod tests {
 
     #[test]
     fn the_level_chooser_sets_and_remembers_a_level() {
-        let dir = crate::state::testenv::dir("main-levels");
-        let (tx, rx) = events();
-        tx.send(down(KeyCode::Enter)).unwrap();
-        let mut session = Session {
-            state: state::State {
-                cwd: dir.clone(),
-                ..state::State::default()
-            },
-            ..bare_session()
-        };
-        session.providers[0].cfg.thinking = vec![
-            ("off".into(), json!({})),
-            ("high".into(), json!({ "reasoning_effort": "high" })),
-        ];
-        let mut screen = ui::Screen::test_screen(60, 20);
-        session.browse_levels(&mut screen, &rx, "");
-        assert_eq!(session.thinking.as_deref(), Some("off"));
-        assert_eq!(
-            session.state.thinking_for(&session.spec()).as_deref(),
-            Some("off")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::state::testenv::home("main-levels", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let (tx, rx) = events();
+            tx.send(down(KeyCode::Enter)).unwrap();
+            let mut session = Session {
+                state: state::State {
+                    cwd: cwd.clone(),
+                    ..state::State::default()
+                },
+                ..bare_session()
+            };
+            session.providers[0].cfg.thinking = vec![
+                ("off".into(), json!({})),
+                ("high".into(), json!({ "reasoning_effort": "high" })),
+            ];
+            let mut screen = ui::Screen::test_screen(60, 20);
+            session.browse_levels(&mut screen, &rx, "", Scope::Dir);
+            assert_eq!(session.thinking.as_deref(), Some("off"));
+            assert_eq!(
+                session.state.thinking_for(&session.spec()).as_deref(),
+                Some("off")
+            );
+
+            // `-g` writes the default instead, and drops this directory's own
+            // level: otherwise the default would never apply where it was set.
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut screen = ui::Screen::test_screen(60, 20);
+            session.choose_level(
+                "high".into(),
+                Scope::Global,
+                &mut Console::Screen {
+                    screen: &mut screen,
+                    rx: &rx,
+                },
+            );
+            let spec = session.spec();
+            assert_eq!(
+                state::load_default().thinking_for(&spec).as_deref(),
+                Some("high")
+            );
+            assert_eq!(session.state.thinking_for(&spec), None, "the pin goes");
+            assert_eq!(state::load(&cwd).thinking_for(&spec), None);
+
+            // A switch to that model follows the default it just wrote: the
+            // start and the switch resolve through the same rule.
+            session.set_model(0, "m".into(), Scope::Dir);
+            assert_eq!(session.thinking.as_deref(), Some("high"));
+
+            // Each global write keeps the other key: the file holds both.
+            session.set_model(0, "m".into(), Scope::Global);
+            let defaults = state::load_default();
+            assert_eq!(defaults.model.as_deref(), Some("p/m"));
+            assert_eq!(defaults.thinking_for(&spec).as_deref(), Some("high"));
+        });
     }
 
     /// Leaving a session for another closes it like `/new`: the title it never
