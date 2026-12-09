@@ -28,6 +28,13 @@ do not fix speculatively.
    invariant changed. Same commit; they are part of the change.
 5. `git status --short`. Stage only files the change named; never `target/`
    or `references/`.
-6. One commit per feature, imperative subject, no prefix. Do not push.
+6. Commit on the change's own day at midnight UTC, never the wall clock —
+   history carries no time of day and no timezone:
+   ```sh
+   export GIT_AUTHOR_DATE="@$(( $(date -u +%s) / 86400 * 86400 )) +0000"
+   export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+   ```
+   One commit per feature, imperative subject, no prefix. No `Co-Authored-By`
+   trailer and no generated-by line: the message is the change's. Do not push.
 7. Report the commit hash, subject, the version, files touched, and
    anything skipped.
