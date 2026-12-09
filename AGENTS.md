@@ -17,7 +17,7 @@ invariants a change must not break.
    insufficient. MCP servers are the one addition on that list: they are the
    only way to give the model a capability axe will never build in, and they
    are additive — no built-in tool moves behind one. One feature per change.
-3. **Small surface.** Twenty-three modules; a new module needs a separate concern,
+3. **Small surface.** Twenty-four modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
    SSE only. Express differences as config (`base_url`, `models_url`,
@@ -209,6 +209,10 @@ invariants a change must not break.
   because this is where the choice is made.
 - `prompt.rs` — the system prompt: the built-in rules, then the instructions and
   the skills catalogue, built once as the prefix every request shares.
+- `clip.rs` — the host's selection and `Alt+Q` (`quote`): the tools that report
+  it (`tmux show-buffer`, `wl-paste`, `xclip`, `xsel`, `pbpaste`), the order the
+  environment puts them in, the cap, and the blockquote a press lays on the
+  prompt. axe owns no selection; it asks.
 - `store.rs` — the session on disk and the live history that feeds it:
   `Messages`, the request's parts by name (the prompt, the starting notes, the
   conversation), and `Live`, whose one `push` appends to both. The bytes the
@@ -420,8 +424,10 @@ the dump, and `--expect`/`--refute` make it an assertion. See `harness.py --help
 and `mock.py` for fixtures and replies.
 
 `@resize:COLSxROWS` resizes the pane between steps, which is what a terminal
-split does; it is how the frame's re-anchoring is checked. tmux rewraps on a
-narrowing, so it only ever takes the measured branch of `ui::reflowed`;
+split does; it is how the frame's re-anchoring is checked. `@buffer:TEXT` sets
+the tmux buffer, which is the selection `Alt+Q` asks the multiplexer for. tmux
+rewraps on a narrowing, so it only ever takes the measured branch of
+`ui::reflowed`;
 `--term pyte` (`python3-pyte`) drives axe through a pty read by pyte, which
 truncates instead, and so checks the fallback: the reply above a narrowed frame
 must survive it.

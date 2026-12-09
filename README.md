@@ -426,6 +426,7 @@ where typing filters it and Enter on an empty line resumes the selection.
 | Ctrl+B / Ctrl+F, Alt+B / Alt+F | move by character, by word |
 | Ctrl+W, Alt+W, Alt+D | kill the word before, before, after |
 | Ctrl+U / Ctrl+K | kill to the start / to the end |
+| Alt+Q | quote the terminal's selection into the prompt as a blockquote, cursor on the line below |
 | Ctrl+R | search the history backwards: the line previews the match, Enter accepts, Esc gives the line back |
 | Ctrl+Y / Ctrl+T / Alt+T | yank (a run of kills yanks back whole) / transpose characters / transpose words |
 

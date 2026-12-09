@@ -171,6 +171,8 @@ pub enum Action {
     Submit,
     /// Shift+Tab: the caller swaps modes. Nothing is submitted.
     Explore,
+    /// Alt+Q: the caller quotes the host's selection into the prompt.
+    Quote,
     /// A session chooser is open and the selection moved.
     MenuStep(isize),
     /// Enter on an empty line with a chooser open.
@@ -1079,6 +1081,10 @@ impl Screen {
             KeyCode::Up => self.arrow(true),
             KeyCode::Down => self.arrow(false),
             KeyCode::BackTab => return Action::Explore,
+            // Alt+Q quotes a passage of the conversation: the caller asks the
+            // host for the selection, and what it inserts is a pointer, not a
+            // copy.
+            KeyCode::Char('q') if alt => return Action::Quote,
             // A shell's Ctrl-C: drop what was typed, keep the prompt. The
             // line is settled, and still a history step, so Up brings back
             // what was cancelled; what the history already holds is
@@ -4716,6 +4722,11 @@ mod tests {
         assert!(matches!(
             screen.apply_key(key(KeyCode::BackTab)),
             Action::Explore
+        ));
+        // Alt+Q quotes a selection; Ctrl-C still drops the line.
+        assert!(matches!(
+            screen.apply_key(alt(KeyCode::Char('q'))),
+            Action::Quote
         ));
         assert!(matches!(screen.apply_key(ctrl('d')), Action::Eof));
         screen.insert_text("text");
