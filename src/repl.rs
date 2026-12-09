@@ -382,6 +382,12 @@ pub(crate) fn readline(
                 ui::Action::Submit if screen.is_empty() => {}
                 ui::Action::Submit => return Some(Input::Line(screen.commit())),
                 ui::Action::Explore => return Some(Input::Explore),
+                // The selection is the host's, not the session's: a quote
+                // lands on the line here, whether a turn is running or not.
+                ui::Action::Quote => {
+                    crate::clip::quote(screen);
+                    screen.repaint();
+                }
                 ui::Action::MenuStep(delta) => {
                     screen.menu_move(delta);
                     screen.repaint();
