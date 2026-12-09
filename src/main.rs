@@ -5,6 +5,7 @@
 //! transcript's look `render.rs`'s.
 
 mod api;
+mod clip;
 mod complete;
 mod config;
 mod editor;
@@ -549,6 +550,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     ↑ ↓                walk the candidates, then this directory's history\n\
                     ↑ while a turn runs  pull your queued lines back into the prompt\n\
                     Ctrl+R             search that history\n\
+                    Alt+Q              quote the selection into the prompt\n\
                     Shift+Tab          switch explore mode\n\
                     Esc                close a list; press twice to stop the model\n\
                     Ctrl+J, Alt+Enter  new line\n\
@@ -2300,7 +2302,9 @@ impl Held {
             // The prompt shows it now; the round in flight keeps its mode,
             // and the turn takes the new one at the next boundary.
             ui::Action::Explore => self.shown.flip(screen),
-            // A chooser only exists while idle.
+            // A chooser only exists while idle. Alt+Q asks the host, which the
+            // turn owns nothing of, so a selection still lands in the prompt.
+            ui::Action::Quote => clip::quote(screen),
             ui::Action::MenuStep(_) | ui::Action::MenuAccept | ui::Action::MenuCancel => {}
             ui::Action::None => {}
         }

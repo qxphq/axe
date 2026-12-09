@@ -499,6 +499,10 @@ def main():
                 tmux.send_keys(arg[1:].split())
             elif arg.startswith("@resize:"):
                 tmux.resize(*parse_size(arg[len("@resize:") :]))
+            elif arg.startswith("@buffer:"):
+                # What the host would report as the selection: the newest tmux
+                # buffer, which is what `Alt+Q` asks the multiplexer for.
+                tmux.run("set-buffer", "--", arg[len("@buffer:") :], check=True)
             else:
                 tmux.send_literal(arg)
             settle(tmux, args.wait, args.timeout, args.scroll, args.ansi)
