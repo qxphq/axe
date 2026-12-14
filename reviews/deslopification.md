@@ -12,7 +12,7 @@ Then scan all of `src/`, `tests/`, `harness.py`, `mock.py`, `install.sh`,
 `flake.nix` and `.github/workflows/`.
 
 Definition: slop is code, comment, test, or doc text whose deletion or
-collapse changes nothing a user, a test, or an `AGENTS.md` invariant depends
+collapse changes nothing a user, a test, or an `AGENTS.md` principle depends
 on — or whose presence hides a failure the contract wants surfaced. The
 removal test decides: delete or collapse it; if behavior is unchanged (or an
 error now reaches the user or the model where the contract says it should), it
@@ -29,7 +29,7 @@ does not count as coverage:
   that becomes a result for the model) or is a finding. A fallback that
   substitutes a plausible value for an error — a default for a malformed
   config value, an empty list for an unreadable session, `0` for an
-  unparseable usage field — is the most harmful slop, because invariants 7
+  unparseable usage field — is the most harmful slop, because principles 7
   and 10 exist to forbid exactly that.
 - No improbable-case defense: guards, retries, re-validation, and recovery
   paths for states the code's own invariants make impossible (a value

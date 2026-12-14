@@ -8,7 +8,7 @@ table, the key table, completion, history search, and the mid-turn queue.
 `editor.rs` in full, `complete.rs` in full, `ui.rs` (`apply_key`, `Action`,
 the menu and chooser methods, `commit`, `echo_user`), `repl.rs` (`readline`,
 `pump`, `narrow`, `choose`, `take_back`, `recall_lines`), and `state.rs`
-(`read_history`, `append_history`).
+(`read_history`, `append_history`), and `clip.rs` in full (Alt+Q).
 
 Verify with depth — press every key in context, do not skim:
 
@@ -17,10 +17,10 @@ Verify with depth — press every key in context, do not skim:
   Alt+B/F word motion, empty buffer, one-character buffer, and a buffer ending
   in newline. Check that the cursor never splits a char and that the line shown
   is the line returned.
-- Kill ring: Ctrl+W, Ctrl+U, Ctrl+K, Alt+D, Alt+W kill what the docs say; Ctrl+Y
-  yanks the last kill; Ctrl+T and Alt+T transpose characters/words. Check
-  killing twice (does the ring replace or append?), kill+move+yank, yank with
-  an empty ring, and a kill at the start/end of the buffer.
+- Kill ring: Ctrl+W, Ctrl+U, Ctrl+K, Alt+D, Alt+W kill what the docs say;
+  Ctrl+Y yanks the last kill; Ctrl+T and Alt+T transpose characters/words.
+  Check killing twice (does the ring replace or append?), kill+move+yank, yank
+  with an empty ring, and a kill at the start/end of the buffer.
 - Editing and submission: Enter submits, Ctrl+J/Alt+Enter inserts a newline,
   Ctrl+C clears, Ctrl+D ends on an empty line and what it does on a non-empty
   one, paste with newlines and tabs, and a line starting with a space. Check
@@ -39,20 +39,25 @@ Verify with depth — press every key in context, do not skim:
   putting it on the line, the mark wrapping at both ends, ↓/↑ leaving the line
   as typed, and a single candidate. Check `/model` and `/thinking` argument
   completion is deliberately off.
-- Choosers: bare `/model`, `/model -g`, `/thinking`, `/sessions` and the startup
-  list. Typing narrows by spec/id, not by displayed row; the arrows stop at the
-  ends, as the README says; Enter
-  applies; Esc closes; a list that starts above the prompt; an empty filter;
-  and a session switch while the list is open. Check `/model dee` opening
-  narrowed and `/model provider/id` setting directly.
+- Choosers: bare `/model`, `/model -g`, `/thinking`, `/sessions` and the
+  startup list. Typing narrows by spec/id, not by displayed row; the arrows
+  stop at the ends, as the README says; Enter applies; Esc closes; a list that
+  starts above the prompt; an empty filter; and a session switch while the list
+  is open. Check `/model dee` opening narrowed and `/model provider/id` setting
+  directly.
 - Queue recall: ↑ with lines waiting takes them all back onto the prompt, above
   what was typed, in order, and empties the queue. Check ↑ when the queue holds
   a command, ↑ with a multiline typed line, and ↑ after the turn has read the
   lines (they must stay in the transcript and not come back).
 - Explore and mode keys: Shift+Tab toggles; the outline turns yellow; `/new`
-  resets explore on; a tool that disappears is not still in the completion or
-  command list. Check that a key pressed during a turn is queued or applied as
-  the docs say, not dropped.
+  resets explore on; the command list and completion do not change with the
+  mode beyond what the README says (the tool array never does). Check that a
+  key pressed during a turn is queued or applied as the docs say, not dropped.
+- Alt+Q: the selection from the first tool that reports one, in the order
+  the environment puts them, laid on the prompt as a blockquote at the cursor.
+  Check no selection, a missing or hanging tool, a selection over the cap, a
+  selection with control bytes or a trailing newline, a press mid-line and
+  during a turn, and that the quote is the line the model receives.
 - The echo: a committed line carries `█ ` in the transcript, not the box; a
   multiline line echoes all its rows; a wrapped box is one block; the cursor
   after submission sits where the next block begins. Check a paste of a whole

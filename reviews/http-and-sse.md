@@ -2,9 +2,10 @@
 
 Axe review prompt — one concern: **the client speaks exactly enough HTTP/1.1
 and SSE for any OpenAI-compatible provider, never hard-codes a provider, and
-every refusal or truncation is reported instead of being mistaken for a reply.**
+every refusal or truncation is reported instead of being mistaken for a
+reply.**
 
-Read first: `AGENTS.md` invariants 4 and 11, README "Config" (both tables),
+Read first: `AGENTS.md` principles 4 and 11, README "Config" (both tables),
 "Run" (piped), and the provider notes at the end of `AGENTS.md`. Then
 `src/http.rs` in full, `src/api.rs` in full, `src/config.rs` (`ProviderConfig`,
 `parse_provider`), and `mock.py` (which behaviors the fixtures do and do not
@@ -37,18 +38,19 @@ Verify with depth — walk the bytes, do not skim:
   by `\n`; `event:`, `id:`, `retry:` and comment keep-alives; a blank line as
   the dispatch boundary; `[DONE]`; a JSON object split across chunks; an
   unknown or malformed JSON line; a stream that ends without `[DONE]`. Check
-  the API's own loop: it currently trims and requires `data:` with no
-  multi-line joining — say whether that is a real provider gap.
+  what `api.rs`'s line loop accepts (trimming, the `data:` prefix forms,
+  multi-line joining) and say whether each gap is a real provider gap.
 - Tool calls: `index`, `id`, `type`, `function.name`, `function.arguments`
   split in pieces, several parallel calls, a call whose name arrives after the
   arguments, a duplicate index, a call with no `id`, an argument string that is
   not valid JSON, and an empty argument object. The assembler must produce one
   call per index with the arguments exactly concatenated.
 - Chat body: `model`, `messages`, `stream`, `tools`, `stream_options`, the
-  thinking level merge, `temperature`, and the absence or presence of
-  `max_tokens`. Check that `extra` is merged last and cannot overwrite
-  `messages` or `tools` accidentally, that `{}` leaves the provider default,
-  and that an unknown level falls back rather than sending nonsense.
+  thinking level merge, `temperature`, `max_tokens` in the field
+  `max_tokens_field` names, the `session_field` body field, and `store`. Check
+  that `extra` is merged last and cannot overwrite `messages` or `tools`
+  accidentally, that `{}` leaves the provider default, and that an unknown
+  level is a startup error, never a fallback (principle 10).
 - Models: `models_url`, auth header, the `data[].id` shape, a provider that
   reports `context_window` in any of the documented shapes, a malformed list,
   a 401, and one provider failing while others start. The splash must not wait

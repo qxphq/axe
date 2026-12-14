@@ -12,7 +12,7 @@ outside the review sandbox.
 
 Verify with depth — map invariants to tests, do not count assertions:
 
-- Invariant map: for each of `AGENTS.md`'s numbered invariants, name the test
+- Invariant map: for each of `AGENTS.md`'s numbered principles, name the test
   or harness scenario that would fail if it broke. Report each one with no
   test: prefix order and byte stability, append-only body and resume,
   compaction marker, frame layout and `slack`, one-writer repaint, editor keys,
@@ -20,17 +20,17 @@ Verify with depth — map invariants to tests, do not count assertions:
   sandbox denials, skills discovery and precedence, config validation, MCP
   merge/trust/names/transports, web parsers, state and history, version and
   packaging.
-- Distribution: the unit tests are concentrated in `main.rs`, `ui.rs`,
-  `markdown.rs` and `web.rs`. List modules with few or no tests (`turn.rs`,
-  `store.rs`, `sandbox.rs`, `prompt.rs`, `render.rs`) and say what a bug there
-  would cost. Flag a test that only exercises a helper while the documented
-  behavior lives in an untested caller.
+- Distribution: count the tests per module (`rg -c '#\[test\]' src`), list the
+  modules with few or none, and say what a bug there would cost. Flag a test
+  that only exercises a helper while the documented behavior lives in an
+  untested caller.
 - Quality, not presence: an assertion that mirrors the implementation, a test
   that would still pass if the feature broke, a happy path with no negative
   case (validation rejects, cleanup on failure, auth gates, cap boundaries,
-  duplicate handling, cancellation). Check mocks and fixtures are deterministic:
-  no real provider, no public DNS, no wall-clock or ordering assumptions, no
-  fixed port collision, no dependence on `HOME`, `TERM` or locale.
+  duplicate handling, cancellation). Check mocks and fixtures are
+  deterministic: no real provider, no public DNS, no wall-clock or ordering
+  assumptions, no fixed port collision, no dependence on `HOME`, `TERM` or
+  locale.
 - Unit-test hazards: tests that mutate process-wide state (`env::set_var`,
   `OnceLock`, cwd, `HOME`) and run in parallel; tests that depend on
   filesystem modes or a host `gzip`; a `#[cfg(test)]` path that differs from
@@ -38,11 +38,12 @@ Verify with depth — map invariants to tests, do not count assertions:
 - Harness coverage: `mock.py` fixtures (text, split, blank, slow, tool, fetch
   pages, paging, show, reason, empty, naming, compaction) and harness actions
   (`@resize`, `!keys`, `--work`, `--wait`, `--expect`/`--refute`,
-  `--no-fetch-local`). Map each to the behavior it pins. Name the missing
-  journeys: first-run chooser, resume replay, mid-turn queue and take-back,
-  mode flip and restart, sandbox denies, MCP trust + second start, job
-  cancellation, resize during a turn, piped output separation, terminal
-  escape stripping.
+  `--no-fetch-local`). Map each to the behavior it pins. CI already runs
+  the journeys `AGENTS.md` lists (deny and allow, the mid-turn queue, a
+  resize, fetch paging, `/compact`, MCP trust, `notify`); name which of these
+  are still missing: first-run chooser, resume replay, take-back, mode flip
+  and restart, job cancellation, resize during a turn, piped output
+  separation, terminal escape stripping, Alt+Q, `/mcp load`.
 - CI: `cargo fmt --check`, clippy, `cargo test --locked`, release build,
   the interactive harness job, and the 55% line-coverage gate. Check the
   coverage gate actually measures the changed code path (not just lines), the
@@ -62,8 +63,8 @@ Verify with depth — map invariants to tests, do not count assertions:
 
 For each finding give the invariant or documented behavior, the nearest
 existing test, `file:line` on both, and the failure a bug would produce that
-the suite would miss. Close with the highest-value missing tests first
-(likelihood × impact).
+the suite would miss. Before the Summary, list the highest-value
+missing tests first (likelihood × impact).
 
 Out of scope: fixing the code under test, judging the implementation except
 where it makes a test meaningless, and performance measurements (see

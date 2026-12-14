@@ -5,7 +5,7 @@ it shows, never touches the transcript or the bottom edge, and after any
 sequence of writes, resizes, chooser entries and mode changes the cursor is
 where the next block belongs.**
 
-Read first: `AGENTS.md` invariants 12–14; README "REPL" (the box, the frame,
+Read first: `AGENTS.md` principles 12–14; README "REPL" (the box, the frame,
 the status row, the chooser, the startup list) and "REPL" keys. Then `ui.rs`
 (`Frame`, `Frame::layout`, `Shown`, `Screen::draw`, `bottom`, `settle`,
 `write`, `flush`, `invalidate`, `repaint`, `clear_menu`, `reset`,
@@ -38,15 +38,22 @@ Verify with depth — build the row arithmetic for each state, do not skim:
   be lost or duplicated.
 - Resize and reflow: a resize invalidates first, repaints the area under the
   cursor even when no state changed, settles the frame back on the bottom, and
-  drops `slack` because no row above is known blank. Check a resize during a
+  drops `slack` because no row above is known blank — except a narrowing the
+  cursor proves the terminal rewrapped, whose old rows are measured, blanked
+  and kept as `slack`; a narrowing that also changed the height is trusted
+  only after a width-only one confirmed it. Each paint is one write inside a
+  synchronized update (`ui::Held`, `Term::reshape`): check no path flushes an
+  erased frame before its redraw. Check a resize during a
   streaming turn, during a chooser, while the prompt is taller than the new
   screen, and when the terminal reports its old size for one event. Check the
-  `@resize:COLSxROWS` harness path.
+  `@resize:COLSxROWS` harness path under tmux (measured branch) and
+  `--term pyte` (truncating fallback).
 - One writer: only `Screen::write` and `Screen::settle` write rows above the
   frame; every setter and transcript writer marks dirty; `repaint` paints only
   when dirty. Check a state change that forgets to mark dirty, a repaint that
   redraws everything anyway, and a work item finishing off the UI thread that
-  strands a row. No stray `print!` while a `Screen` exists; the startup banner
+  strands a row. A `notify` escape goes out through `repaint`, after the frame
+  it reports on. No stray `print!` while a `Screen` exists; the startup banner
   and piped output are the only writers before/without it.
 - Blocks: `Block` and `separated` are the one rule for the blank row between
   two blocks; a block never begins or ends with a blank row; consecutive tool
