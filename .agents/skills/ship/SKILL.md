@@ -37,15 +37,17 @@ do not fix speculatively.
    One commit per feature, imperative subject, no prefix. No `Co-Authored-By`
    trailer and no generated-by line: the message is the change's. Do not push.
 7. Check that every unpushed commit — on no remote-tracking ref — is dated
-   midnight UTC, author and committer both:
+   midnight UTC, author and committer both, and carries no `Co-Authored-By`
+   trailer a harness added:
    ```sh
-   git log HEAD --not --remotes --format='%h %at %ct %s' | awk '$2%86400 || $3%86400'
+   git log HEAD --not --remotes --format='%h %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3'
    ```
-   If it lists any, redate each to midnight UTC of its own author day,
-   keeping the order and the messages, from the oldest offender on:
+   If it lists any, rewrite each from the oldest offender on: midnight UTC of
+   its own author day, the trailer lines dropped, order and the rest of the
+   message kept:
    ```sh
-   base=$(git log HEAD --not --remotes --format='%H %at %ct' | awk '$2%86400 || $3%86400 {h=$1} END {print h}')^
-   git rebase "$base" -x 'd="@$(( $(git log -1 --format=%at) / 86400 * 86400 )) +0000"; GIT_COMMITTER_DATE="$d" git commit --amend --no-edit --no-verify --allow-empty -q --date="$d"'
+   base=$(git log HEAD --not --remotes --format='%H %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3 {h=$1} END {print h}')^
+   git rebase "$base" -x 'd="@$(( $(git log -1 --format=%at) / 86400 * 86400 )) +0000"; git log -1 --format=%B | grep -vi "^co-authored-by:" | GIT_COMMITTER_DATE="$d" git commit --amend -F - --no-verify --allow-empty -q --date="$d"'
    ```
    Then run the check again; it must print nothing. Never rewrite a commit
    a remote already has: list those in the report instead.
