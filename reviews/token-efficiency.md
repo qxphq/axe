@@ -4,7 +4,7 @@ Axe review prompt — one concern: **axe spends as few input and output tokens a
 the session needs, keeps the prefix cacheable, and knows what its context holds
 instead of estimating from bytes.**
 
-Read first: `AGENTS.md` invariants 4–7 (provider-agnostic, stable prefix, tools
+Read first: `AGENTS.md` principles 4–7 (provider-agnostic, stable prefix, tools
 are dumb), README "Config", "Instructions", "State and sessions", "Tools", "MCP
 servers", "REPL"; then `src/prompt.rs`, `src/tools.rs` (`BEHAVIOR`, `SPECS`,
 `definitions`, the truncation constants), `src/skills.rs` (catalogue and caps),
@@ -33,24 +33,27 @@ Verify with depth — measure the bytes and tokens, do not only read:
   content last; anything inside a session that changes the prefix (mode, cwd,
   time, model switch, resumed instructions, MCP restart); `session_header`
   stability; the skills catalogue appended last. Name which provider families
-  cache a stable prefix for free and which need request metadata, and whether
-  the "differences are config, never per-provider code paths" rule admits
-  `prompt_cache_key`, `cache_control`, `prompt_cache_retention`, or `store`.
+  cache a stable prefix for free and which need request metadata. Check that
+  the config fields that exist (`session_field`, `store`, `max_tokens_field`)
+  cover what each family needs, and whether `prompt_cache_key`,
+  `cache_control` or `prompt_cache_retention` would need anything beyond
+  config.
 - Usage accounting: parse cached-read and cache-write tokens as well as prompt,
-  completion and reasoning tokens. Check what the info row's fill means, whether
-  compaction decides on measured usage or the byte/4 fallback, and whether
-  `used` is reset when compaction or `/new` shrinks the history. Compare
-  `history_bytes` with the actual serialized request: JSON overhead, tool
-  results, code, and non-Latin text.
+  completion and reasoning tokens. Check what the info row's fill means,
+  whether compaction decides on measured usage or the byte/4 fallback, and
+  whether `used` is reset when compaction or `/new` shrinks the history.
+  Compare `history_bytes` with the actual serialized request: JSON overhead,
+  tool results, code, and non-Latin text.
 - Compaction: `/compact` by hand, and automatically when the request (the line
   about to be sent included) comes within `COMPACT_RESERVE` of the window,
-  keeping a `COMPACT_KEEP` tail verbatim. The request is half the window in characters,
-  capped at 200 000, drops the oldest lines, and cuts each message head/tail.
-  Check the summary request's own cost and output ceiling, whether a second
+  keeping a `COMPACT_KEEP` tail verbatim. The request is half the window in
+  characters, capped at 200 000, drops the oldest lines, and cuts each message
+  head/tail (its arithmetic is `turn-and-history.md`'s; here its cost). Check
+  the summary request's own cost and output ceiling, whether a second
   compaction summarizes a summary, whether file paths and decisions survive,
   and whether `/compact` can itself overflow. Weigh opencode's due/precompute/
   shrink and pi's keep-recent/reserve/file-list behavior against axe's
-  append-only marker (invariant 6); name the smallest borrow that fits.
+  append-only marker (principle 6); name the smallest borrow that fits.
 - Tool results, the largest input line item: `bash` 30 000 chars, `read` and
   `fetch` 50 000, MCP 30 000 with the whole text in a file. At four characters
   per token that is 7 500–12 500 tokens per call. Check whether the model is
@@ -90,17 +93,17 @@ Verify with depth — measure the bytes and tokens, do not only read:
   background precompute, overflow shrink, continuation hints, output ceilings,
   and preservation of file operations. Check a reference's license before
   proposing copied code; describe behavior, not a patch.
-- Session lifecycle: title, summary and naming requests, the naming excerpt, and
-  mode notes — count their tokens. Check that naming runs once, that a failed
-  naming does not retry every round, and that resume rebuilds the same prefix
-  rather than a longer or differently ordered one.
+- Session lifecycle: title, summary and naming requests, the naming excerpt,
+  and mode notes — count their tokens. Check that naming runs once, that a
+  failed naming does not retry every round, and that resume rebuilds the same
+  prefix rather than a longer or differently ordered one.
 
 For each finding, give the bytes or tokens on the wire (measured, or a labelled
 estimate), the request or round it lands in, and the user-visible cost: a more
 expensive turn, an earlier compaction, or a context that could have held
-another file. Close with a ranked table of saving, effort, risk, and whether
-the fix is objective or needs a prompt-policy decision. Prefer one measured
-example per claim to a catalogue of micro-savings.
+another file. Before the Summary, give a ranked table of saving, effort, risk,
+and whether the fix is objective or needs a prompt-policy decision. Prefer one
+measured example per claim to a catalogue of micro-savings.
 
 Out of scope: latency, CPU and repaint cost (see
 `performance-and-snappiness.md`), HTTP/SSE and compaction-marker correctness

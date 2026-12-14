@@ -4,13 +4,13 @@ Axe review prompt — one concern: **every byte a directory remembers is written
 once, privately, atomically, and a crash, a gzip-less host, or a resume can
 never make the session list and the session body disagree.**
 
-Read first: `AGENTS.md` invariants 6 and 10, and the Conventions paragraph on
+Read first: `AGENTS.md` principles 6 and 10, and the Conventions paragraph on
 sessions; README "State and sessions" (both tables and the paragraphs on
 archiving, search and defaults), "Config", "Run". Then `src/state.rs` in full,
 `src/sessions.rs` in full, `src/store.rs` (`fresh`, `resumed`, `record`,
 `finalize`, `compacted`), `main.rs` (`resume`, `replay`, `new_session`,
-`start_naming`, `poll_naming`, `sessions`; a piped run names nothing), and `startup.rs`
-(`run`, the default-model resolution).
+`start_naming`, `poll_naming`, `sessions`; a piped run names nothing), and
+`startup.rs` (`run`, the default-model resolution).
 
 Verify with depth — exercise the paths on paper with real inputs:
 

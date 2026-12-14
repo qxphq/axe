@@ -5,20 +5,23 @@ the binary enforces, and no secret reaches disk, a child process, a log, or a
 request it was not meant for.**
 
 Read first: README "Trust and security" in full, "Modes", "Config", "MCP
-servers"; `AGENTS.md` invariants 8–10 and 15. Then `src/config.rs` (key
+servers"; `AGENTS.md` principles 8–10 and 15. Then `src/config.rs` (key
 resolution, literal-key rejection), `src/tools.rs` (`read`'s `/proc` refusal,
 the child environment, `bash`), `src/state.rs` and `src/sessions.rs` (modes),
 `src/prompt.rs` (project wrapper), `src/web.rs` (source labels and sanitizer),
 `src/mcp.rs` (env/header expansion, trust prompt), `src/text.rs` (terminal
-escapes), and `main.rs`/`startup.rs` (banner, info row, errors).
+escapes, `notification`), `src/clip.rs` (the selection), and
+`main.rs`/`startup.rs` (banner, info row, errors).
 
 Verify with depth — follow the secret and the untrusted text:
 
 - Secret inputs: `api_key_env` only; a literal `api_key` is rejected; a missing
   variable skips the provider instead of sending an empty bearer; Brave's token
   via `search.brave`; MCP `headers` and `env` values expanded from axe's
-  environment. Check a token with quotes, a newline, or a non-ASCII byte; a
-  variable that is set but empty; and a search key configured but invalid.
+  environment; a remote entry's bearer goes only to that entry's `url`, and no
+  other auth store is read. Check a token with quotes, a newline, or a
+  non-ASCII byte; a variable that is set but empty; and a search key configured
+  but invalid.
 - Where a secret can surface: the request headers, an error body from the
   provider, a session JSONL line, the info row, the splash, a warning, an MCP
   error, the transcript of a failed fetch. Check `read` refusing `/proc`
@@ -43,21 +46,18 @@ Verify with depth — follow the secret and the untrusted text:
   description of a skill. Check that a fetched page, search snippet and MCP
   result are labelled untrusted and that the label cannot be spoofed by the
   content's first line.
-- `.mcp.json`: the one content that needs approval per path and content hash.
-  Check what the hash covers (whitespace, comments, key order, an edit, a
-  deletion), what the question shows (every command and every variable name,
-  not values), a non-interactive or piped start, a project file above cwd, and
-  a project entry that only toggles a global one. Check the trust record's
-  permissions and whether `/mcp forget` clears it.
-- Modes: the tool array is the same in both modes; explore refuses
-  `write`/`edit` in `execute`; normal refuses `fetch`/`web_search`; `/new` resets explore on;
-  the mode note says what is true. Check that the note, the tool array and
-  `execute` agree after a flip, a resume, and a model switch.
-- Terminal safety: source labels, project paths, model names, tool arguments,
-  fetched pages and command output must not carry ESC/CSI/OSC/C1 into the
-  terminal; clipboard and title sequences must be stripped, not just colored
-  over. Check `text::strip_control`, `terminal_text`, and every path that
-  prints content without going through them.
+- `.mcp.json`: the hash, the question and `/mcp forget` are checked in
+  `config-and-mcp.md`. Here check only the boundary: the question shows
+  variable names and never their values, and the trust record is `0600` and
+  cannot be planted through a symlink.
+- Modes: the gating itself is `tool-contract.md`'s. Here check that the mode
+  note, the tool array and `execute` agree after a flip, a resume, a model
+  switch and `/new`, so the model is never told a boundary that is not held.
+- Terminal safety: how `text::strip_control` and `terminal_text` strip is
+  `rendering.md`'s. Here check that every untrusted source reaches them:
+  source labels, project paths, model names, tool arguments, fetched pages,
+  command output, the Alt+Q selection, and the title and body a `notify`
+  escape carries, which axe writes inside an OSC of its own.
 - Debug and test knobs: `AXE_FETCH_ALLOW_LOCAL` must be compiled out of a
   release (verify the `cfg`, not the comment), the harness's local fixture
   server must not be reachable from a release, and a test-only environment

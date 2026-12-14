@@ -4,7 +4,7 @@ Axe review prompt — one concern: **one version lives in one place, every
 artifact the installer, flake and CI name actually exists, and a clean checkout
 can be built and released on each supported platform.**
 
-Read first: `AGENTS.md` invariants 1 and 16; README "Install", "Build", "Run";
+Read first: `AGENTS.md` principles 1 and 16; README "Install", "Build", "Run";
 `Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock`, `install.sh`, and
 `.github/workflows/ci.yml` in full.
 
@@ -35,21 +35,22 @@ Verify with depth — follow a release from commit to installed binary:
   Check that the `interactive` job actually runs a turn and asserts something,
   and that the coverage job measures the tests it claims.
 - Build: dependencies are strictly necessary and widely maintained
-  (`serde_json`, `rustls`, `webpki-roots`, `ratatui`, `unicode-width`, `libc`
-  on Linux); no crypto or compression crate; the rustls feature set and
-  target-gated `libc` compile on macOS and Linux; release profile and binary
-  size; no `unsafe` outside `sandbox.rs`; a `Cargo.lock` that matches the
-  manifest. Check a clean `cargo build --locked` and `cargo install --git
-  ... --locked`.
+  (`serde_json`, `rustls`, `webpki-roots`, `ratatui`, `unicode-width`,
+  `pulldown-cmark` without default features, `libc` on Linux); no crypto or
+  compression crate; the rustls feature set and target-gated `libc` compile on
+  macOS and Linux; release profile and binary size; no `unsafe` outside
+  `sandbox.rs`; a `Cargo.lock` that matches the manifest. Check a clean `cargo
+  build --locked` and `cargo install --git ... --locked`.
 - Docs and release agreement: README install URL, repo name, `latest` tag
   claim, supported platforms and glibc note; the version in `about`/banner;
   a license or third-party notice the README claims (do not invent one if
   absent; report a claim without a file as a finding). Check `install.sh`'s
   documented override and the release asset names against what CI uploads.
 - Reproducibility: a build from the same commit does not fetch a floating
-  dependency, the Nix build does not read the network, and the release binary is
-  stripped the same way on each target. Check the macOS targets cross-compiled
-  from a runner and the Rust toolchain pin (`stable` versus an MSRV claim).
+  dependency, the Nix build does not read the network, and the release binary
+  is stripped the same way on each target. Check the macOS targets
+  cross-compiled from a runner and the Rust toolchain pin (`stable` versus an
+  MSRV claim).
 
 For each finding give the platform or command affected and the concrete
 outcome: an install that fails on a supported machine, a release that publishes

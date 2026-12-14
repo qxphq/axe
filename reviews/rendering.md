@@ -5,7 +5,7 @@ terminal as complete, safely styled blocks with no control bytes and no lost
 content, and a streamed answer produces the same transcript as the same text
 delivered at once.**
 
-Read first: `AGENTS.md` invariants 5, 7, 13, 14 and the Conventions on
+Read first: `AGENTS.md` principles 5, 7, 13, 14 and the Conventions on
 transcript output, markdown, style and colors; README "REPL" (the box, status,
 glyphs and colors) and "Trust and security" (sanitizer). Then `src/markdown.rs`
 in full, `src/render.rs`, `src/text.rs`, and `ui.rs` (`text`, `streamed`,
@@ -43,16 +43,15 @@ Verify with depth — render the hard cases, do not skim:
   nested styles do not leak. Check markdown's code, quote, heading, link and
   dim styles against the theme's background.
 - Control bytes and safety: strip ESC, CSI, OSC, C1 and other controls from
-  model text, fetched pages, command output, file names, skill descriptions and
-  tool arguments; keep `\n` and `\t` where layout needs them. Check a page that
-  tries to set the title or clipboard, an invalid UTF-8 byte sequence, a NUL, a
-  backspace, and a right-to-left override. `terminal_text` must strip only when
-  stdout is a terminal; redirected output keeps the bytes.
-- Caps: 50 000 chars for `read` and `fetch`, 30 000 for `bash` and an MCP
-  result, 1 MiB off the wire for `fetch`, 64 MiB of captured command output.
-  Check the boundary is exact, the cut cannot split a UTF-8 char, the truncation
-  marker is present and says what was cut, and head-and-tail keeps the error at
-  the end and the command at the start.
+  model text, fetched pages, command output, file names, skill descriptions,
+  tool arguments, the Alt+Q selection and `notify` fields; keep `\n` and `\t`
+  where layout needs them. Check a page that tries to set the title or
+  clipboard, an invalid UTF-8 byte sequence, a NUL, a backspace, and a
+  right-to-left override. `terminal_text` must strip only when stdout is a
+  terminal; redirected output keeps the bytes.
+- Caps: the limits, boundaries and markers are `tool-contract.md`'s. Here
+  check only that a truncated result renders whole: no half escape, no broken
+  cell, and the marker shown as text.
 - Transcript lines: a tool call is one line whatever its arguments hold (name,
   command, mark, exit); consecutive calls are one block; a multi-line shell
   command and its output read under it; the reasoning line ends when the answer

@@ -17,12 +17,11 @@ Verify with depth — sample every layer and every doc claim, do not skim:
   code. Check the install/build/run instructions, the version sentence, and
   the `about` path: the binary returns README byte-for-byte, so a stale line is
   shipped in the product.
-- `AGENTS.md`: every numbered invariant must be true today; the architecture
-  list must name every module and no removed one (the recent `main.rs` split
-  into `repl.rs`/`startup.rs` is a check); the conventions (errors, transcript
-  lines, markdown, colors, commit style) must match the code; the provider
-  notes and build/test commands must be current; the harness examples must
-  actually run.
+- `AGENTS.md`: every numbered principle must be true today; the architecture
+  list must name every module and no removed one (and principle 3's module
+  count must match it); the conventions (errors, transcript lines, markdown,
+  colors, commit style) must match the code; the provider notes and build/test
+  commands must be current; the harness examples must actually run.
 - Module headers: each `//!` names the responsibility, the invariants it owns,
   and its collaborators. Flag a header that restates the filename, a module
   with no header, and a claim the code no longer makes (for example the HTTP
@@ -62,8 +61,8 @@ Verify with depth — sample every layer and every doc claim, do not skim:
 
 For each finding give the doc line and the code line (`file:line` on both
 sides), say which side is wrong, and the concrete cost: an agent edits the
-wrong module, a user trusts a limit that is not enforced, a stale command fails,
-or two docs disagree and neither can be trusted.
+wrong module, a user trusts a limit that is not enforced, a stale command
+fails, or two docs disagree and neither can be trusted.
 
 Out of scope: runtime correctness itself (each concern's own brief), README
 claims about sandbox enforcement (see `sandbox.md`) and MCP trust (see

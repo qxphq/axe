@@ -4,11 +4,12 @@ Axe review prompt — one concern: **the prefix is byte-stable for a session, it
 instructions say exactly what axe does, in the documented order, and the skills
 catalogue gives the model the smallest true picture of what is installed.**
 
-Read first: `AGENTS.md` invariants 5–6 and 10; README "Instructions", "Skills",
+Read first: `AGENTS.md` principles 5–6 and 10; README "Instructions", "Skills",
 "Modes"; `src/prompt.rs` in full, `src/tools.rs` (`BEHAVIOR`,
 `system_prompt`, `Mode::note`), `src/config.rs` (`read_agents`, `find_agents`,
 `parse_skills`), `src/skills.rs` in full, `src/startup.rs` (prompt assembly),
-and `src/main.rs` (`base_messages`, `skill_listing`, `set_mode`, `new_session`).
+`src/store.rs` (`Messages::new`, `restart`), and `src/main.rs`
+(`skill_listing`, `set_mode`, `new_session`).
 
 Verify with depth — compare the rendered prompt and the code it describes:
 
@@ -31,9 +32,11 @@ Verify with depth — compare the rendered prompt and the code it describes:
   nothing above. A resume rebuilds the same prefix from current instructions;
   check a changed `AGENTS.md` or a new skill on resume (new session boundary)
   and whether the model ever sees two different prefixes in one session.
-- Tool array: `definitions()` is a `OnceLock`; MCP tools are appended once;
-  a mode flip leaves the array unchanged (and the note explains the tool set);
-  an MCP restart does not rebuild it. Check the order (built-ins first), the
+- Tool array: the built-in part is a `OnceLock`; MCP tools are appended when
+  their server starts, and `/mcp load` appends a lazy server's tools once
+  (`mcp::generation`), the one prefix break and the user's choice; a mode
+  flip leaves the array unchanged (and the note explains the tool set); an
+  MCP restart does not rebuild it. Check the order (built-ins first), the
   descriptions, and whether the README's seven-tool table matches the array.
 - Skills discovery: locations and precedence (project at or above cwd up to
   the repository root, global config dir, `~/.agents/skills`, config paths);

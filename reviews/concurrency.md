@@ -4,7 +4,7 @@ Axe review prompt — one concern: **exactly one thread mutates the session and
 one owns the terminal, and every cross-thread path either queues work or drops
 it deliberately — never races, deadlocks, or paints from the wrong thread.**
 
-Read first: `AGENTS.md` invariants 12–13 and the mid-turn queue paragraph in
+Read first: `AGENTS.md` principles 12–13 and the mid-turn queue paragraph in
 Conventions; README "REPL" (turns in the background, queued lines, two-press
 interrupt) and "Modes". Then `main.rs` (the two producers, `event`, `key`,
 `send`, `run_interactive`, `run_piped`, the turn spawn), `repl.rs` (`Event`,
@@ -47,15 +47,17 @@ Verify with depth — follow each event from producer to mutation:
   switch, `/new`, or a quit while they run; a result applied to the session it
   was started for; a second naming; and a poll that only runs on the idle tick
   (what if the user types continuously?).
-- MCP: the stdio reader thread parses one JSON-RPC reply at a time; check
-  request-id matching, a server that prints something that is not JSON, stderr
-  tailing, timeout, server exit, a call cancelled while the process stays up,
-  and `/explore` restarting servers while a call is in flight. Check the HTTP
-  path's session id shared across calls and its DELETE on close.
+- MCP: the stdio reader thread and its caller — request-id matching with two
+  calls in flight, a call cancelled while the process stays up, `/explore`
+  restarting servers and `/mcp load` starting one while a call is in flight,
+  and the HTTP path's session id shared across calls. Timeout, stderr,
+  non-JSON lines and server exit as protocol are `config-and-mcp.md`'s.
 - Locking: axe has few mutexes (`mcp::lock`, the stderr tail, statics). For
   each, name the critical section, what can block inside it, and whether a
   second thread can re-enter. Check `OnceLock` initialization under a race
-  (two threads touching `definitions()` or the sandbox scratch) and any
+  (two threads touching the built-in tool list or the sandbox scratch),
+  `definitions()` rebuilding on an `mcp::generation` bump while a turn reads
+  it, and any
   `unsafe` shared state.
 - Pipes and children: stdout/stderr of a bash child are read while it runs;
   check a child that fills stderr, a child that ignores SIGTERM, a child that
