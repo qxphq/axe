@@ -36,20 +36,23 @@ do not fix speculatively.
    ```
    One commit per feature, imperative subject, no prefix. No `Co-Authored-By`
    trailer and no generated-by line: the message is the change's. Do not push.
-7. Check that every unpushed commit — on no remote-tracking ref — is dated
-   midnight UTC, author and committer both, and carries no `Co-Authored-By`
-   trailer a harness added:
+7. Check that every commit on `HEAD` — pushed or not — is dated midnight UTC,
+   author and committer both, and carries no `Co-Authored-By` trailer a harness
+   added:
    ```sh
-   git log HEAD --not --remotes --format='%h %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3'
+   git log HEAD --format='%h %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3'
    ```
-   If it lists any, rewrite each from the oldest offender on: midnight UTC of
-   its own author day, the trailer lines dropped, order and the rest of the
-   message kept:
+   If it lists any, rewrite from the oldest offender on: midnight UTC of its own
+   author day, the trailer lines dropped, order and the rest of the message kept:
    ```sh
-   base=$(git log HEAD --not --remotes --format='%H %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3 {h=$1} END {print h}')^
+   base=$(git log HEAD --format='%H %at %ct %(trailers:key=Co-authored-by,valueonly,separator=;)' | awk '$2%86400 || $3%86400 || NF > 3 {h=$1} END {print h}')^
    git rebase "$base" -x 'd="@$(( $(git log -1 --format=%at) / 86400 * 86400 )) +0000"; git log -1 --format=%B | grep -vi "^co-authored-by:" | GIT_COMMITTER_DATE="$d" git commit --amend -F - --no-verify --allow-empty -q --date="$d"'
    ```
-   Then run the check again; it must print nothing. Never rewrite a commit
-   a remote already has: list those in the report instead.
+   Then run the check again; it must print nothing, and `git diff <old tip> HEAD`
+   must be empty — a rewrite changes the metadata and nothing else. An offender a
+   remote already has changes every hash below it, so that remote needs
+   `git push --force-with-lease`; say which refs moved and which push failed, and
+   name the offender whose rewrite reached deepest, since it decides how much of
+   the published history the force-push replaces.
 8. Report the commit hash, subject, the version, files touched, and
-   anything skipped or redated.
+   anything skipped, redated or force-pushed.
