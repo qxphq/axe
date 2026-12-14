@@ -503,7 +503,9 @@ where a build failed, and re-running the command that wrote it may not be safe.
 `kill` stops the task's whole process group. It has no timeout, and at 64 MiB
 of output the task is killed. The confinement is `bash`'s, applied when the
 task starts — a later mode flip does not narrow a process — and a task still
-running when the session ends is killed with it.
+running when the session ends is killed with it. In the transcript a call reads
+`◷ bg check 1 ✓` and, dim on the row under it, the status the poll reported
+(`task 1: running (12s)`): the task's output is the model's, not the transcript's.
 
 `fetch` takes 1 MiB off the wire at most and gives the model at most 50 000
 characters, with `start` and `chars` to page through a longer page; a body it

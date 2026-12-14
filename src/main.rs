@@ -1063,7 +1063,7 @@ impl Session {
                         let rows = marked(
                             // The log keeps no mode: today's would claim a
                             // confinement the call may not have run under.
-                            call_rows(&call, None),
+                            call_rows(&call, None, Some(result)),
                             mark(&call.name, result),
                         );
                         screen.insert(
@@ -3189,7 +3189,7 @@ mod tests {
             name: "bash".into(),
             arguments: json!({ "command": script }).to_string(),
         };
-        let rows = marked(call_rows(&call, Some(true)), (Paint::Green, "✓"));
+        let rows = marked(call_rows(&call, Some(true), None), (Paint::Green, "✓"));
         assert_eq!(
             plain_rows(&rows),
             "▷ cd \"$TMPDIR\" ✓\n│ cat > a.py <<'EOF'\n│     print(1)\n│ EOF\n│ python3 a.py"

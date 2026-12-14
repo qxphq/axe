@@ -138,14 +138,41 @@ pub(crate) fn shell_rows(command: &str, explore: Option<bool>) -> Vec<Row> {
 
 /// A finished call as rows: a `bash` command whole, any other call on its one
 /// line. `explore` is `None` when the mode the call ran under is not known.
-pub(crate) fn call_rows(call: &api::ToolCall, explore: Option<bool>) -> Vec<Row> {
+pub(crate) fn call_rows(
+    call: &api::ToolCall,
+    explore: Option<bool>,
+    result: Option<&str>,
+) -> Vec<Row> {
     if call.name == "bash" {
         let v: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
         if let Some(command) = v["command"].as_str() {
             return shell_rows(command, explore);
         }
     }
-    vec![call_line(call, explore.unwrap_or(false))]
+    let mut rows = vec![call_line(call, explore.unwrap_or(false))];
+    // A poll is the point of a `bg` call, and its result is the model's alone:
+    // the first line, dim under the call, is what the task was doing when it
+    // was asked. A refusal keeps its red detail instead of echoing it twice.
+    if call.name == "bg" {
+        if let Some(hint) = result
+            .filter(|result| !failed(&call.name, result))
+            .and_then(hint)
+        {
+            rows.push(vec![
+                (Paint::Plain, "  ".to_string()),
+                (Paint::Dim, "│".to_string()),
+                (Paint::Plain, " ".to_string()),
+                (Paint::Dim, hint),
+            ]);
+        }
+    }
+    rows
+}
+
+/// A result's first line as one dim row: the status a `bg` poll reported.
+fn hint(result: &str) -> Option<String> {
+    let line = result.lines().next()?.trim();
+    (!line.is_empty()).then(|| text::oneline(line, 120))
 }
 
 /// The outcome's glyph at the end of a call's first row, where a one-line
@@ -173,6 +200,38 @@ pub(crate) fn plain_rows(rows: &[Row]) -> String {
         .join("\n")
 }
 
+/// A `bg` call on its one line: the action, then the id it reads or the
+/// command it starts. Only a poll is read-only (cyan); starting and killing
+/// are actions (yellow), and a start carries the command's mode like `bash`'s.
+fn bg_line(v: &Value, explore: bool) -> Vec<(Paint, String)> {
+    let action = v["action"].as_str().unwrap_or("");
+    let (paint, payload) = match action {
+        "check" => (Paint::Cyan, v["id"].as_u64().map(|id| id.to_string())),
+        "kill" => (Paint::Yellow, v["id"].as_u64().map(|id| id.to_string())),
+        _ => (
+            if explore { Paint::Cyan } else { Paint::Yellow },
+            v["command"]
+                .as_str()
+                .map(|command| text::oneline(command, 120)),
+        ),
+    };
+    let mut spans = vec![
+        (Paint::Plain, "  ".to_string()),
+        (paint, "◷".to_string()),
+        (Paint::Plain, " ".to_string()),
+        (paint, "bg".to_string()),
+    ];
+    if !action.is_empty() {
+        spans.push((Paint::Plain, " ".to_string()));
+        spans.push((paint, text::oneline(action, 16)));
+    }
+    if let Some(payload) = payload {
+        spans.push((Paint::Plain, " ".to_string()));
+        spans.push((paint, payload));
+    }
+    spans
+}
+
 // Echo tool calls compactly: show the arguments that identify the target, never
 // the raw JSON. `bash` is the exception that proves it: its argument is the
 // call, and `call_rows` shows it whole.
@@ -194,6 +253,9 @@ pub(crate) fn call_line(call: &api::ToolCall, explore: bool) -> Vec<(Paint, Stri
     if call.name == "bash" {
         let command = v["command"].as_str().unwrap_or("bash");
         return shell_line(command, explore);
+    }
+    if call.name == "bg" {
+        return bg_line(&v, explore);
     }
 
     let mut parts = Vec::new();
@@ -332,11 +394,14 @@ mod tests {
             name: "bash".into(),
             arguments: r#"{"command":"make\nmake test"}"#.into(),
         };
-        let rows = call_rows(&call, None);
+        let rows = call_rows(&call, None, None);
         assert!(rows.iter().all(|row| matches!(row[3].0, Paint::Plain)));
-        assert!(matches!(call_rows(&call, Some(true))[0][3].0, Paint::Cyan));
         assert!(matches!(
-            call_rows(&call, Some(false))[1][3].0,
+            call_rows(&call, Some(true), None)[0][3].0,
+            Paint::Cyan
+        ));
+        assert!(matches!(
+            call_rows(&call, Some(false), None)[1][3].0,
             Paint::Yellow
         ));
     }
@@ -375,6 +440,45 @@ mod tests {
         // A stderr line strips what it styles, decided by stderr.
         let styled = text::styled("\x1b]0;title\x07x", Paint::Red.style());
         assert_eq!(styled, "\x1b[31m]0;titlex\x1b[0m", "only axe's own codes");
+    }
+
+    /// A `bg` call says what it asked of the task, and the poll's result,
+    /// which the model alone reads, leaves its status line dim under the call.
+    #[test]
+    fn a_bg_call_carries_the_status_of_the_poll() {
+        let bg = |args: &str| api::ToolCall {
+            id: "1".into(),
+            name: "bg".into(),
+            arguments: args.into(),
+        };
+        let start = bg(r#"{"action":"start","command":"cargo test"}"#);
+        let rows = marked(
+            call_rows(&start, Some(false), Some("task 1: started\n")),
+            (Paint::Green, "✓"),
+        );
+        assert_eq!(
+            plain_rows(&rows),
+            "◷ bg start cargo test ✓\n│ task 1: started"
+        );
+        // A poll reads: cyan whatever the mode; killing is an action.
+        let check = bg(r#"{"action":"check","id":1}"#);
+        let rows = marked(
+            call_rows(&check, Some(false), Some("task 1: running (12s)\n")),
+            (Paint::Green, "✓"),
+        );
+        assert!(matches!(rows[0][1].0, Paint::Cyan));
+        assert_eq!(plain_rows(&rows), "◷ bg check 1 ✓\n│ task 1: running (12s)");
+        let kill = bg(r#"{"action":"kill","id":3}"#);
+        assert!(matches!(
+            call_rows(&kill, Some(true), None)[0][1].0,
+            Paint::Yellow
+        ));
+        // A refusal is the red detail's, not a dim echo of it.
+        let rows = call_rows(&check, Some(false), Some("error: bg: no task 9"));
+        assert_eq!(rows.len(), 1);
+        // A resumed call's missing result leaves the call line alone.
+        assert_eq!(call_rows(&check, None, None).len(), 1);
+        assert_eq!(call_rows(&check, None, Some("")).len(), 1);
     }
 
     #[test]
