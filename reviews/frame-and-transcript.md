@@ -66,10 +66,10 @@ Verify with depth — build the row arithmetic for each state, do not skim:
   (and what a line explicitly asks for), harness lines go to stderr. Check a
   turn that calls a tool, a `!cmd`, `/sessions` and `/model` without a screen.
 
-For each finding give the terminal size, the state sequence, `file:line`, and
-the visible wrong frame: rows drawn over the transcript, blank rows left above
-a block, a prompt row below the bottom edge, a lost line, or a cursor one cell
-off from where the next character appears.
+For each finding give the terminal size, the state sequence, and the visible
+wrong frame: rows drawn over the transcript, blank rows left above a block, a
+prompt row below the bottom edge, a lost line, or a cursor one cell off from
+where the next character appears.
 
 Out of scope: key semantics and the editor (see `prompt-editing.md`), the
 content and styling of markdown (see `rendering.md`), and thread interactions

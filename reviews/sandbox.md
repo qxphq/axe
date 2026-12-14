@@ -48,10 +48,8 @@ Verify with depth — deny first, allow second:
   test that would pass with the ruleset dropped is a finding; a comment that
   says a check is kernel-enforced where it is a string check is a finding too.
 
-For each finding give the syscall or rule at `file:line`, the invariant
-violated, and what a model can write or exec that the docs say it cannot.
-Close with the verified-clean list and any claim that needs a live run (name
-the exact `!` command).
+For each finding give the syscall or rule at `file:line` and what a model can
+write or exec that the docs say it cannot.
 
 Out of scope: network confinement (there is none in either mode; report only
 claims), MCP protocol and config semantics (see `config-and-mcp.md`), tool

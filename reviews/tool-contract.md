@@ -60,10 +60,10 @@ Verify with depth — call each tool with the hard arguments:
   test pins it. A schema sentence with no test is a gap, not automatically a
   bug; name the invariant the test should pin and where it belongs.
 
-For each finding give the call's JSON, `file:line`, the description or schema
-sentence it contradicts, and the concrete outcome: the model wastes a round on
-a wrong assumption, a cap silently loses the error, an edit changes the wrong
-text, or a tool succeeds where the mode says it must not.
+For each finding give the call's JSON, the description or schema sentence it
+contradicts, and the concrete outcome: the model wastes a round on a wrong
+assumption, a cap silently loses the error, an edit changes the wrong text, or
+a tool succeeds where the mode says it must not.
 
 Out of scope: kernel confinement (see `sandbox.md`), HTTP/web parsing (see
 `http-and-sse.md`, `web-tools.md`), MCP transport and config (see

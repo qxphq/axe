@@ -51,10 +51,10 @@ Verify with depth — follow a release from commit to installed binary:
   stripped the same way on each target. Check the macOS targets cross-compiled
   from a runner and the Rust toolchain pin (`stable` versus an MSRV claim).
 
-For each finding give the file line, the platform or command affected, and the
-concrete outcome: an install that fails on a supported machine, a release that
-publishes the wrong version, a binary that cannot find a shell tool, or a
-consumer whose lock cannot resolve.
+For each finding give the platform or command affected and the concrete
+outcome: an install that fails on a supported machine, a release that publishes
+the wrong version, a binary that cannot find a shell tool, or a consumer whose
+lock cannot resolve.
 
 Out of scope: runtime behavior (each concern's brief), the README's product
 claims beyond packaging (see `llm-ergonomics.md`), and dependency choice as

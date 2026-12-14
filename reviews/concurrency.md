@@ -63,9 +63,8 @@ Verify with depth — follow each event from producer to mutation:
   `read_stderr` cannot fill its tail buffer forever.
 
 For each finding give the interleaving (which thread does what, in which
-order), `file:line`, the invariant or documented behavior it breaks, and the
-visible symptom: a hung prompt, a lost line, a double-submitted turn, a stale
-status, a corrupted history, or a process that will not exit.
+order) and the visible symptom: a hung prompt, a lost line, a double-submitted
+turn, a stale status, a corrupted history, or a process that will not exit.
 
 Out of scope: frame geometry and painting rules (see
 `frame-and-transcript.md`), HTTP framing and SSE (see `http-and-sse.md`), and

@@ -111,13 +111,11 @@ collapsing it changes ("nothing" or "surfaces a failure", and to whom: the
 user, the model, a test), and the net lines it removes.
 
 Fix rule: a deslop fix removes or collapses code. Collapsing repetition into
-one small private helper inside the owning module is a collapse; a new
-module, trait, or cross-module abstraction to replace slop is not
-(principle 3). Removing a failure-hiding fallback gets a regression test
-proving the error now surfaces — a unit test for pure logic, a `harness.py`
-journey when only the terminal shows it. Removing a config key, flag or
-documented behavior changes the README in the same commit and is a
-needs-input finding, since a user may rely on it.
+one small private helper inside the owning module is a collapse; a new module,
+trait, or cross-module abstraction to replace slop is not (principle 3).
+Removing a failure-hiding fallback gets a regression test proving the error now
+surfaces. Removing a config key, flag or documented behavior changes the README
+in the same commit and is a needs-input finding, since a user may rely on it.
 
 Out of scope: doc freshness and cross-references (see `llm-ergonomics.md`),
 missing tests as such (see `test-coverage.md`), the token cost of prompt text
