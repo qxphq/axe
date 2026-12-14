@@ -1,7 +1,7 @@
 # axe
 
 Minimal coding agent harness in Rust: one binary, a line REPL, OpenAI-compatible
-providers, seven tools. The code is the source of truth; this file records the
+providers, eight tools. The code is the source of truth; this file records the
 invariants a change must not break.
 
 ## Principles
@@ -40,10 +40,10 @@ invariants a change must not break.
    Sessions are append-only JSONL,
    replayed on resume; `/compact` appends a marked summary and the loader starts
    from the last marker, so the bytes stay and the request shrinks.
-7. **Tools are dumb.** `read`, `write`, `edit`, `bash`, `about`, `fetch`,
+7. **Tools are dumb.** `read`, `write`, `edit`, `bash`, `bg`, `about`, `fetch`,
    `web_search`, plus whatever an MCP server contributes as
    `mcp__<server>__<tool>`. No `glob`, `grep`, or `list`; `bash` + `rg`/`fd`
-   covers them. The built-in seven never become a server: their confinement,
+   covers them. The built-in eight never become a server: their confinement,
    caps and schemas are axe's.
    `about` returns the compiled-in `README.md`: documentation, not a code path.
    `fetch`/`web_search` are HTTP(S) GET with the body reduced to text and
@@ -51,9 +51,10 @@ invariants a change must not break.
    explore's allowlist because a command sends what `fetch` cannot. Tool errors
    are results for the model, not harness failures, and an argument its schema
    typed is never silently defaulted: absent is the default, a wrong type is an
-   error the model can act on. Truncate output, timeout
-   `bash`, cap `fetch` at 1 MiB/50 000 chars and `web_search` at 1 MiB/20
-   results; a `bash` or MCP result cut to fit names an owner-only file holding
+   error the model can act on. Truncate output, timeout `bash`, cap `bg`'s
+   output and kill the task past it, cap `fetch` at 1 MiB/50 000 chars and
+   `web_search` at 1 MiB/20
+   results; a `bash`, `bg` or MCP result cut to fit names an owner-only file holding
    the whole text, so the middle is never reachable only by re-running the
    command that wrote it.
 8. **No approval prompts.** Bash runs unprompted by explicit user decision. Do not
@@ -263,7 +264,9 @@ invariants a change must not break.
 - `sessions.rs` — meta sidecar and append-only JSONL body per session; listing,
   search, system gzip for old bodies, UTC stamp, and the compaction marker a
   body continues from.
-- `tools.rs` — tool registry, schemas, generated prompt, local tools, `about`,
+- `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
+  task registry (a task is a child the turn does not wait for, confined when it
+  starts and killed with the session), `about`,
   and `Mode`: the tool set a session runs with, and the note and denial that
   announce it.
 - `web.rs` — `fetch`/`web_search`: host guard, HTML tokenizer, sanitizer,
