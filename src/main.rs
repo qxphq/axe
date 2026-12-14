@@ -155,6 +155,9 @@ fn main() {
     // go first — a server still alive has the scratch in its write rules and
     // could put a file back under it.
     mcp::shutdown();
+    // A background task's group goes next: its output lives in the scratch the
+    // line below removes.
+    tools::cleanup();
     // The scratch directory is the one thing a session creates outside the
     // terminal; a static's `Drop` never runs, so this is the hook.
     sandbox::cleanup();

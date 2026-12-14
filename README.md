@@ -7,7 +7,7 @@
 ```
 
 A tiny coding agent in Rust. One binary, one line REPL, any
-OpenAI-compatible `chat/completions` server, seven tools, **seven dependencies**.
+OpenAI-compatible `chat/completions` server, eight tools, **seven dependencies**.
 It does not compete in features with your shell, your tools or your OS.
 
 Sessions start in explore mode (shown as `read-only`), where `fetch` and
@@ -475,12 +475,13 @@ A flip during the final answer takes effect when the turn ends.
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; ambiguous `old` fails |
 | `bash(command)` | run `sh -c` here; 120 s, 30 000 characters |
+| `bg(action, command?, id?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it |
 | `about()` | return this file: tools, config, paths, limits |
 | `fetch(url, start?, chars?)` | read a web page as text; explore mode only |
 | `web_search(query, count?)` | ranked results; explore mode only |
 
 An MCP server's tools join the same array as `mcp__<server>__<tool>`; see
-[MCP servers](#mcp-servers). The seven above are always axe's own and never
+[MCP servers](#mcp-servers). The eight above are always axe's own and never
 move behind a server.
 
 `read` returns lines without numbering, joined with LF: a CRLF file reads as
@@ -496,6 +497,13 @@ the working directory.
 output over 30 000 characters is cut, not streamed, and the result names an
 owner-only file holding each whole stream: the middle of a long log is usually
 where a build failed, and re-running the command that wrote it may not be safe.
+
+`bg` is the same command without the wait: `start` returns an id at once,
+`check` returns the status and the output written since the previous check, and
+`kill` stops the task's whole process group. It has no timeout, and at 64 MiB
+of output the task is killed. The confinement is `bash`'s, applied when the
+task starts — a later mode flip does not narrow a process — and a task still
+running when the session ends is killed with it.
 
 `fetch` takes 1 MiB off the wire at most and gives the model at most 50 000
 characters, with `start` and `chars` to page through a longer page; a body it

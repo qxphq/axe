@@ -1,5 +1,5 @@
 //! The tool registry and local tools: schemas, the generated prompt, `read`,
-//! `write`, `edit`, `bash`, and `about`. Web tools live in `web.rs`.
+//! `write`, `edit`, `bash`, `bg`, and `about`. Web tools live in `web.rs`.
 //!
 //! `Mode` is here too: which tools a session has, the note that announces a
 //! flip, and the denial a confined command's result carries. The catalogue
@@ -10,8 +10,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,8 +50,14 @@ const EDIT: Spec = Spec {
 
 const BASH: Spec = Spec {
     name: "bash",
-    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr; 120s timeout. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
+    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr; 120s timeout. A command that outlives the turn belongs in `bg`. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
     parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"}},"required":["command"]}"#,
+};
+
+const BG: Spec = Spec {
+    name: "bg",
+    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. Use it instead of `bash` for anything long-running — builds, installs, test suites, servers. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill"],"description":"start a task, check a task, or kill a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill)"}},"required":["action"]}"#,
 };
 
 /// axe's own README, compiled in: the binary describes itself without a
@@ -181,7 +187,7 @@ impl Mode {
 
 // ---- the catalogue ----
 
-const SPECS: &[Spec] = &[READ, WRITE, EDIT, BASH, ABOUT, FETCH, WEB_SEARCH];
+const SPECS: &[Spec] = &[READ, WRITE, EDIT, BASH, BG, ABOUT, FETCH, WEB_SEARCH];
 
 /// The array as last built, and the MCP catalogue generation it was built from.
 struct Catalogue {
@@ -295,6 +301,7 @@ pub fn execute(name: &str, args: &str, cancel: &Cancel, mode: Mode) -> String {
     match name {
         "read" => read(&args),
         "bash" => bash(&args, cancel, mode),
+        "bg" => bg(&args, mode),
         // Documentation, no I/O: the same answer in both modes.
         "about" => README_TEXT.to_string(),
         // The catalogue is mode-independent, so a toggle leaves the cached
@@ -679,18 +686,7 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
             Ok(None) => {
                 if cancel.cancelled() && !interrupted {
                     interrupted = true;
-                    // `--` is not optional: without it `kill` reads the
-                    // negative pid as an option and signals nothing.
-                    sandbox::kill_group("-TERM", pid);
-                    // Grace period, then the whole group gets SIGKILL.
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
-                        thread::sleep(Duration::from_millis(20));
-                    }
-                    if child.try_wait().ok().flatten().is_none() {
-                        sandbox::kill_group("-KILL", pid);
-                    }
-                    match child.wait() {
+                    match terminate(&mut child, pid) {
                         Ok(status) => break status,
                         Err(e) => return format!("error: wait: {e}"),
                     }
@@ -760,6 +756,23 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         out.push_str(&err_file.name());
     }
     out
+}
+
+/// Stop a child's whole process group: a pipeline or a runtime must not
+/// outlive its leader. `--` is not optional — without it `kill` reads the
+/// negative pid as an option and signals nothing. The grace period is for a
+/// program that shuts down on TERM; past it the group is killed outright.
+fn terminate(child: &mut Child, pid: i32) -> std::io::Result<ExitStatus> {
+    sandbox::kill_group("-TERM", pid);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if child.try_wait().ok().flatten().is_none() {
+        sandbox::kill_group("-KILL", pid);
+    }
+    // `wait` answers with the status `try_wait` already reaped, if it did.
+    child.wait()
 }
 
 /// `EACCES` from Landlock and `EPERM` from seccomp both arrive as one of these
@@ -840,6 +853,249 @@ fn read_output(file: &mut File, max: u64) -> String {
         let _ = file.seek(SeekFrom::Start(0));
         let _ = file.read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+// ---- background tasks ----
+
+/// A command that outlived the call that started it. `bash` holds the turn for
+/// the whole command; a build, an install or a server does not belong there, so
+/// `bg start` returns an id at once and the model asks later. The confinement
+/// is `bash`'s and was applied when the task started: a mode flip does not
+/// narrow a process.
+struct Task {
+    id: usize,
+    child: Child,
+    out: Capture,
+    err: Capture,
+    /// Bytes of each capture already handed to the model: a check returns what
+    /// the previous one did not.
+    out_at: u64,
+    err_at: u64,
+    /// The reaped child's `exit N`; `None` while it runs.
+    status: Option<String>,
+    started: Instant,
+    /// Set by the watcher when it kills the task at the output cap.
+    too_big: Arc<AtomicBool>,
+    /// Set once the child is reaped, so the watcher stops before it can signal
+    /// a pid the system has recycled.
+    reaped: Arc<AtomicBool>,
+    /// Whether the task runs under explore mode's confinement, so a refused
+    /// write is reported with the rule it broke, as `bash` does.
+    explore: bool,
+}
+
+static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
+static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
+
+fn bg(args: &Value, mode: Mode) -> String {
+    match string(args, "action") {
+        Ok("start") => bg_start(args, mode),
+        Ok("check") => bg_check(args),
+        Ok("kill") => bg_kill(args),
+        Ok(other) => {
+            format!("error: bg: \"action\" must be start, check or kill, got {other:?}")
+        }
+        Err(e) => e,
+    }
+}
+
+fn bg_start(args: &Value, mode: Mode) -> String {
+    let command = match string(args, "command") {
+        Ok(command) => command,
+        Err(e) => return e,
+    };
+    let (out, err) = match (Capture::new("stdout"), Capture::new("stderr")) {
+        (Ok(out), Ok(err)) => (out, err),
+        (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
+    };
+    let (out_write, err_write) = match (out.file.try_clone(), err.file.try_clone()) {
+        (Ok(out), Ok(err)) => (out, err),
+        (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
+    };
+    let mut cmd = match sandbox::shell(command, mode.explore()) {
+        Ok(cmd) => cmd,
+        Err(e) => return format!("error: {e}"),
+    };
+    let child = match cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_write))
+        .stderr(Stdio::from(err_write))
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => return format!("error: spawn: {e}"),
+    };
+
+    // A task the model never checks must still not fill the disk, so the cap is
+    // watched rather than only measured when someone asks. The watcher stops as
+    // soon as the child is reaped: a reaped pid may be reused.
+    let too_big = Arc::new(AtomicBool::new(false));
+    let reaped = Arc::new(AtomicBool::new(false));
+    {
+        let too_big = Arc::clone(&too_big);
+        let reaped = Arc::clone(&reaped);
+        let pid = child.id() as i32;
+        let (out_path, err_path) = (out.path.clone(), err.path.clone());
+        thread::spawn(move || {
+            while !reaped.load(Ordering::Relaxed) {
+                if file_size(&out_path) + file_size(&err_path) > BASH_OUTPUT_CAP {
+                    sandbox::kill_group("-KILL", pid);
+                    too_big.store(true, Ordering::Relaxed);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
+
+    let id = NEXT_TASK.fetch_add(1, Ordering::Relaxed);
+    TASKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Task {
+            id,
+            child,
+            out,
+            err,
+            out_at: 0,
+            err_at: 0,
+            status: None,
+            started: Instant::now(),
+            too_big,
+            reaped,
+            explore: mode.explore(),
+        });
+    format!("task {id}: started\n")
+}
+
+fn bg_check(args: &Value) -> String {
+    let id = match integer(args, "id") {
+        Ok(Some(id)) => id,
+        Ok(None) => return "error: missing \"id\"".to_string(),
+        Err(e) => return e,
+    };
+    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = match tasks.iter().position(|task| task.id as u64 == id) {
+        Some(index) => index,
+        None => {
+            let known: Vec<String> = tasks.iter().map(|task| task.id.to_string()).collect();
+            return format!(
+                "error: bg: no task {id}; {}",
+                if known.is_empty() {
+                    "no task has been started".to_string()
+                } else {
+                    format!("tasks: {}", known.join(", "))
+                }
+            );
+        }
+    };
+    bg_report(&mut tasks[index])
+}
+
+fn bg_kill(args: &Value) -> String {
+    let id = match integer(args, "id") {
+        Ok(Some(id)) => id,
+        Ok(None) => return "error: missing \"id\"".to_string(),
+        Err(e) => return e,
+    };
+    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(task) = tasks.iter_mut().find(|task| task.id as u64 == id) else {
+        return format!("error: bg: no task {id}");
+    };
+    if task.status.is_none() {
+        let pid = task.child.id() as i32;
+        if let Err(e) = terminate(&mut task.child, pid) {
+            return format!("error: wait: {e}");
+        }
+        task.reaped.store(true, Ordering::Relaxed);
+    }
+    bg_report(task)
+}
+
+/// Reap the child if it is over, then render what the model has not seen yet.
+fn bg_report(task: &mut Task) -> String {
+    if task.status.is_none() {
+        if let Ok(Some(status)) = task.child.try_wait() {
+            task.status = Some(exit(status));
+            task.reaped.store(true, Ordering::Relaxed);
+        }
+    }
+    let stdout = since(&mut task.out.file, &mut task.out_at);
+    let stderr = since(&mut task.err.file, &mut task.err_at);
+    let refused = task.explore && denied(&stderr);
+    let quiet = stdout.is_empty() && stderr.is_empty();
+    let span = format!("{}s", task.started.elapsed().as_secs());
+    let mut out = match &task.status {
+        Some(status) => format!("task {}: {status} ({span})\n", task.id),
+        None => format!("task {}: running ({span})\n", task.id),
+    };
+    for text in [stdout, stderr] {
+        if text.is_empty() {
+            continue;
+        }
+        out.push_str(&text);
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    if quiet {
+        out.push_str("(no output since the last check)\n");
+    }
+    if refused {
+        out.push_str(&Mode::Explore.denial(sandbox::plan()));
+    }
+    if task.status.is_some() && task.too_big.load(Ordering::Relaxed) {
+        out.push_str("output limit 64 MiB exceeded; the task was killed\n");
+    }
+    if out.chars().count() > BASH_CHARS {
+        out = truncate(out, BASH_CHARS);
+        out.push_str(&task.out.name());
+        out.push_str(&task.err.name());
+    }
+    out
+}
+
+/// The capture's bytes past `at`, at most one read's worth; `at` moves to the
+/// end of what was handed over, so a check never repeats the check before it.
+fn since(file: &mut File, at: &mut u64) -> String {
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if len <= *at {
+        return String::new();
+    }
+    let want = (len - *at).min(BASH_BYTES);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(*at)).is_err() {
+        return String::new();
+    }
+    let read = file.take(want).read_to_end(&mut bytes).unwrap_or(0) as u64;
+    *at += read;
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+fn exit(status: ExitStatus) -> String {
+    format!(
+        "exit {}",
+        status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "signal".into())
+    )
+}
+
+/// Best effort, at exit: a task's group goes first, because the scratch
+/// directory its output lives in is the next thing removed. A static's `Drop`
+/// never runs, so `main` calls this.
+pub(crate) fn cleanup() {
+    let tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    for task in tasks.iter() {
+        if task.status.is_none() {
+            sandbox::kill_group("-KILL", task.child.id() as i32);
+        }
     }
 }
 
@@ -1216,6 +1472,7 @@ mod tests {
             "write",
             "edit",
             "bash",
+            "bg",
             "about",
             "fetch",
             "web_search",
@@ -1422,5 +1679,128 @@ mod tests {
         );
         flag.join().unwrap();
         assert!(out.contains("interrupted"), "{out}");
+    }
+
+    fn bg_start(command: &str) -> u64 {
+        let out = execute(
+            "bg",
+            &json!({ "action": "start", "command": command }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        out.strip_prefix("task ")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("{out}"))
+    }
+
+    fn bg_check(id: u64) -> String {
+        execute(
+            "bg",
+            &json!({ "action": "check", "id": id }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        )
+    }
+
+    /// Every check's result, joined: what the checks saw together is the
+    /// whole log, and each byte of it exactly once.
+    fn bg_until(id: u64) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut all = String::new();
+        loop {
+            let out = bg_check(id);
+            let finished = out.contains("exit");
+            all.push_str(&out);
+            if finished || Instant::now() > deadline {
+                return all;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The turn moves while the task runs, and the check returns what the task
+    /// wrote since the check before it, not the whole log over again.
+    #[test]
+    fn a_background_task_is_started_checked_and_reported_once() {
+        let id = bg_start("printf one; sleep 1; printf two");
+        let first = bg_check(id);
+        assert!(first.starts_with(&format!("task {id}: running")), "{first}");
+        let rest = bg_until(id);
+        assert!(rest.contains("exit 0"), "{rest}");
+        assert!(rest.contains("two"), "{rest}");
+        // The first check already handed over "one"; no check repeats it.
+        let all = format!("{first}{rest}");
+        assert_eq!(all.matches("one").count(), 1, "{all}");
+        // A third check repeats the status and no output.
+        let third = bg_check(id);
+        assert!(third.contains("exit 0"), "{third}");
+        assert!(third.contains("no output"), "{third}");
+    }
+
+    #[test]
+    fn a_background_task_can_be_killed() {
+        let id = bg_start("sleep 30");
+        let out = execute(
+            "bg",
+            &json!({ "action": "kill", "id": id }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.starts_with(&format!("task {id}: exit")), "{out}");
+    }
+
+    /// A task is `bash`'s child in every way that matters: explore mode's
+    /// allowlist reaches it too.
+    #[test]
+    fn a_background_task_runs_in_the_mode_it_started_in() {
+        let out = execute(
+            "bg",
+            &json!({ "action": "start", "command": "echo explore" }).to_string(),
+            &Cancel::new(),
+            Mode::Explore,
+        );
+        let id: u64 = out
+            .strip_prefix("task ")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("{out}"));
+        let out = bg_until(id);
+        assert!(out.contains("exit 0"), "{out}");
+        assert!(out.contains("explore"), "{out}");
+    }
+
+    #[test]
+    fn an_unknown_action_or_task_is_an_error_result() {
+        let cancel = Cancel::new();
+        assert!(execute("bg", "{}", &cancel, Mode::Normal).contains("missing \"action\""));
+        assert!(execute(
+            "bg",
+            &json!({ "action": "warp" }).to_string(),
+            &cancel,
+            Mode::Normal
+        )
+        .contains("start, check or kill"));
+        assert!(execute(
+            "bg",
+            &json!({ "action": "start" }).to_string(),
+            &cancel,
+            Mode::Normal
+        )
+        .contains("missing \"command\""));
+        assert!(execute(
+            "bg",
+            &json!({ "action": "check" }).to_string(),
+            &cancel,
+            Mode::Normal
+        )
+        .contains("missing \"id\""));
+        assert!(execute(
+            "bg",
+            &json!({ "action": "check", "id": 9999 }).to_string(),
+            &cancel,
+            Mode::Normal
+        )
+        .contains("no task 9999"));
     }
 }
