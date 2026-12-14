@@ -401,7 +401,7 @@ pub fn run_turn(
                     });
             let error = failed(&call.name, &result).then(|| detail(&result));
             sink.echo(
-                &call_rows(call, Some(mode.explore())),
+                &call_rows(call, Some(mode.explore()), Some(&result)),
                 mark(&call.name, &result),
                 error.as_deref(),
             );
