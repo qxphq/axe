@@ -60,11 +60,10 @@ Verify with depth — trace actual message sequences, do not skim:
   model or the user can act on — never a partially appended assistant message
   that the next request rejects.
 
-For every check, state whether it holds everywhere or where it breaks. For each
-finding give the round and the exact message sequence, `file:line` on both the
-producing and the consuming side, and the concrete wrong outcome (a 400 on the
-next request, a duplicated tool result, a resumed history that differs from the
-live one).
+For each finding give the round and the exact message sequence, `file:line` on
+both the producing and the consuming side, and the concrete wrong outcome (a
+400 on the next request, a duplicated tool result, a resumed history that
+differs from the live one).
 
 Out of scope: session file layout, archive and permissions (see
 `sessions-and-state.md`), HTTP/SSE framing (see `http-and-sse.md`), frame

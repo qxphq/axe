@@ -67,9 +67,9 @@ Verify with depth — follow the secret and the untrusted text:
   be sanitized away", "the provider is inside the trust boundary". Find any
   claim that is weaker or stronger than the code, and say which side to change.
 
-For each finding give the input or configuration, `file:line`, the boundary
-crossed, and the concrete outcome: a token visible in a file or child, an
-untrusted string treated as authority, a write that escapes explore mode by a
+For each finding give the input or configuration, the boundary crossed, and the
+concrete outcome: a token visible in a file or child, an untrusted string
+treated as authority, a write that escapes explore mode by a
 documented-but-wrong path, or a README sentence that would mislead a user into
 trusting it.
 

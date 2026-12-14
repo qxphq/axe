@@ -63,10 +63,9 @@ Verify with depth — exercise the paths on paper with real inputs:
   starts read-only. Check the startup chooser's recent list, resume failure,
   and a piped run that has no chooser.
 
-For each finding give `file:line`, the invariant that breaks, and the failure
-scenario in bytes on disk: which file is left half-written or unreadable, what
-the list shows that the body does not, or what a resume sends that the live
-session did not.
+For each finding give the failure scenario in bytes on disk: which file is left
+half-written or unreadable, what the list shows that the body does not, or what
+a resume sends that the live session did not.
 
 Out of scope: message ordering inside a turn (see `turn-and-history.md`), the
 compaction prompt itself (same), file modes as a sandbox boundary (see

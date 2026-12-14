@@ -76,10 +76,10 @@ Verify with depth — parse bad input as carefully as good:
   chooser, and a deterministic list of which servers start. Check a failing
   server does not abort the session and that its error is visible once.
 
-For each finding give the file bytes or CLI arguments, `file:line`, the
-invariant or README sentence it violates, and the concrete outcome: a server
-starts that the file did not authorize, a token goes to the wrong host, a bad
-config is silently defaulted, or an entry that should work cannot start.
+For each finding give the file bytes or CLI arguments and the concrete
+outcome: a server starts that the file did not authorize, a token goes to the
+wrong host, a bad config is silently defaulted, or an entry that should work
+cannot start.
 
 Out of scope: kernel confinement of a server (see `sandbox.md`), MCP tool
 behavior beyond the array and call path (see `tool-contract.md`), and prompt

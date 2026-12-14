@@ -59,10 +59,10 @@ Verify with depth — follow one URL from string to model result:
   and that the harness's fixture server is not accidentally reachable in a
   release build.
 
-For each finding give the URL or page bytes, `file:line`, and the concrete
-outcome: a request to a host the tool promised not to reach, text that loses
-its content or carries an escape sequence, a paging window that duplicates or
-drops text, or an error the model reads as a successful fetch.
+For each finding give the URL or page bytes and the concrete outcome: a
+request to a host the tool promised not to reach, text that loses its content
+or carries an escape sequence, a paging window that duplicates or drops text,
+or an error the model reads as a successful fetch.
 
 Out of scope: general HTTP framing and SSE (see `http-and-sse.md`), terminal
 rendering of the result (see `rendering.md`), and the trust model's broader

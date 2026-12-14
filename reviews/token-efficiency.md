@@ -96,11 +96,11 @@ Verify with depth — measure the bytes and tokens, do not only read:
   rather than a longer or differently ordered one.
 
 For each finding, give the bytes or tokens on the wire (measured, or a labelled
-estimate), the request or round it lands in, `file:line`, and the user-visible
-cost: a more expensive turn, an earlier compaction, or a context that could
-have held another file. Close with a ranked table of saving, effort, risk, and
-whether the fix is objective or needs a prompt-policy decision. Prefer one
-measured example per claim to a catalogue of micro-savings.
+estimate), the request or round it lands in, and the user-visible cost: a more
+expensive turn, an earlier compaction, or a context that could have held
+another file. Close with a ranked table of saving, effort, risk, and whether
+the fix is objective or needs a prompt-policy decision. Prefer one measured
+example per claim to a catalogue of micro-savings.
 
 Out of scope: latency, CPU and repaint cost (see
 `performance-and-snappiness.md`), HTTP/SSE and compaction-marker correctness

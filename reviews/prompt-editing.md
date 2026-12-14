@@ -58,10 +58,10 @@ Verify with depth — press every key in context, do not skim:
   after submission sits where the next block begins. Check a paste of a whole
   file and a line wider than the terminal.
 
-For each finding give the screen state, the key sequence, `file:line`, and the
-wrong result: a cursor one char off, a line submitted different from the one
-shown, a candidate that cannot be reached, a history step that loses the typed
-line, or a key that does nothing where the README promises an action.
+For each finding give the screen state, the key sequence, and the wrong result:
+a cursor one char off, a line submitted different from the one shown, a
+candidate that cannot be reached, a history step that loses the typed line, or
+a key that does nothing where the README promises an action.
 
 Out of scope: frame geometry and resize (see `frame-and-transcript.md`),
 completion's filesystem errors as such (report only user-visible candidates),

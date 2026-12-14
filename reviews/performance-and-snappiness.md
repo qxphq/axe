@@ -64,11 +64,11 @@ Verify with depth — time the journeys a user repeats:
   symptom.
 
 For each finding give the journey, the measured or labelled wall time/CPU/
-memory, `file:line`, the operation that scales, and the user-visible symptom:
-a prompt that appears late, typing lag, a stutter while a reply streams, a
-pause on resume, or CPU while idle. Do not propose a micro-optimization without
-a measurement; do not trade a documented invariant (one writer, append-only,
-caps) for speed without saying so.
+memory, the operation that scales, and the user-visible symptom: a prompt that
+appears late, typing lag, a stutter while a reply streams, a pause on resume,
+or CPU while idle. Do not propose a micro-optimization without a measurement;
+do not trade a documented invariant (one writer, append-only, caps) for speed
+without saying so.
 
 Out of scope: token cost and context economics (see `token-efficiency.md`),
 frame correctness and layout (see `frame-and-transcript.md`), concurrency

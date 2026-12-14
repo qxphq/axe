@@ -64,11 +64,10 @@ Verify with depth — compare the rendered prompt and the code it describes:
   or the tool descriptions; hand the measurement to `token-efficiency.md`
   rather than fixing it here.
 
-For each finding give the section and its position in the prompt, `file:line`,
-the invariant or README sentence it violates, and the concrete outcome: a model
-told it can do something it cannot, instructions from the project treated as
-authority, a prefix that differs between two requests in one session, or a
-skill that is listed but unreadable.
+For each finding give the section and its position in the prompt and the
+concrete outcome: a model told it can do something it cannot, instructions from
+the project treated as authority, a prefix that differs between two requests in
+one session, or a skill that is listed but unreadable.
 
 Out of scope: token cost and cacheability as numbers (see
 `token-efficiency.md`), MCP catalogue and trust (see `config-and-mcp.md`), and

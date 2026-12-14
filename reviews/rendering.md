@@ -64,10 +64,10 @@ Verify with depth — render the hard cases, do not skim:
   modes, `render.rs`'s one-line forms, and `Screen::text`'s markdown collector
   against `Screen::output`'s line-by-line writer.
 
-For each finding give the input (bytes or a short excerpt), `file:line`, the
-invariant or README sentence it violates, and the visible symptom: content
-lost, a table misaligned, an escape sequence reaching the terminal, a stream
-that duplicates or drops a word, or a code block that wraps into prose.
+For each finding give the input (bytes or a short excerpt) and the visible
+symptom: content lost, a table misaligned, an escape sequence reaching the
+terminal, a stream that duplicates or drops a word, or a code block that wraps
+into prose.
 
 Out of scope: the editor and key handling (see `prompt-editing.md`), frame
 height and resize (see `frame-and-transcript.md`), and the HTTP/SSE layer that

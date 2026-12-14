@@ -58,6 +58,8 @@ brief. Defaults for every review:
   or contract it violates, and a concrete failure scenario (inputs → wrong
   outcome, or what breaks or degrades). No style nits and no speculation; drop
   a concern that is demonstrably handled elsewhere.
+  A brief's per-finding paragraph adds the evidence and symptoms its concern
+  needs to these fields; it never replaces them.
 - For every required check, state whether it holds everywhere or where it
   breaks.
 - Report findings by severity (critical / major / minor), most severe first,
