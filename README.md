@@ -320,11 +320,12 @@ explore mode takes the writing tools away, one row per line the text wraps to.
 Enter submits; Ctrl+J or Alt+Enter starts a new line, and the box grows with
 every row it takes, scrolling inside itself past the screen.
 
-Typing a slash word lists the matching commands above the prompt, up to four,
-the first marked. Matching is fuzzy — the characters typed, in order, gaps
-allowed — so `/mdl` lists `/model`. ↓ and ↑ move the mark and leave the line as
-typed, wrapping at both ends; Enter runs the marked row and Tab puts it on the
-line, so a step never rewrites the prompt by itself.
+Typing a slash word lists the matching commands above the prompt, up to
+fifteen, the first marked; when more match than fit, the edge row carries `↑`
+or `↓` saying which way the window scrolls. Matching is fuzzy — the characters
+typed, in order, gaps allowed — so `/mdl` lists `/model`. ↓ and ↑ move the mark
+and leave the line as typed, wrapping at both ends; Enter runs the marked row
+and Tab puts it on the line, so a step never rewrites the prompt by itself.
 
 A path in a message is not something to run: its list shows the path being
 completed rather than the message around it. Without `@`, only Tab writes one

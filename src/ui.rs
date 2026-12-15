@@ -77,6 +77,9 @@ const DIM: Style = Paint::Dim.style();
 /// Under the queued lines: the key that takes them back, and nothing else. The
 /// one hint the frame carries that is not a candidate.
 const RECALL_HINT: &str = "↑ to edit";
+/// The most candidates the frame lists at once. The list is a window: past
+/// this, the edge row carries an arrow saying which way it goes.
+const MAX_HINTS: usize = 15;
 const ERROR_STYLE: Style = Paint::Red.style();
 /// A caution, never a failure: a question waiting for an answer, a tool set
 /// that cannot write, a window that is nearly full. Also explore mode's box,
@@ -336,7 +339,7 @@ impl Frame {
         // on the transcript's last row.
         let room = height.saturating_sub(fixed.saturating_add(1).saturating_add(MIN_TRANSCRIPT));
         let list_rows = match mode {
-            Mode::Idle => shown.hints.min((height / 12).clamp(1, 4)).min(room),
+            Mode::Idle => shown.hints.min(MAX_HINTS as u16).min(room),
             // A header, then entries: a chooser is worth at least two rows.
             Mode::Choosing => (height / 3).clamp(2, 10).min(room),
         };
@@ -1546,11 +1549,12 @@ impl Screen {
             Some(_) => (Vec::new(), 0),
             None => self.hint_rows(),
         };
-        let fit = hints.len().min(layout.list.height as usize);
+        let total = hints.len();
+        let fit = total.min(layout.list.height as usize);
         let start = if fit == 0 {
             0
         } else {
-            at.saturating_sub(fit - 1).min(hints.len() - fit)
+            at.saturating_sub(fit - 1).min(total - fit)
         };
         let hints = &hints[start..];
         let hints = &hints[..hints.len().min(fit)];
@@ -1632,11 +1636,18 @@ impl Screen {
             let first_hint = layout.list.bottom() - hints.len() as u16;
             for (i, hint) in hints.iter().enumerate() {
                 let on = start + i == at;
+                let above = i == 0 && start > 0;
+                let below = i + 1 == hints.len() && start + hints.len() < total;
+                let gutter = match (above, below) {
+                    (true, true) => "↕",
+                    (true, false) => "↑",
+                    (false, true) => "↓",
+                    (false, false) => " ",
+                };
                 frame.render_widget(
                     Paragraph::new(Line::styled(
                         format!(
-                            "{}{pad}{}",
-                            " ".repeat(PROMPT_EDGE as usize),
+                            "{gutter}{pad}{}",
                             clip(hint, cols.saturating_sub(PROMPT_EDGE as usize + pad.len()))
                         ),
                         if on { PROMPT_STYLE } else { DIM },
@@ -4271,7 +4282,7 @@ mod tests {
         // one of them is the blank row above the list.
         screen.set_commands(vec!["/one".into(), "/two".into(), "/three".into()]);
         screen.insert_text("/");
-        check(&mut screen, 10, height);
+        check(&mut screen, 11, height);
         screen.take();
         check(&mut screen, 7, height);
         // A prompt that wraps asks for the rows it fills, one per line, and
@@ -4484,7 +4495,13 @@ mod tests {
     #[test]
     fn short_terminal_lists_fewer_candidates() {
         let mut screen = Screen::test_screen(20, 14);
-        screen.set_commands(vec!["/c1".into(), "/c2".into(), "/c3".into()]);
+        screen.set_commands(vec![
+            "/c1".into(),
+            "/c2".into(),
+            "/c3".into(),
+            "/c4".into(),
+            "/c5".into(),
+        ]);
         screen.insert_text("/c");
         screen.draw().unwrap();
         let layout = screen.frame();
@@ -4495,9 +4512,12 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect();
         // A short terminal keeps rows for the transcript: the list is capped,
-        // and the candidates past it wait for the selection to walk down.
-        assert_eq!(layout.list.height, 1);
+        // and the candidates past it wait for the selection to walk down. The
+        // last visible row says so.
+        assert_eq!(layout.list.height, 3);
         assert_eq!(rows[layout.list.y as usize].trim_end(), "   /c1");
+        assert_eq!(rows[layout.list.y as usize + 1].trim_end(), "   /c2");
+        assert_eq!(rows[layout.list.y as usize + 2].trim_end(), " ↓ /c3");
         // One blank row, then the prompt: the row above it is the prompt's own
         // and the list does not take it back.
         assert_eq!(rows[layout.prompt.y as usize - 1].trim_end(), "");
@@ -4506,6 +4526,41 @@ mod tests {
             typed.starts_with(" │ /c") && typed.ends_with('│'),
             "{typed}"
         );
+    }
+
+    #[test]
+    fn a_long_candidate_list_stops_at_fifteen_and_marks_the_way() {
+        let mut screen = Screen::test_screen(40, 40);
+        let commands: Vec<String> = (1..=20).map(|i| format!("/c{i:02}")).collect();
+        screen.set_commands(commands);
+        screen.insert_text("/c");
+        screen.draw().unwrap();
+        let layout = screen.frame();
+        assert_eq!(layout.list.height, 15);
+        let rows: Vec<String> = screen
+            .test_buffer()
+            .content
+            .chunks(40)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        assert_eq!(rows[layout.list.y as usize].trim_end(), "   /c01");
+        assert_eq!(rows[layout.list.y as usize + 14].trim_end(), " ↓ /c15");
+        // Walking down puts the mark at the bottom and an arrow above it.
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        for _ in 0..20 {
+            screen.apply_key(tab);
+        }
+        assert_eq!(screen.ed.buf, "/c20");
+        screen.draw().unwrap();
+        let layout = screen.frame();
+        let rows: Vec<String> = screen
+            .test_buffer()
+            .content
+            .chunks(40)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        assert_eq!(rows[layout.list.y as usize].trim_end(), " ↑ /c06");
+        assert_eq!(rows[layout.list.y as usize + 14].trim_end(), "   /c20");
     }
 
     #[test]
