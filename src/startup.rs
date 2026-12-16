@@ -4,6 +4,8 @@
 //! row and the choosers report it for the session's life.
 
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use ratatui::crossterm::terminal;
@@ -15,6 +17,7 @@ use crate::http;
 use crate::mcp;
 use crate::prompt::system_with_instructions;
 use crate::render::Paint;
+use crate::repl::{self, choose, narrow, Event};
 use crate::sandbox;
 use crate::sessions;
 use crate::skills;
@@ -28,6 +31,12 @@ use crate::web;
 use super::{Provider, Session};
 
 pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
+    // No file yet: a terminal asks which providers to write; a pipe gets the
+    // example file and the line that says to edit it.
+    let setup = !config::path().exists() && ui::is_interactive();
+    if setup {
+        first_run()?;
+    }
     let cfg = config::load()?;
     // `web_search` holds its token rather than the config: read once, like the
     // providers, and never re-read mid-session.
@@ -274,6 +283,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         skills: loaded_skills.skills,
         cfg_thinking: cfg.thinking,
         notify: cfg.notify,
+        setup,
     };
 
     if ui::is_interactive() {
@@ -605,6 +615,311 @@ fn asking(providers: &[config::ProviderConfig], sid: &str) -> Result<Vec<Ask>, S
         });
     }
     Ok(asks)
+}
+
+/// One provider asked for its models, built as the session holds it: what
+/// setup checks before it saves, and what a session adds once it has.
+pub(crate) fn connect(pc: &config::ProviderConfig, sid: &str) -> Result<Provider, String> {
+    let ask = asking(std::slice::from_ref(pc), sid)?.remove(0);
+    if ask.skipped.is_some() {
+        let var = pc.api_key_env.as_deref().unwrap_or_default();
+        return Err(format!("${var} is not set"));
+    }
+    match ask.answer() {
+        Answer::Models(models) if models.is_empty() => Err("no models".into()),
+        Answer::Models(models) => Ok(Provider {
+            name: pc.name.clone(),
+            fields: request_fields(&ask.cfg, sid),
+            cfg: ask.cfg,
+            ep: ask.ep,
+            key: ask.key,
+            headers: ask.headers,
+            models,
+        }),
+        Answer::Skipped(e) | Answer::Failed(e) => Err(e),
+    }
+}
+
+// ---- provider setup ----
+
+/// What `/provider` changed in the file, for the session to apply to the
+/// providers it holds. The provider is there when it answered the check.
+pub(crate) enum Change {
+    Added(Option<Provider>),
+    Edited {
+        old: String,
+        provider: Option<Provider>,
+    },
+    Removed(String),
+}
+
+/// What setup has to go on: a hosted preset's fixed entry, or the fields of an
+/// endpoint the user types.
+enum Draft {
+    Fixed(String, serde_json::Value),
+    Typed(config::Endpoint),
+}
+
+/// The first start: no file, and a terminal to ask on. The chooser comes back
+/// after every provider, and Esc ends it; nothing added writes nothing, so the
+/// next start asks again. The keys are the screen's only while it asks: the
+/// MCP approval later in the start reads stdin itself.
+fn first_run() -> Result<(), String> {
+    let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (_, keys) = repl::spawn_keys(tx, stop.clone());
+    let file = config::path();
+    screen.output(&format!(
+        "No config at {}. Add the providers axe should use: a key is read from the \
+         environment, never written to the file.\n",
+        file.display()
+    ));
+    let sid = session_id();
+    let mut added = 0;
+    while let Some(change) = add(&mut screen, &rx, &sid) {
+        if change.is_some() {
+            added += 1;
+            screen.output("Add another provider, or Esc to finish\n");
+        }
+    }
+    screen.close();
+    stop.store(true, Ordering::SeqCst);
+    let _ = keys.join();
+    if added == 0 {
+        return Err(format!(
+            "no provider configured, so nothing was written to {}",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Pick a preset and save it: `None` when the chooser was closed, `Some(None)`
+/// when what followed was given up.
+pub(crate) fn add(
+    screen: &mut ui::Screen,
+    rx: &mpsc::Receiver<Event>,
+    sid: &str,
+) -> Option<Option<Change>> {
+    let items: Vec<(String, String)> = config::PRESETS
+        .iter()
+        .map(|(key, row)| (key.to_string(), row.to_string()))
+        .collect();
+    let picked = choose(screen, rx, "Add a provider", "narrow", "", None, |query| {
+        narrow(&items, query)
+    })?;
+    let draft = match config::preset(&picked) {
+        Some(entry) => Draft::Fixed(picked, entry),
+        None => Draft::Typed(config::Endpoint {
+            name: String::new(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            models_url: String::new(),
+        }),
+    };
+    Some(settle(screen, rx, sid, None, draft).map(Change::Added))
+}
+
+/// `/provider`: add one, or edit or remove a configured one. The provider the
+/// session runs on is neither edited nor removed under it.
+pub(crate) fn manage(
+    screen: &mut ui::Screen,
+    rx: &mpsc::Receiver<Event>,
+    sid: &str,
+    in_use: &str,
+) -> Option<Change> {
+    let doc = match config::document() {
+        Ok(doc) => doc,
+        Err(e) => {
+            screen.error(&format!("axe: {e}\n"));
+            return None;
+        }
+    };
+    let entries = config::entries(&doc);
+    let mut items = vec![("add".to_string(), "Add a provider".to_string())];
+    for (name, entry) in &entries {
+        if !config::is_preset(name) {
+            let url = entry["base_url"].as_str().unwrap_or("");
+            items.push((format!("edit:{name}"), format!("Edit {name}  ({url})")));
+        }
+        items.push((format!("remove:{name}"), format!("Remove {name}")));
+    }
+    let picked = choose(screen, rx, "Providers", "narrow", "", None, |query| {
+        narrow(&items, query)
+    })?;
+    if picked == "add" {
+        return add(screen, rx, sid).flatten();
+    }
+    let (action, name) = picked.split_once(':')?;
+    if name == in_use {
+        screen.error(&format!(
+            "axe: {name} is the provider in use; switch model first\n"
+        ));
+        return None;
+    }
+    let entry = entries.iter().find(|(n, _)| n == name)?.1.clone();
+    match action {
+        "edit" => {
+            let draft = Draft::Typed(config::Endpoint::of(name, &entry));
+            settle(screen, rx, sid, Some(name), draft).map(|provider| Change::Edited {
+                old: name.to_string(),
+                provider,
+            })
+        }
+        _ => {
+            let confirm = vec![
+                ("remove".to_string(), format!("Remove {name}")),
+                ("keep".to_string(), "Keep it".to_string()),
+            ];
+            let answer = choose(
+                screen,
+                rx,
+                &format!("Remove {name}?"),
+                "narrow",
+                "",
+                None,
+                |q| narrow(&confirm, q),
+            )?;
+            if answer != "remove" {
+                return None;
+            }
+            let mut doc = doc;
+            match config::remove(&mut doc, name).and_then(|()| config::save(&doc)) {
+                Ok(()) => {
+                    screen.output(&format!("◦ Removed {name}\n"));
+                    Some(Change::Removed(name.to_string()))
+                }
+                Err(e) => {
+                    screen.error(&format!("axe: {e}\n"));
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Ask for what the draft lacks, check the provider answers, and save. A
+/// failed check offers a retry, an edit of what was typed, saving anyway, or
+/// giving up. `old` is the entry an edit replaces, whose other keys it keeps.
+fn settle(
+    screen: &mut ui::Screen,
+    rx: &mpsc::Receiver<Event>,
+    sid: &str,
+    old: Option<&str>,
+    mut draft: Draft,
+) -> Option<Option<Provider>> {
+    let mut ask = matches!(draft, Draft::Typed(_));
+    loop {
+        let mut doc = match config::document() {
+            Ok(doc) => doc,
+            Err(e) => {
+                screen.error(&format!("axe: {e}\n"));
+                return None;
+            }
+        };
+        let (name, entry) = match &mut draft {
+            Draft::Fixed(name, entry) => (name.clone(), entry.clone()),
+            Draft::Typed(fields) => {
+                if ask {
+                    *fields = endpoint(screen, rx, fields)?;
+                }
+                let previous = old.and_then(|old| doc["providers"].get(old)).cloned();
+                (fields.name.clone(), fields.entry(previous.as_ref()))
+            }
+        };
+        let pc = match config::put(&mut doc, old, &name, entry) {
+            Ok(pc) => pc,
+            Err(e) => {
+                screen.error(&format!("axe: {e}\n"));
+                match draft {
+                    Draft::Typed(_) => {
+                        ask = true;
+                        continue;
+                    }
+                    Draft::Fixed(..) => return None,
+                }
+            }
+        };
+        screen.set_status(&format!("▣ Checking {name}"));
+        screen.repaint();
+        let checked = connect(&pc, sid);
+        screen.set_status("");
+        let provider = match checked {
+            Ok(provider) => {
+                screen.output(&format!(
+                    "✓ {name}: {} model{}\n",
+                    provider.models.len(),
+                    plural(provider.models.len())
+                ));
+                Some(provider)
+            }
+            Err(e) => {
+                screen.error(&format!("axe: {name}: {}\n", strip_control(&e)));
+                let mut options = vec![("retry".to_string(), "Retry".to_string())];
+                if matches!(draft, Draft::Typed(_)) {
+                    options.push(("edit".to_string(), "Edit".to_string()));
+                }
+                options.push(("save".to_string(), "Save anyway".to_string()));
+                options.push(("cancel".to_string(), "Cancel".to_string()));
+                let answer = choose(
+                    screen,
+                    rx,
+                    &format!("{name} did not answer"),
+                    "narrow",
+                    "",
+                    None,
+                    |q| narrow(&options, q),
+                )?;
+                match answer.as_str() {
+                    "retry" => {
+                        ask = false;
+                        continue;
+                    }
+                    "edit" => {
+                        ask = true;
+                        continue;
+                    }
+                    "save" => None,
+                    _ => return None,
+                }
+            }
+        };
+        return match config::save(&doc) {
+            Ok(()) => {
+                screen.output(&format!("◦ Saved {name} to {}\n", config::path().display()));
+                Some(provider)
+            }
+            Err(e) => {
+                screen.error(&format!("axe: {e}\n"));
+                None
+            }
+        };
+    }
+}
+
+/// The fields of an OpenAI-compatible endpoint, one prompt each; Esc gives up.
+fn endpoint(
+    screen: &mut ui::Screen,
+    rx: &mpsc::Receiver<Event>,
+    was: &config::Endpoint,
+) -> Option<config::Endpoint> {
+    Some(config::Endpoint {
+        name: repl::field(screen, rx, "Name:", &was.name)?,
+        base_url: repl::field(screen, rx, "Base URL (with /v1):", &was.base_url)?,
+        api_key_env: repl::field(
+            screen,
+            rx,
+            "API key variable (blank: no key):",
+            &was.api_key_env,
+        )?,
+        models_url: repl::field(
+            screen,
+            rx,
+            "Models URL (blank: base URL + /models):",
+            &was.models_url,
+        )?,
+    })
 }
 
 /// The body fields a request carries because of what the provider is, never

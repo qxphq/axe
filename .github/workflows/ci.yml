@@ -223,6 +223,11 @@ jobs:
           # the run, which fails the journey.
           ./harness.py --wait 1 --scroll 80 '/model' '!Escape' '/sessions' '!Escape' '/skills' '/mcp' \
             '/help' ' !echo hi' '/thinking' '!Escape' '/new' --refute 'panicked'
+          # No config: first-run setup adds an endpoint, checks it, saves it,
+          # and the session runs on it.
+          ./harness.py --no-config --wait 1 --scroll 200 '!Enter' 'local' '$MOCK' '!Enter' '!Enter' \
+            '!Escape' '!Enter' 'text:hello' --expect '✓ local: 1 model' --expect 'local/mock-1' \
+            --refute 'panicked'
 
       # A project MCP file is code a repository shipped: one approval, then no
       # question at the next start.

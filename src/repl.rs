@@ -155,12 +155,25 @@ pub(crate) type Ended = Arc<AtomicBool>;
 /// The terminal's keys. Nothing else may read stdin. The flag comes back set
 /// when the thread has stopped, before its `Eof` reaches the channel.
 pub(crate) fn spawn_input(tx: Sender<Event>) -> Ended {
+    spawn_keys(tx, Arc::new(AtomicBool::new(false))).0
+}
+
+/// The key thread, ending without an `Eof` once `stop` is set: first-run setup
+/// takes the terminal before the startup's own questions read stdin, and a
+/// reader left behind would take their answers.
+pub(crate) fn spawn_keys(
+    tx: Sender<Event>,
+    stop: Arc<AtomicBool>,
+) -> (Ended, thread::JoinHandle<()>) {
     let ended: Ended = Arc::new(AtomicBool::new(false));
     let flag = ended.clone();
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
         use ratatui::crossterm::event::{poll, read, Event as TermEvent};
         let mut report = CursorReport::default();
         loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
             for key in report.flush_expired() {
                 if tx.send(Event::Key(key)).is_err() {
                     return;
@@ -203,7 +216,7 @@ pub(crate) fn spawn_input(tx: Sender<Event>) -> Ended {
         flag.store(true, Ordering::SeqCst);
         let _ = tx.send(Event::Eof);
     });
-    ended
+    (ended, handle)
 }
 
 /// A line submitted mid-turn, waiting for the round boundary that lets it join
@@ -480,6 +493,50 @@ pub(crate) fn choose(
             Some(Input::Explore) => continue,
         }
     }
+}
+
+/// One value typed at the prompt under `label`, which the alert row holds:
+/// Enter takes what was typed, blank included, and Esc or the end of input
+/// gives up. The answer is echoed as `label value`, never remembered.
+pub(crate) fn field(
+    screen: &mut ui::Screen,
+    rx: &Receiver<Event>,
+    label: &str,
+    initial: &str,
+) -> Option<String> {
+    screen.take();
+    screen.insert_text(initial);
+    screen.set_alert(Some(label));
+    screen.repaint();
+    let answer = loop {
+        let event = match rx.recv_timeout(IDLE) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+        };
+        match event {
+            Event::Key(key) if key.code == KeyCode::Esc => break None,
+            Event::Key(key) => match screen.apply_key(key) {
+                ui::Action::Submit => break Some(screen.take().trim().to_string()),
+                ui::Action::Eof => break None,
+                _ => {}
+            },
+            Event::Paste(text) => screen.insert_text(&text),
+            Event::Resize => screen.invalidate(),
+            Event::Eof => break None,
+            _ => {}
+        }
+        screen.repaint();
+    };
+    screen.set_alert(None);
+    if answer.is_none() {
+        screen.take();
+    }
+    if let Some(value) = &answer {
+        screen.output(&format!("{label} {value}\n"));
+    }
+    screen.repaint();
+    answer
 }
 
 #[cfg(test)]

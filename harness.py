@@ -417,6 +417,9 @@ def main():
                     help="keep the temp workdir")
     ap.add_argument("--work", metavar="DIR",
                     help="reuse DIR as cwd and state home (implies --keep)")
+    ap.add_argument("--no-config", action="store_true",
+                    help="start with no config file: first-run setup; typed "
+                         "$MOCK becomes the mock's base URL")
     ap.add_argument("--no-fetch-local", action="store_true",
                     help="do not allow fetch to reach the fixture server")
     ap.add_argument("--notify", choices=("bell", "osc9", "osc777"),
@@ -473,6 +476,8 @@ def main():
     ok = False
     try:
         config_home = write_config(work, port, args.notify)
+        if args.no_config:
+            (config_home / "axe" / "config.json").unlink()
         env = {
             "XDG_CONFIG_HOME": str(config_home),
             # Keep per-directory state out of the real $HOME/.local/state.
@@ -490,7 +495,7 @@ def main():
         start = time.monotonic()
         while time.monotonic() - start < 5:
             screen = tmux.capture(args.scroll, args.ansi)
-            if "·" in screen or tmux.dead():
+            if "·" in screen or "No config at" in screen or tmux.dead():
                 break
             time.sleep(0.05)
 
@@ -504,7 +509,7 @@ def main():
                 # buffer, which is what `Alt+Q` asks the multiplexer for.
                 tmux.run("set-buffer", "--", arg[len("@buffer:") :], check=True)
             else:
-                tmux.send_literal(arg)
+                tmux.send_literal(arg.replace("$MOCK", f"http://127.0.0.1:{port}/v1"))
             settle(tmux, args.wait, args.timeout, args.scroll, args.ansi)
 
         screen = tmux.capture(args.scroll, args.ansi)

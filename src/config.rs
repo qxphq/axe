@@ -94,7 +94,8 @@ pub struct Search {
     pub brave_key: Option<String>,
 }
 
-/// The file as a whole. Everything here is input: axe never writes it back.
+/// The file as a whole. Everything here is input: axe writes the file only
+/// through `/provider` and first-run setup, never from what it parsed.
 pub struct Config {
     pub providers: Vec<ProviderConfig>,
     /// The model a directory starts on when nothing narrower was chosen.
@@ -160,6 +161,158 @@ const EXAMPLE: &str = r#"{
   "agents": null,
   "skills": []
 }"#;
+
+/// The providers setup offers, in its order: the endpoint the user describes
+/// first, then the hosted ones, whose entries are fixed and whose key only the
+/// environment holds.
+pub const PRESETS: &[(&str, &str)] = &[
+    (COMPATIBLE, "OpenAI-compatible endpoint"),
+    ("deepseek", "DeepSeek  (key from $DEEPSEEK_API_KEY)"),
+    ("opencode-go", "OpenCode Go  (key from $OPENCODE_API_KEY)"),
+];
+
+/// The preset whose entry the user types.
+pub const COMPATIBLE: &str = "compatible";
+
+/// A hosted preset's entry, the same one the example file carries; `None` for
+/// the endpoint the user describes.
+pub fn preset(name: &str) -> Option<Value> {
+    let example: Value = serde_json::from_str(EXAMPLE).ok()?;
+    example["providers"].get(name).cloned()
+}
+
+/// Whether the entry is one setup fills in by itself, so there is nothing to
+/// edit: the preset names, which the user never types.
+pub fn is_preset(name: &str) -> bool {
+    preset(name).is_some()
+}
+
+/// The fields setup asks for an OpenAI-compatible endpoint, in order.
+pub struct Endpoint {
+    pub name: String,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub models_url: String,
+}
+
+impl Endpoint {
+    /// What an existing entry holds, for editing it.
+    pub fn of(name: &str, entry: &Value) -> Endpoint {
+        let text = |key: &str| entry[key].as_str().unwrap_or("").to_string();
+        Endpoint {
+            name: name.to_string(),
+            base_url: text("base_url"),
+            api_key_env: text("api_key_env"),
+            models_url: text("models_url"),
+        }
+    }
+
+    /// The entry, laid over `old` so the keys setup does not ask for — a
+    /// thinking table, a ceiling — survive an edit. A blank field is unset.
+    pub fn entry(&self, old: Option<&Value>) -> Value {
+        let mut map = match old {
+            Some(Value::Object(map)) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        for (key, value) in [
+            ("base_url", &self.base_url),
+            ("api_key_env", &self.api_key_env),
+            ("models_url", &self.models_url),
+        ] {
+            if value.is_empty() {
+                map.remove(key);
+            } else {
+                map.insert(key.to_string(), Value::String(value.clone()));
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+/// The file as a document, for setup to change. A missing file is the
+/// example without its providers: setup writes the file it would have created.
+pub fn document() -> Result<Value, String> {
+    let p = path();
+    match fs::read_to_string(&p) {
+        Ok(raw) => {
+            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {}: {e}", p.display()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut doc: Value = serde_json::from_str(EXAMPLE).map_err(|e| e.to_string())?;
+            doc["providers"] = Value::Object(serde_json::Map::new());
+            Ok(doc)
+        }
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+    }
+}
+
+/// The providers object of a document, refused for a file that names its one
+/// endpoint with a top-level `base_url`: adding beside it would make the file
+/// say the same thing two ways.
+fn providers_of(doc: &mut Value) -> Result<&mut serde_json::Map<String, Value>, String> {
+    if doc.get("base_url").is_some_and(|url| !url.is_null()) {
+        return Err(format!(
+            "{} names its provider with a top-level \"base_url\"; move it under \
+             \"providers\" first",
+            path().display()
+        ));
+    }
+    if doc["providers"].is_null() {
+        doc["providers"] = Value::Object(serde_json::Map::new());
+    }
+    doc["providers"]
+        .as_object_mut()
+        .ok_or_else(|| "\"providers\" must be an object".to_string())
+}
+
+/// The provider entries a document holds, by name.
+pub fn entries(doc: &Value) -> Vec<(String, Value)> {
+    match doc["providers"].as_object() {
+        Some(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Put `entry` under `name`, replacing `old` when an edit renamed it, and
+/// return what it parses to: a document that would not load is never written.
+pub fn put(
+    doc: &mut Value,
+    old: Option<&str>,
+    name: &str,
+    entry: Value,
+) -> Result<ProviderConfig, String> {
+    let parsed = parse_provider(name, &entry)?;
+    let map = providers_of(doc)?;
+    if old != Some(name) && map.contains_key(name) {
+        return Err(format!("a provider named \"{name}\" already exists"));
+    }
+    if let Some(old) = old {
+        map.remove(old);
+    }
+    map.insert(name.to_string(), entry);
+    Ok(parsed)
+}
+
+pub fn remove(doc: &mut Value, name: &str) -> Result<(), String> {
+    providers_of(doc)?
+        .remove(name)
+        .map(|_| ())
+        .ok_or_else(|| format!("no provider named \"{name}\""))
+}
+
+/// Replace the file with `doc`: owner-only, beside it then renamed, so a crash
+/// leaves the old file rather than half of the new one.
+pub fn save(doc: &Value) -> Result<(), String> {
+    let p = path();
+    if let Some(dir) = p.parent() {
+        if !dir.exists() {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+    crate::mcp::write_atomic(&p, &format!("{text}\n"), true)
+}
 
 const AGENTS_LIMIT: usize = 48 * 1024;
 
@@ -575,6 +728,82 @@ fn parse_value(v: &Value) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hosted_presets_are_the_example_entries_and_parse() {
+        for (name, _) in PRESETS {
+            match preset(name) {
+                Some(entry) => {
+                    assert!(is_preset(name));
+                    parse_provider(name, &entry).expect("a preset parses");
+                }
+                None => assert_eq!(*name, COMPATIBLE),
+            }
+        }
+        assert!(!is_preset(COMPATIBLE));
+        assert_eq!(PRESETS[0].0, COMPATIBLE, "the typed endpoint comes first");
+    }
+
+    #[test]
+    fn setup_adds_renames_and_removes_without_losing_other_keys() {
+        let mut doc = serde_json::json!({"providers": {}});
+        let local = Endpoint {
+            name: "local".into(),
+            base_url: "http://llm.local:8000/v1".into(),
+            api_key_env: String::new(),
+            models_url: String::new(),
+        };
+        let pc = put(&mut doc, None, "local", local.entry(None)).unwrap();
+        assert_eq!(pc.base_url, "http://llm.local:8000/v1");
+        assert_eq!(
+            doc["providers"]["local"],
+            serde_json::json!({"base_url": "http://llm.local:8000/v1"})
+        );
+        // A second entry under the same name is refused.
+        let err = put(&mut doc, None, "local", local.entry(None))
+            .err()
+            .unwrap();
+        assert!(err.contains("already exists"), "{err}");
+        // An edit keeps what setup does not ask for, renames, and unsets blanks.
+        doc["providers"]["local"]["max_tokens"] = serde_json::json!(4096);
+        doc["providers"]["local"]["models_url"] = serde_json::json!("http://x/models");
+        let old = doc["providers"]["local"].clone();
+        let mut edited = Endpoint::of("local", &old);
+        assert_eq!(edited.models_url, "http://x/models");
+        edited.name = "box".into();
+        edited.models_url.clear();
+        edited.api_key_env = "BOX_KEY".into();
+        put(&mut doc, Some("local"), "box", edited.entry(Some(&old))).unwrap();
+        assert!(doc["providers"].get("local").is_none());
+        assert_eq!(
+            doc["providers"]["box"],
+            serde_json::json!({"base_url": "http://llm.local:8000/v1", "api_key_env": "BOX_KEY", "max_tokens": 4096})
+        );
+        // An entry that would not load is never put.
+        let bad = Endpoint {
+            name: "a/b".into(),
+            ..Endpoint::of("x", &old)
+        };
+        assert!(put(&mut doc, None, "a/b", bad.entry(None)).is_err());
+        assert!(put(&mut doc, None, "nourl", serde_json::json!({})).is_err());
+        remove(&mut doc, "box").unwrap();
+        assert!(remove(&mut doc, "box").is_err());
+        assert_eq!(doc["providers"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn setup_refuses_a_file_with_a_top_level_base_url() {
+        let mut doc = serde_json::json!({"base_url": "http://x/v1"});
+        let err = put(
+            &mut doc,
+            None,
+            "p",
+            serde_json::json!({"base_url": "http://p"}),
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("top-level"), "{err}");
+    }
 
     #[test]
     fn example_config_parses() {

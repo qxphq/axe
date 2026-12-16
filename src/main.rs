@@ -316,6 +316,8 @@ struct Session {
     cfg_thinking: Vec<(String, String)>,
     /// The terminal notification a long turn ends with (`"notify"`).
     notify: Option<config::Notify>,
+    /// This start wrote the config: the first screen is the model chooser.
+    setup: bool,
 }
 
 fn session_title(meta: &sessions::Meta) -> String {
@@ -397,6 +399,8 @@ enum Command {
     Explore,
     /// `/mcp [load|add|remove|forget|name]`: the servers and their tools.
     Mcp(String),
+    /// `/provider`: add, edit or remove a provider in the config.
+    Provider,
     /// A chooser in the interactive run, a numbered list when piped.
     Sessions(Option<String>),
     /// Replace the history with a summary of itself.
@@ -462,6 +466,7 @@ fn parse_command(line: &str) -> Command {
         "/thoughts" => return Command::Thoughts,
         "/explore" => return Command::Explore,
         "/mcp" => return Command::Mcp(String::new()),
+        "/provider" => return Command::Provider,
         "/sessions" => return Command::Sessions(None),
         "/skills" => return Command::Skills,
         _ => {}
@@ -518,6 +523,7 @@ const COMMANDS: &[&str] = &[
     "/mcp",
     "/model",
     "/new",
+    "/provider",
     "/quit",
     "/sessions",
     "/skills",
@@ -542,6 +548,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /compact           replace the history with a summary of itself\n\
                     /skills            list the skills and where they came from\n\
                     /mcp [name]        list MCP servers or show one; /mcp load <name> starts one\n\
+                    /provider          add, edit or remove a provider in the config\n\
                     /skill:name [request]  run a skill on a request\n\
                     /new               start a new session\n\
                     /explore           switch explore mode: the model reads but cannot change files\n\
@@ -608,6 +615,13 @@ impl Session {
         screen.set_info(self.info());
         screen.set_history(state::read_history(&self.state.cwd));
         screen.set_completer(complete::paths);
+        let (tx, rx) = mpsc::channel();
+        let input = spawn_input(tx.clone());
+        // A start that just wrote the config has picked no model: the first
+        // thing asked is which, and it becomes the default for every directory.
+        if self.setup {
+            self.browse_models(&mut screen, &rx, "", Scope::Global);
+        }
         // The directory's recent sessions are a chooser, not a printout: the
         // list can be walked with the arrows and vanishes when typing starts.
         if !self.startup.is_empty() {
@@ -618,8 +632,6 @@ impl Session {
                 true,
             );
         }
-        let (tx, rx) = mpsc::channel();
-        let input = spawn_input(tx.clone());
 
         // A line submitted mid-turn arrives here when the turn could not take
         // it: a command, which needs the session and the screen, or a request
@@ -1448,6 +1460,28 @@ impl Session {
         self.messages.push(mode_note(mode));
     }
 
+    /// What `/provider` saved, applied to the providers this session holds: a
+    /// provider that answered joins `/model` at once, and one that did not
+    /// waits for the next start. The one in use is never edited or removed.
+    fn apply_provider(&mut self, change: startup::Change) {
+        let current = self.providers[self.provider].name.clone();
+        let (gone, joined) = match change {
+            startup::Change::Added(provider) => (None, provider),
+            startup::Change::Edited { old, provider } => (Some(old), provider),
+            startup::Change::Removed(name) => (Some(name), None),
+        };
+        if let Some(gone) = gone {
+            self.providers.retain(|p| p.name != gone);
+        }
+        if let Some(provider) = joined {
+            self.providers.retain(|p| p.name != provider.name);
+            self.providers.push(provider);
+        }
+        if let Some(at) = self.providers.iter().position(|p| p.name == current) {
+            self.provider = at;
+        }
+    }
+
     /// `/explore` and Shift+Tab share one path, so the prompt's box, the
     /// selection row and the transcript never disagree about the mode.
     fn toggle_explore(&mut self, console: &mut Console) {
@@ -2091,6 +2125,18 @@ impl Session {
             }
             Command::Sessions(query) => {
                 self.sessions(query.as_deref().unwrap_or(""), console);
+                Cmd::Continue
+            }
+            Command::Provider => {
+                match console {
+                    Console::Screen { screen, rx } => {
+                        let in_use = self.providers[self.provider].name.clone();
+                        if let Some(change) = startup::manage(screen, rx, &self.sid, &in_use) {
+                            self.apply_provider(change);
+                        }
+                    }
+                    Console::Stdout => console.error("/provider needs a terminal"),
+                }
                 Cmd::Continue
             }
             Command::Compact => Cmd::Compact,
@@ -3304,6 +3350,7 @@ mod tests {
             skills: Vec::new(),
             cfg_thinking: Vec::new(),
             notify: None,
+            setup: false,
         }
     }
 
