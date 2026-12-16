@@ -2323,7 +2323,7 @@ fn read_config(path: &Path) -> Result<Value, String> {
 /// The one place a file is replaced: beside it, then renamed, so a crash
 /// leaves the file it had rather than half of a new one. The temp is a
 /// sibling because a rename across filesystems is a copy.
-fn write_atomic(path: &Path, text: &str, private: bool) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, text: &str, private: bool) -> Result<(), String> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

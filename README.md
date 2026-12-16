@@ -65,9 +65,25 @@ same file. The `ship` skill bumps it with the change.
 
 ## Config
 
-`~/.config/axe/config.json`, or `$XDG_CONFIG_HOME/axe/config.json`. It is
-created with an example on first run and never written afterwards: what you
+`~/.config/axe/config.json`, or `$XDG_CONFIG_HOME/axe/config.json`. What you
 pick in one directory is state, not config, and so is `/model -g`'s default.
+
+The first start in a terminal finds no file and asks which providers to add:
+an OpenAI-compatible endpoint (a name, the base URL, the variable holding its
+key, and the models URL when it is not the base URL + `/models`), DeepSeek
+(`DEEPSEEK_API_KEY`), or OpenCode Go (`OPENCODE_API_KEY`). The hosted two need
+nothing typed; their key is only ever read from the environment. Each provider
+is checked by listing its models before it is saved; one that does not answer
+can be retried, edited, saved anyway, or dropped. The chooser comes back after
+each one, Esc finishes, and the model chooser follows, whose pick becomes the
+default. Esc before any provider writes nothing, so the next start asks again.
+A start without a terminal writes the example file and exits.
+
+`/provider` is the same flow in a session: add a provider, edit an
+OpenAI-compatible entry's four fields (its other keys are kept), or remove
+one. A provider that answered is in `/model` at once; the one in use is not
+edited or removed under the session. These two are the only writes axe makes
+to the file — atomic and owner-only, its keys in alphabetical order.
 
 | key | meaning |
 | --- | --- |
@@ -377,6 +393,7 @@ path with a space in it is not completed.
 | `/compact` | summarize the session and continue from the summary |
 | `/skills` | list loaded skills, where they came from, and what the model sees |
 | `/mcp [name]` | the MCP servers: list them, one server's tools, `load`, `add`, `remove`, `forget` |
+| `/provider` | add a provider, or edit or remove one in the config; checked before it is saved; needs a terminal |
 | `/skill:name [request]` | load a skill's instructions and run a turn |
 | `/help` | list the commands, the key bindings, and where the config and MCP files live |
 | `/exit`, `/quit` | quit |
