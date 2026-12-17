@@ -189,7 +189,8 @@ invariants a change must not break.
     change bumps minor until `1.0.0`), and only when the binary changes: `src/`,
     `Cargo.toml`/`Cargo.lock`, or `README.md`, which `about` compiles in. A
     harness, CI or doc-only change keeps the version, so it releases nothing.
-    No second copy and no generated file.
+    No second copy and no generated file — except `src/catalog.txt`, the
+    models.dev reasoning snapshot `catalog.py` writes and `catalog.rs` embeds.
     CI makes the release: a push to `main` whose version has no `v<version>`
     release yet builds the four targets and publishes one, marked latest,
     with the commits since the previous version as its notes; a push that
@@ -221,6 +222,8 @@ invariants a change must not break.
   it (`tmux show-buffer`, `wl-paste`, `xclip`, `xsel`, `pbpaste`), the order the
   environment puts them in, the cap, and the blockquote a press lays on the
   prompt. axe owns no selection; it asks.
+- `catalog.rs` — the embedded models.dev thinking snapshot: ladder, default,
+  provider/model resolution, conflict shapes and the clamp.
 - `store.rs` — the session on disk and the live history that feeds it:
   `Messages`, the request's parts by name (the prompt, the starting notes, the
   conversation), and `Live`, whose one `push` appends to both. The bytes the

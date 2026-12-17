@@ -17,18 +17,21 @@ do not fix speculatively.
    `1.0.0` is declared. That file is the only place the number lives.
    The build refreshes `Cargo.lock`, so both are staged. Do not tag: a push
    of a new version to `main` makes CI publish `v<version>` with its binaries.
-2. `cargo fmt`, then `cargo clippy --all-targets -- -D warnings`, then
+2. Refresh the embedded thinking catalog: `python3 catalog.py` (fetches
+   models.dev v2 and rewrites `src/catalog.txt`). Stage it only if it changed;
+   a network failure stops the ship.
+3. `cargo fmt`, then `cargo clippy --all-targets -- -D warnings`, then
    `cargo test --locked`. CI runs exactly these.
-3. If `flake.nix` exists and `nix` is on PATH: `nix flake lock`. It adds a
+4. If `flake.nix` exists and `nix` is on PATH: `nix flake lock`. It adds a
    missing input node and leaves existing ones alone; never `nix flake
    update` during a wrap-up. Stage `flake.lock` only if it changed. A
    flake with `inputs` and no committed `flake.lock` is broken for every
    consumer pinned to a rev (`cannot write modified lock file of flake`).
-4. Update `README.md` if user-facing behavior changed and `AGENTS.md` if an
+5. Update `README.md` if user-facing behavior changed and `AGENTS.md` if an
    invariant changed. Same commit; they are part of the change.
-5. `git status --short`. Stage only files the change named; never `target/`
+6. `git status --short`. Stage only files the change named; never `target/`
    or `references/`.
-6. Commit on the change's own day at midnight UTC, never the wall clock —
+7. Commit on the change's own day at midnight UTC, never the wall clock —
    history carries no time of day and no timezone:
    ```sh
    export GIT_AUTHOR_DATE="@$(( $(date -u +%s) / 86400 * 86400 )) +0000"
@@ -36,7 +39,7 @@ do not fix speculatively.
    ```
    One commit per feature, imperative subject, no prefix. No `Co-Authored-By`
    trailer and no generated-by line: the message is the change's. Do not push.
-7. Check that every commit on `HEAD` — pushed or not — is dated midnight UTC,
+8. Check that every commit on `HEAD` — pushed or not — is dated midnight UTC,
    author and committer both, and carries no `Co-Authored-By` trailer a harness
    added:
    ```sh
@@ -54,5 +57,5 @@ do not fix speculatively.
    `git push --force-with-lease`; say which refs moved and which push failed, and
    name the offender whose rewrite reached deepest, since it decides how much of
    the published history the force-push replaces.
-8. Report the commit hash, subject, the version, files touched, and
+9. Report the commit hash, subject, the version, files touched, and
    anything skipped, redated or force-pushed.

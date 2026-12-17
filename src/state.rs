@@ -96,17 +96,18 @@ fn default_file() -> Option<PathBuf> {
     Some(root()?.join("default.json"))
 }
 
-/// The defaults: the model a directory without a pin starts on, and the
-/// thinking level remembered per `provider/id` — the config's `thinking` shape,
-/// because a level means nothing to a provider that does not define one. Every
-/// read is best effort: a missing or broken file is no default, never a failed
-/// start.
+/// The defaults: the model a directory without a pin starts on, the thinking
+/// level remembered per `provider/id`, and the thinking shape a conflicting
+/// model id was settled on. Every read is best effort: a missing or broken file
+/// is no default, never a failed start.
 #[derive(Default)]
 pub struct Defaults {
     /// `provider/id`.
     pub model: Option<String>,
     /// `provider/id` -> level.
     pub thinking: Vec<(String, String)>,
+    /// `provider/id` -> the catalog shape the user picked for it.
+    pub models: Vec<(String, crate::catalog::Shape)>,
 }
 
 impl Defaults {
@@ -116,6 +117,20 @@ impl Defaults {
 
     pub fn set_thinking(&mut self, spec: &str, level: &str) {
         set_level(&mut self.thinking, spec, level)
+    }
+
+    pub fn shape_for(&self, spec: &str) -> Option<crate::catalog::Shape> {
+        self.models
+            .iter()
+            .find(|(s, _)| s == spec)
+            .map(|(_, shape)| shape.clone())
+    }
+
+    pub fn set_shape(&mut self, spec: &str, shape: &crate::catalog::Shape) {
+        match self.models.iter_mut().find(|(s, _)| s == spec) {
+            Some((_, remembered)) => *remembered = shape.clone(),
+            None => self.models.push((spec.to_string(), shape.clone())),
+        }
     }
 }
 
@@ -157,6 +172,16 @@ pub fn load_default() -> Defaults {
                         .collect()
                 })
                 .unwrap_or_default(),
+            models: v["models"]
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(spec, value)| {
+                            Some((spec.clone(), crate::catalog::shape_from_json(value)?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
         Err(e) => {
             crate::text::warn(&format!("cannot parse {}: {e}", file.display()));
@@ -179,9 +204,15 @@ pub fn save_default(defaults: &Defaults) -> Result<(), String> {
         .iter()
         .map(|(spec, level)| (spec.clone(), Value::String(level.clone())))
         .collect();
+    let models: serde_json::Map<String, Value> = defaults
+        .models
+        .iter()
+        .map(|(spec, shape)| (spec.clone(), crate::catalog::shape_to_json(shape)))
+        .collect();
     let value = serde_json::json!({
         "model": defaults.model,
         "thinking": thinking,
+        "models": models,
     });
     let text = serde_json::to_string_pretty(&value)
         .map(|text| format!("{text}\n"))
@@ -647,11 +678,18 @@ mod tests {
                 ..Defaults::default()
             };
             defaults.set_thinking("p/m", "high");
+            let shape = crate::catalog::Shape {
+                mask: 84,
+                toggle: true,
+                default: Some("high".into()),
+            };
+            defaults.set_shape("local/qwen4-35b-a3b", &shape);
             save_default(&defaults).unwrap();
             let loaded = load_default();
             assert_eq!(loaded.model.as_deref(), Some("p/m"));
             assert_eq!(loaded.thinking_for("p/m").as_deref(), Some("high"));
             assert!(loaded.thinking_for("p/other").is_none());
+            assert_eq!(loaded.shape_for("local/qwen4-35b-a3b"), Some(shape));
             let mode =
                 |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&default_file().unwrap()), 0o600);
