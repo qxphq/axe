@@ -7,6 +7,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::terminal;
 use serde_json::{json, Value};
@@ -136,87 +137,19 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     }
     let sid = session_id();
     let asks = asking(&cfg.providers, &sid)?;
-
-    // A provider's model list is one small GET, and one unreachable host must
-    // not hold back the ones that are up: the fan-out runs in parallel and the
-    // lines are printed afterwards in config order, so a start reads the same
-    // as a serial one.
-    let answers: Vec<Answer> = thread::scope(|scope| {
-        let handles: Vec<_> = asks
-            .iter()
-            .map(|ask| scope.spawn(move || ask.answer()))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Answer::Failed("the listing thread panicked".into()))
-            })
-            .collect()
-    });
-
-    let mut providers = Vec::new();
-    for (ask, answer) in asks.into_iter().zip(answers) {
-        let name = ask.cfg.name.clone();
-        match answer {
-            Answer::Skipped(why) => crate::text::err(&format!(
-                "{}: {}\n",
-                strip_control(&name),
-                strip_control(&why)
-            )),
-            Answer::Failed(e) => crate::text::err(&format!(
-                "{}: {}\n",
-                strip_control(&name),
-                strip_control(&e)
-            )),
-            Answer::Models(models) if models.is_empty() => {
-                crate::text::err(&format!("{}: no models\n", strip_control(&name)))
-            }
-            Answer::Models(models) => {
-                // One line per provider that answers, so a slow network reads
-                // as work rather than as a dead terminal. A run without a
-                // terminal says nothing here: stdout is the transcript.
-                if ui::is_interactive() {
-                    crate::text::out(&format!(
-                        " {}\n",
-                        Paint::Dim.ansi(&format!(
-                            "{}: {} model{}",
-                            strip_control(&name),
-                            models.len(),
-                            plural(models.len())
-                        ))
-                    ));
-                }
-                let fields = request_fields(&ask.cfg, &sid);
-                providers.push(Provider {
-                    name: name.clone(),
-                    cfg: ask.cfg,
-                    ep: ask.ep,
-                    key: ask.key,
-                    headers: ask.headers,
-                    fields,
-                    models,
-                });
-            }
-        }
-    }
-
+    let global = state::load_default();
+    // The directory's own choice wins, then the state root's default, then the
+    // config's `model`, which is the seed for a machine that has picked none.
+    let picks = [
+        state.model.as_deref(),
+        global.model.as_deref(),
+        cfg.model.as_deref(),
+    ];
+    let (providers, joining) = gather(asks, &sid, picks);
     if providers.is_empty() {
         return Err("no models available".into());
     }
-
-    // The directory's own choice wins, then the state root's default, then the
-    // config's `model`, which is the seed for a machine that has picked none.
-    let global = state::load_default();
-    let (provider, model) = resolve(
-        &providers,
-        [
-            state.model.as_deref(),
-            global.model.as_deref(),
-            cfg.model.as_deref(),
-        ],
-    );
+    let (provider, model) = resolve(&providers, picks);
     // Thinking level follows the model: it is remembered per `provider/id`,
     // first for this directory, then for the state root's default, then for the
     // config, and turned into request fields by `thinking_body`.
@@ -284,6 +217,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         cfg_thinking: cfg.thinking,
         notify: cfg.notify,
         setup,
+        joining: Some(joining).filter(|j| !j.done()),
     };
 
     if ui::is_interactive() {
@@ -625,10 +559,127 @@ pub(crate) fn connect(pc: &config::ProviderConfig, sid: &str) -> Result<Provider
         let var = pc.api_key_env.as_deref().unwrap_or_default();
         return Err(format!("${var} is not set"));
     }
-    match ask.answer() {
+    let answer = ask.answer();
+    landed(ask, answer, sid)
+}
+
+/// How long a start waits for the provider its choice names once another one
+/// has answered: an unreachable host must not hold the prompt back until its
+/// connect gives up.
+const CHOICE_WAIT: Duration = Duration::from_secs(5);
+
+/// One provider's answer as it lands: its place in the config, its name, and
+/// the provider or the line that says why it is not there.
+type Landed = (usize, String, Result<Provider, String>);
+
+/// Ask every provider at once and take answers as they land, one line each.
+/// The start waits for the first that answers, then for the one the choice
+/// names, at most `CHOICE_WAIT` longer; whoever is still being asked joins the
+/// session later through `Joining`. The providers come back in config order.
+fn gather(asks: Vec<Ask>, sid: &str, picks: [Option<&str>; 3]) -> (Vec<Provider>, Joining) {
+    let interactive = ui::is_interactive();
+    let asked: Vec<&str> = asks
+        .iter()
+        .filter(|ask| ask.skipped.is_none())
+        .map(|ask| ask.cfg.name.as_str())
+        .collect();
+    if interactive && !asked.is_empty() {
+        crate::text::out(&format!(
+            " {}\n",
+            Paint::Dim.ansi(&format!(
+                "Connecting to {}…",
+                strip_control(&asked.join(", "))
+            ))
+        ));
+    }
+    let mut waiting: Vec<(usize, String)> = Vec::new();
+    let (tx, rx) = mpsc::channel();
+    for (at, ask) in asks.into_iter().enumerate() {
+        waiting.push((at, ask.cfg.name.clone()));
+        let (tx, sid) = (tx.clone(), sid.to_string());
+        thread::spawn(move || {
+            let name = ask.cfg.name.clone();
+            let answer = ask.answer();
+            let _ = tx.send((at, name, landed(ask, answer, &sid)));
+        });
+    }
+    drop(tx);
+    let mut joining = Joining { rx, waiting };
+    // In config order, with each one's place beside it.
+    let (mut order, mut providers): (Vec<usize>, Vec<Provider>) = (Vec::new(), Vec::new());
+    let mut deadline: Option<Instant> = None;
+    loop {
+        if joining.waiting.is_empty() || settled(&providers, picks) {
+            break;
+        }
+        let got = match deadline {
+            None => joining.rx.recv().map_err(|_| ()),
+            Some(at) => joining
+                .rx
+                .recv_timeout(at.saturating_duration_since(Instant::now()))
+                .map_err(|_| ()),
+        };
+        let Ok((at, name, result)) = got else {
+            break;
+        };
+        joining.waiting.retain(|(i, _)| *i != at);
+        match result {
+            Ok(provider) => {
+                if interactive {
+                    crate::text::out(&format!(" {}\n", Paint::Dim.ansi(&count_line(&provider))));
+                }
+                let i = order.partition_point(|&o| o < at);
+                order.insert(i, at);
+                providers.insert(i, provider);
+                deadline.get_or_insert_with(|| Instant::now() + CHOICE_WAIT);
+            }
+            Err(why) => crate::text::err(&format!(
+                "{}: {}\n",
+                strip_control(&name),
+                strip_control(&why)
+            )),
+        }
+    }
+    let late: Vec<&str> = joining.waiting.iter().map(|(_, n)| n.as_str()).collect();
+    if interactive && !late.is_empty() && !providers.is_empty() {
+        crate::text::out(&format!(
+            " {}\n",
+            Paint::Dim.ansi(&format!(
+                "Still connecting to {}",
+                strip_control(&late.join(", "))
+            ))
+        ));
+    }
+    (providers, joining)
+}
+
+/// Whether the start can choose now: something answered, and the first choice
+/// configured is either met or there is none.
+fn settled(providers: &[Provider], picks: [Option<&str>; 3]) -> bool {
+    !providers.is_empty()
+        && picks
+            .iter()
+            .flatten()
+            .next()
+            .is_none_or(|spec| find(providers, spec).is_some())
+}
+
+/// What a provider's one line says when it answers.
+pub(crate) fn count_line(provider: &Provider) -> String {
+    format!(
+        "{}: {} model{}",
+        strip_control(&provider.name),
+        provider.models.len(),
+        plural(provider.models.len())
+    )
+}
+
+/// An answer made into the provider a session holds, or the reason it is not.
+fn landed(ask: Ask, answer: Answer, sid: &str) -> Result<Provider, String> {
+    match answer {
         Answer::Models(models) if models.is_empty() => Err("no models".into()),
         Answer::Models(models) => Ok(Provider {
-            name: pc.name.clone(),
+            name: ask.cfg.name.clone(),
             fields: request_fields(&ask.cfg, sid),
             cfg: ask.cfg,
             ep: ask.ep,
@@ -636,7 +687,38 @@ pub(crate) fn connect(pc: &config::ProviderConfig, sid: &str) -> Result<Provider
             headers: ask.headers,
             models,
         }),
-        Answer::Skipped(e) | Answer::Failed(e) => Err(e),
+        Answer::Skipped(why) | Answer::Failed(why) => Err(why),
+    }
+}
+
+/// The providers a start did not wait for, still being asked. Their answers
+/// land while the session runs and join it then.
+pub(crate) struct Joining {
+    rx: mpsc::Receiver<Landed>,
+    waiting: Vec<(usize, String)>,
+}
+
+impl Joining {
+    /// The answers that landed since the last look, by name, for providers
+    /// still waited on: one `/provider` replaced or removed is not.
+    pub(crate) fn take(&mut self) -> Vec<(String, Result<Provider, String>)> {
+        let mut out = Vec::new();
+        while let Ok((at, name, result)) = self.rx.try_recv() {
+            if let Some(i) = self.waiting.iter().position(|(i, _)| *i == at) {
+                self.waiting.remove(i);
+                out.push((name, result));
+            }
+        }
+        out
+    }
+
+    /// Stop waiting for a provider `/provider` changed: its old answer is stale.
+    pub(crate) fn forget(&mut self, name: &str) {
+        self.waiting.retain(|(_, n)| n != name);
+    }
+
+    pub(crate) fn done(&self) -> bool {
+        self.waiting.is_empty()
     }
 }
 
@@ -1023,6 +1105,22 @@ mod tests {
         let fields = request_fields(&cfg, "abc123");
         assert!(fields.get("x-session").is_none(), "{fields}");
         assert_eq!(fields.as_object().unwrap().len(), 2, "{fields}");
+    }
+
+    #[test]
+    fn a_start_waits_only_for_the_first_choice() {
+        let a = provider("a", &["x"]);
+        let b = provider("b", &["y"]);
+        assert!(!settled(&[], [None, None, None]));
+        assert!(settled(std::slice::from_ref(&a), [None, None, None]));
+        assert!(settled(std::slice::from_ref(&a), [None, Some("a/x"), None]));
+        assert!(settled(std::slice::from_ref(&a), [Some("x"), None, None]));
+        // The first choice is b's: a second choice already met does not count.
+        assert!(!settled(
+            std::slice::from_ref(&a),
+            [Some("b/y"), Some("a/x"), None]
+        ));
+        assert!(settled(&[a, b], [Some("b/y"), Some("a/x"), None]));
     }
 
     #[test]

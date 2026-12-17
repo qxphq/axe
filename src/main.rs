@@ -318,6 +318,8 @@ struct Session {
     notify: Option<config::Notify>,
     /// This start wrote the config: the first screen is the model chooser.
     setup: bool,
+    /// The providers the start did not wait for, joining as they answer.
+    joining: Option<startup::Joining>,
 }
 
 fn session_title(meta: &sessions::Meta) -> String {
@@ -641,6 +643,7 @@ impl Session {
         let mut pending: VecDeque<String> = VecDeque::new();
         loop {
             self.poll_naming(Some(&mut screen));
+            self.poll_joining(Some(&mut screen));
             let (line, was_queued) = match pending.pop_front() {
                 Some(line) => (line, true),
                 // A line a finished turn handed back is still the user's; the
@@ -653,6 +656,7 @@ impl Session {
                     // the idle tick applies it and repaints the row.
                     let mut idle = |screen: &mut ui::Screen| {
                         self.poll_naming(Some(screen));
+                        self.poll_joining(Some(screen));
                     };
                     match readline(&mut screen, &rx, &mut idle) {
                         Some(Input::Line(line)) => {
@@ -736,6 +740,7 @@ impl Session {
         // question — a command, a `!cmd`, a blank line no one can see.
         let mut opening = true;
         while let Some(line) = ui::cooked_line() {
+            self.poll_joining(None);
             let cmd = match line.trim() {
                 "" => Cmd::Continue,
                 _ => self.dispatch(&line, &mut Console::Stdout),
@@ -1181,6 +1186,36 @@ impl Session {
         }
     }
 
+    /// Take the providers that answered after the start: one that has models
+    /// joins `/model`, one that failed says why, each as one line where the
+    /// transcript is now.
+    fn poll_joining(&mut self, mut screen: Option<&mut ui::Screen>) {
+        let Some(joining) = self.joining.as_mut() else {
+            return;
+        };
+        let landed = joining.take();
+        if joining.done() {
+            self.joining = None;
+        }
+        for (name, result) in landed {
+            match result {
+                Ok(provider) => {
+                    if let Some(screen) = screen.as_deref_mut() {
+                        screen.output(&format!("{}\n", startup::count_line(&provider)));
+                    }
+                    self.providers.push(provider);
+                }
+                Err(why) => {
+                    let line = format!("{}: {}\n", strip_control(&name), strip_control(&why));
+                    match screen.as_deref_mut() {
+                        Some(screen) => screen.error(&line),
+                        None => crate::text::err(&line),
+                    }
+                }
+            }
+        }
+    }
+
     /// `/sessions`: a chooser over this directory's sessions. Typing becomes a
     /// search, Enter on an empty line resumes the selected row, Esc closes.
     fn browse_sessions(&mut self, screen: &mut ui::Screen, rx: &Receiver<Event>, query: &str) {
@@ -1470,6 +1505,11 @@ impl Session {
             startup::Change::Edited { old, provider } => (Some(old), provider),
             startup::Change::Removed(name) => (Some(name), None),
         };
+        if let Some(joining) = self.joining.as_mut() {
+            for name in gone.iter().chain(joined.iter().map(|p| &p.name)) {
+                joining.forget(name);
+            }
+        }
         if let Some(gone) = gone {
             self.providers.retain(|p| p.name != gone);
         }
@@ -3351,6 +3391,7 @@ mod tests {
             cfg_thinking: Vec::new(),
             notify: None,
             setup: false,
+            joining: None,
         }
     }
 
