@@ -134,13 +134,7 @@ const EXAMPLE: &str = r#"{
   "providers": {
     "deepseek": {
       "base_url": "https://api.deepseek.com",
-      "api_key_env": "DEEPSEEK_API_KEY",
-      "thinking": {
-        "off": {},
-        "low": {"reasoning_effort": "low"},
-        "medium": {"reasoning_effort": "medium"},
-        "high": {"reasoning_effort": "high"}
-      }
+      "api_key_env": "DEEPSEEK_API_KEY"
     },
     "opencode-go": {
       "base_url": "https://opencode.ai/inference/go/openai/v1",

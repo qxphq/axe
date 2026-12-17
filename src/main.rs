@@ -5,6 +5,7 @@
 //! transcript's look `render.rs`'s.
 
 mod api;
+mod catalog;
 mod clip;
 mod complete;
 mod config;
@@ -50,7 +51,7 @@ use repl::{
 use sessions::COMPACT_NOTE;
 use startup::{
     dir_label, find, fullness, level, level_names, level_of, models, percent, place, scaled,
-    session_id, set_thinking, thinking_label, NO_SESSIONS,
+    session_id, set_thinking, settle_level, thinking_body, thinking_label, NO_SESSIONS,
 };
 use store::{weight, Live, Messages, Store};
 use text::{strip_control, terminal_text};
@@ -176,11 +177,12 @@ fn main() {
 fn compact_request(
     provider: &Provider,
     model: &str,
+    shape: Option<&catalog::Shape>,
     level: Option<&str>,
     messages: &[Value],
     cancel: &http::Cancel,
 ) -> Result<api::Reply, String> {
-    let extra = tool_less_extra(provider, level, 0.0);
+    let extra = tool_less_extra(provider, shape, level, 0.0);
     api::stream_chat(
         &provider.ep,
         provider.key.as_deref(),
@@ -198,8 +200,13 @@ fn compact_request(
 /// The body of a request that has no tools and no turn: the session's thinking
 /// level, so the provider does not think on terms of its own, and the
 /// temperature the caller wants.
-fn tool_less_extra(provider: &Provider, level: Option<&str>, temperature: f64) -> Value {
-    let mut extra = request_body(provider, level, false);
+fn tool_less_extra(
+    provider: &Provider,
+    shape: Option<&catalog::Shape>,
+    level: Option<&str>,
+    temperature: f64,
+) -> Value {
+    let mut extra = request_body(provider, shape, level, false);
     if let Some(body) = extra.as_object_mut() {
         body.insert("temperature".into(), json!(temperature));
     }
@@ -210,7 +217,12 @@ fn tool_less_extra(provider: &Provider, level: Option<&str>, temperature: f64) -
 /// provider's own fields, then the answer's ceiling (a turn only: a summary is
 /// deliberately uncapped), then the thinking level, the more specific
 /// instruction, which wins.
-fn request_body(provider: &Provider, level: Option<&str>, ceiling: bool) -> Value {
+fn request_body(
+    provider: &Provider,
+    shape: Option<&catalog::Shape>,
+    level: Option<&str>,
+    ceiling: bool,
+) -> Value {
     let mut body = provider.fields.clone();
     let Some(fields) = body.as_object_mut() else {
         return body;
@@ -225,7 +237,7 @@ fn request_body(provider: &Provider, level: Option<&str>, ceiling: bool) -> Valu
             fields.insert(field.to_string(), json!(tokens));
         }
     }
-    if let Some(Value::Object(extra)) = provider.cfg.thinking_body(level) {
+    if let Some(Value::Object(extra)) = thinking_body(&provider.cfg, shape, level) {
         for (key, value) in extra {
             fields.insert(key, value);
         }
@@ -243,12 +255,13 @@ fn request_body(provider: &Provider, level: Option<&str>, ceiling: bool) -> Valu
 fn title_request(
     provider: &Provider,
     model: &str,
+    shape: Option<&catalog::Shape>,
     level: Option<&str>,
     user: &str,
     assistant: &str,
 ) -> Option<String> {
     let messages = summary::naming_messages(user, assistant);
-    let extra = tool_less_extra(provider, level, 0.3);
+    let extra = tool_less_extra(provider, shape, level, 0.3);
     let cancel = http::Cancel::new();
     api::stream_chat(
         &provider.ep,
@@ -275,6 +288,11 @@ struct Session {
     provider: usize,
     model: String,
     thinking: Option<String>,
+    /// The catalog's levels for the current model, when the provider's config
+    /// carries no `thinking` table of its own. `conflicts` is non-empty when
+    /// the catalog cannot agree on a model id and the user has not picked yet.
+    shape: Option<catalog::Shape>,
+    conflicts: Vec<catalog::Shape>,
     /// Explore mode: `read`, the web tools and a confined `bash` only
     /// (`/explore`). Starts from `cfg.explore_by_default`; the history carries
     /// the note.
@@ -624,6 +642,10 @@ impl Session {
         if self.setup {
             self.browse_models(&mut screen, &rx, "", Scope::Global);
         }
+        self.ensure_shape(&mut Console::Screen {
+            screen: &mut screen,
+            rx: &rx,
+        });
         // The directory's recent sessions are a chooser, not a printout: the
         // list can be walked with the arrows and vanishes when typing starts.
         if !self.startup.is_empty() {
@@ -854,6 +876,7 @@ impl Session {
             &self.cfg_thinking,
             &spec,
         );
+        self.refresh_shape();
         match scope {
             Scope::Dir => {
                 self.state.set_model(&spec);
@@ -926,7 +949,11 @@ impl Session {
         if let Err(e) = saved {
             self.warn(format!("state: {e}"));
         }
-        let label = thinking_label(&self.providers[self.provider].cfg, &self.thinking);
+        let label = thinking_label(
+            &self.providers[self.provider].cfg,
+            self.shape.as_ref(),
+            &self.thinking,
+        );
         if scope == Scope::Global {
             console.output(&format!(
                 "◦ Default thinking: {label} (a directory without one starts here)\n"
@@ -934,6 +961,94 @@ impl Session {
         } else {
             console.output(&format!("Thinking: {label}\n"));
         }
+    }
+
+    /// Recompute the catalog shape for the current model and settle the level
+    /// against it. A provider with its own `thinking` table is left alone.
+    fn refresh_shape(&mut self) {
+        if !self.providers[self.provider].cfg.thinking.is_empty() {
+            self.shape = None;
+            self.conflicts.clear();
+            return;
+        }
+        let spec = self.spec();
+        let saved = state::load_default().shape_for(&spec);
+        let resolution = catalog::resolve(
+            &self.providers[self.provider].cfg,
+            &self.model,
+            saved.as_ref(),
+        );
+        match resolution {
+            catalog::Resolution::Shape(shape) => {
+                self.shape = Some(shape);
+                self.conflicts.clear();
+            }
+            catalog::Resolution::Conflict(shapes) => {
+                self.shape = Some(catalog::union(&shapes));
+                self.conflicts = shapes;
+            }
+            catalog::Resolution::None => {
+                self.shape = None;
+                self.conflicts.clear();
+            }
+        }
+        self.thinking = settle_level(
+            &self.providers[self.provider].cfg,
+            self.shape.as_ref(),
+            self.thinking.take(),
+        );
+    }
+
+    /// Settle a model whose id has disagreeing catalog shapes: ask on a screen
+    /// (remembering the pick globally), union when nobody can be asked.
+    fn ensure_shape(&mut self, console: &mut Console) {
+        if self.conflicts.is_empty() || !self.providers[self.provider].cfg.thinking.is_empty() {
+            return;
+        }
+        let shapes = std::mem::take(&mut self.conflicts);
+        let spec = self.spec();
+        match console {
+            Console::Screen { screen, rx } => {
+                let items: Vec<(String, String)> = shapes
+                    .iter()
+                    .enumerate()
+                    .map(|(at, shape)| (at.to_string(), shape.label()))
+                    .collect();
+                let picked = choose(
+                    screen,
+                    rx,
+                    "Thinking levels for this model",
+                    "narrow",
+                    "",
+                    None,
+                    |query| narrow(&items, query),
+                );
+                let chosen = picked
+                    .and_then(|at| at.parse::<usize>().ok())
+                    .and_then(|at| shapes.get(at).cloned());
+                if let Some(shape) = chosen {
+                    let mut defaults = state::load_default();
+                    defaults.set_shape(&spec, &shape);
+                    if let Err(e) = state::save_default(&defaults) {
+                        self.warn(e);
+                    }
+                    self.shape = Some(shape);
+                } else {
+                    self.shape = Some(catalog::union(&shapes));
+                }
+            }
+            Console::Stdout => {
+                self.shape = Some(catalog::union(&shapes));
+                crate::text::warn(&format!(
+                    "{spec}: its thinking levels differ across providers; using their union"
+                ));
+            }
+        }
+        self.thinking = settle_level(
+            &self.providers[self.provider].cfg,
+            self.shape.as_ref(),
+            self.thinking.take(),
+        );
     }
 
     fn finalize_session(&mut self) {
@@ -1148,13 +1263,21 @@ impl Session {
         let provider = self.providers[self.provider].clone();
         let model = self.model.clone();
         let level = self.thinking.clone();
+        let shape = self.shape.clone();
         let fallback = sessions::fallback(self.messages.conversation());
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let named = title_request(&provider, &model, level.as_deref(), &user, &assistant)
-                .as_deref()
-                .and_then(summary::parse_naming)
-                .unwrap_or(fallback);
+            let named = title_request(
+                &provider,
+                &model,
+                shape.as_ref(),
+                level.as_deref(),
+                &user,
+                &assistant,
+            )
+            .as_deref()
+            .and_then(summary::parse_naming)
+            .unwrap_or(fallback);
             let _ = tx.send(Some(named));
         });
         self.naming = Some(rx);
@@ -1290,7 +1413,7 @@ impl Session {
         query: &str,
         scope: Scope,
     ) {
-        let names = level_names(&self.providers[self.provider].cfg);
+        let names = level_names(&self.providers[self.provider].cfg, self.shape.as_ref());
         let items: Vec<(String, String)> = names
             .iter()
             .map(|name| (name.clone(), name.clone()))
@@ -1697,6 +1820,7 @@ impl Session {
         let provider = &self.providers[self.provider];
         let model = self.model.clone();
         let level = self.thinking.clone();
+        let shape = self.shape.clone();
         let mut queued = None;
         let mut shown = self.shown();
         let result = match console {
@@ -1705,7 +1829,14 @@ impl Session {
                 screen.repaint();
                 let result = thread::scope(|scope| {
                     let handle = scope.spawn(|| {
-                        compact_request(provider, &model, level.as_deref(), &request, &cancel)
+                        compact_request(
+                            provider,
+                            &model,
+                            shape.as_ref(),
+                            level.as_deref(),
+                            &request,
+                            &cancel,
+                        )
                     });
                     let (joined, line) = pump(screen, rx, &cancel, handle, &mut shown);
                     queued = line;
@@ -1715,9 +1846,14 @@ impl Session {
                 screen.set_alert(None);
                 result
             }
-            Console::Stdout => {
-                compact_request(provider, &model, level.as_deref(), &request, &cancel)
-            }
+            Console::Stdout => compact_request(
+                provider,
+                &model,
+                shape.as_ref(),
+                level.as_deref(),
+                &request,
+                &cancel,
+            ),
         };
 
         match result {
@@ -1853,7 +1989,12 @@ impl Session {
         };
         let provider = &self.providers[self.provider];
         let model = self.model.clone();
-        let extra = request_body(provider, self.thinking.as_deref(), true);
+        let extra = request_body(
+            provider,
+            self.shape.as_ref(),
+            self.thinking.as_deref(),
+            true,
+        );
         let thoughts = held.thoughts.clone();
         let mode = self.mode;
         let turn_tx = tx.clone();
@@ -2009,7 +2150,12 @@ impl Session {
     fn turn(&mut self, sink: &mut dyn Sink, cancel: &http::Cancel) -> Result<(), String> {
         let provider = &self.providers[self.provider];
         let model = self.model.clone();
-        let extra = request_body(provider, self.thinking.as_deref(), true);
+        let extra = request_body(
+            provider,
+            self.shape.as_ref(),
+            self.thinking.as_deref(),
+            true,
+        );
         let turn = turn::Turn {
             ep: &provider.ep,
             key: provider.key.as_deref(),
@@ -2106,9 +2252,14 @@ impl Session {
                 Cmd::Continue
             }
             Command::Thinking(rest, scope) => {
+                self.ensure_shape(console);
                 let input = rest.as_deref().unwrap_or("").trim().to_string();
-                let label = thinking_label(&self.providers[self.provider].cfg, &self.thinking);
-                let levels = level_names(&self.providers[self.provider].cfg);
+                let label = thinking_label(
+                    &self.providers[self.provider].cfg,
+                    self.shape.as_ref(),
+                    &self.thinking,
+                );
+                let levels = level_names(&self.providers[self.provider].cfg, self.shape.as_ref());
                 if input.is_empty() {
                     match console {
                         // One level is not a choice: the line says which it is.
@@ -2128,7 +2279,11 @@ impl Session {
                     }
                     return Cmd::Continue;
                 }
-                match set_thinking(&self.providers[self.provider].cfg, &input) {
+                match set_thinking(
+                    &self.providers[self.provider].cfg,
+                    self.shape.as_ref(),
+                    &input,
+                ) {
                     Ok(level) => self.choose_level(level, scope, console),
                     Err(e) => console.error(&e),
                 }
@@ -2208,7 +2363,10 @@ impl Session {
                 Cmd::Continue
             }
             Command::Shell(command) => Cmd::Shell(command),
-            Command::Turn(input) => Cmd::Turn(input),
+            Command::Turn(input) => {
+                self.ensure_shape(console);
+                Cmd::Turn(input)
+            }
         }
     }
 
@@ -3375,6 +3533,8 @@ mod tests {
             provider: 0,
             model: "m".into(),
             thinking: None,
+            shape: None,
+            conflicts: Vec::new(),
             mode: tools::Mode::Explore,
             used: None,
             cached: 0,
@@ -3969,25 +4129,27 @@ mod tests {
     #[test]
     fn a_turn_carries_only_a_configured_ceiling_and_a_summary_none() {
         let provider = test_provider();
-        let turn = request_body(&provider, None, true);
+        let turn = request_body(&provider, None, None, true);
         assert!(turn.get("max_tokens").is_none(), "{turn}");
         let mut tuned = test_provider();
         tuned.cfg.max_tokens = Some(4096);
         tuned.cfg.max_tokens_field = Some("max_completion_tokens".into());
-        let body = request_body(&tuned, None, true);
+        let body = request_body(&tuned, None, None, true);
         assert_eq!(body["max_completion_tokens"], json!(4096));
         assert!(body.get("max_tokens").is_none(), "{body}");
         // Zero is no ceiling at all.
         let mut off = test_provider();
         off.cfg.max_tokens = Some(0);
-        assert!(request_body(&off, None, true).get("max_tokens").is_none());
+        assert!(request_body(&off, None, None, true)
+            .get("max_tokens")
+            .is_none());
         // The provider's own fields travel with every request, the summary one
         // included; only the ceiling is a turn's.
         let mut fields = test_provider();
         fields.fields = json!({ "prompt_cache_key": "sid" });
         fields.cfg.store = Some(false);
         fields.fields["store"] = json!(false);
-        let tool_less = tool_less_extra(&fields, None, 0.0);
+        let tool_less = tool_less_extra(&fields, None, None, 0.0);
         assert_eq!(tool_less["prompt_cache_key"], json!("sid"));
         assert_eq!(tool_less["store"], json!(false));
         assert_eq!(tool_less["temperature"], json!(0.0));
@@ -4176,7 +4338,7 @@ mod tests {
             ep: server.ep.clone(),
             ..test_provider()
         };
-        let text = title_request(&provider, "m", None, "the request", "the answer").unwrap();
+        let text = title_request(&provider, "m", None, None, "the request", "the answer").unwrap();
         assert_eq!(
             summary::parse_naming(&text),
             Some(("A short title".to_string(), "One sentence.".to_string()))

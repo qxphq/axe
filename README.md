@@ -110,7 +110,7 @@ A provider entry describes the differences between servers, never code paths:
 | `max_tokens` | tokens an answer may take; unset or `0` sends none, so the provider's default applies |
 | `max_tokens_field` | the field that ceiling travels in (`max_tokens`, or `max_completion_tokens`) |
 | `store` | whether the provider may retain the request (`false` opts out) |
-| `thinking` | level name → object merged into the request body |
+| `thinking` | level name → object merged into the request body; when present it overrides the embedded catalog for that provider |
 
 The file is read strictly: a key it does not define, or a known key of the
 wrong type, is an error naming the file and the key, so a typo cannot change
@@ -135,10 +135,19 @@ A thinking level is merged on top of its entry's fields, so `max_tokens` in a
 level is a per-level ceiling; `{}` leaves the provider default in place.
 `session_field` and `store` are the cache and retention fields sent when a
 provider supports them: axe sends nothing it was not told to, because a
-provider that rejects an unknown body field would fail every request. Levels
-are named by the provider, not by axe — `off`, `low`, `medium` and `high` are
-only what `/thinking` offers — and a level the provider does not define falls
-back to its default.
+provider that rejects an unknown body field would fail every request.
+
+A provider with no `thinking` table of its own follows the catalog embedded in
+the binary: a trimmed snapshot of models.dev's reasoning capabilities, generated
+by `catalog.py` (`src/catalog.txt`). It gives a known model its ladder
+(`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) and default, and
+axe spells an effort level `{"reasoning_effort": level}` and the toggle rung
+`{"thinking": {"type": "disabled"}}`. A fresh DeepSeek session therefore starts
+on `high` and offers `off`, `low`, `high`, `max` with no config. A model id the
+catalog hosts disagree on (e.g. `qwen4-35b-a3b`) is asked once when its levels
+are first needed: the pick is saved per `provider/id` in the global defaults
+and reused. Nothing matches → `/thinking` offers only `off` and requests omit
+the fields, so the provider's own default applies.
 
 Secrets belong in the environment: `api_key_env` is read at startup, a provider
 whose variable is unset is skipped rather than retried, and a literal `api_key`
@@ -388,7 +397,7 @@ path with a space in it is not completed.
 | --- | --- |
 | `/model [id]` | switch to a model; bare, a chooser over every provider's models, narrowed by typing; without a terminal it only lists |
 | `/model -g [id]` | set the global default: the model a directory that pins none starts on; same chooser; the directory's own choice is dropped so it follows |
-| `/thinking [-g] [level]` | show or set the thinking level; bare, a chooser over the levels the provider configures; `-g` sets the default a directory that remembers none follows, and drops this directory's own level for the model |
+| `/thinking [-g] [level]` | show or set the thinking level; bare, a chooser over the levels the provider configures or the embedded catalog gives the model; `-g` sets the default a directory that remembers none follows, and drops this directory's own level for the model |
 | `/thoughts` | show or hide the model's reasoning |
 | `/explore` | toggle explore mode (also Shift+Tab); the line it prints says what the model may do now |
 | `/new` | start a new session, naming the one it left, clearing the screen, and turning explore mode back on |

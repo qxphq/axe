@@ -152,10 +152,33 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     let (provider, model) = resolve(&providers, picks);
     // Thinking level follows the model: it is remembered per `provider/id`,
     // first for this directory, then for the state root's default, then for the
-    // config, and turned into request fields by `thinking_body`.
+    // config. A provider with no `thinking` table of its own falls back to the
+    // embedded catalog for its ladder, and a model id the catalog hosts
+    // disagree on asks once (or uses the union when nobody can ask).
     let spec = format!("{}/{}", providers[provider].name, model);
-    let thinking = level_of(&state, &global, &cfg.thinking, &spec);
-    validate_level(&providers[provider].cfg, thinking.as_deref());
+    let (shape, conflicts) = if providers[provider].cfg.thinking.is_empty() {
+        match crate::catalog::resolve(
+            &providers[provider].cfg,
+            &model,
+            global.shape_for(&spec).as_ref(),
+        ) {
+            crate::catalog::Resolution::Shape(shape) => (Some(shape), Vec::new()),
+            crate::catalog::Resolution::Conflict(shapes) => {
+                let union = crate::catalog::union(&shapes);
+                (Some(union), shapes)
+            }
+            crate::catalog::Resolution::None => (None, Vec::new()),
+        }
+    } else {
+        (None, Vec::new())
+    };
+    let chosen = level_of(&state, &global, &cfg.thinking, &spec);
+    let thinking = settle_level(&providers[provider].cfg, shape.as_ref(), chosen);
+    validate_level(
+        &providers[provider].cfg,
+        shape.as_ref(),
+        thinking.as_deref(),
+    );
 
     // Built once. The mode lives in the history, not here, so a toggle leaves
     // the prefix byte-identical and the provider's cache intact. The project's
@@ -201,6 +224,8 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         provider,
         model,
         thinking,
+        shape,
+        conflicts,
         mode,
         used: None,
         cached: 0,
@@ -227,28 +252,78 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     }
 }
 
-pub(crate) fn thinking_label(provider: &config::ProviderConfig, level: &Option<String>) -> String {
+pub(crate) fn thinking_label(
+    provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
+    level: &Option<String>,
+) -> String {
     match level {
-        Some(level) => format!("{level}  (levels: {})", level_names(provider).join(", ")),
+        Some(level) => format!(
+            "{level}  (levels: {})",
+            level_names(provider, shape).join(", ")
+        ),
         None => "default (not set)".to_string(),
     }
 }
 
-pub(crate) fn level_names(provider: &config::ProviderConfig) -> Vec<String> {
-    let mut names: Vec<String> = provider.thinking.iter().map(|(k, _)| k.clone()).collect();
-    if names.is_empty() {
-        names.push("off".to_string());
+/// The levels a model offers: the config's own table when it has one, else the
+/// catalog shape, else the historical single synthetic `off`.
+pub(crate) fn level_names(
+    provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
+) -> Vec<String> {
+    if !provider.thinking.is_empty() {
+        return provider.thinking.iter().map(|(k, _)| k.clone()).collect();
     }
-    names
+    if let Some(shape) = shape {
+        let names = shape.levels();
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    vec!["off".to_string()]
+}
+
+/// The request fields a level adds: the config's table wins over the catalog,
+/// whose levels spell themselves through one generic rule.
+pub(crate) fn thinking_body(
+    provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
+    level: Option<&str>,
+) -> Option<Value> {
+    if !provider.thinking.is_empty() {
+        return provider.thinking_body(level);
+    }
+    shape.and_then(|shape| shape.body(level?))
+}
+
+/// Settle a chosen level against the model: a catalog shape clamps a level it
+/// does not name (or picks the model's default when none was chosen); a
+/// config table keeps its old meaning, where unset is the provider default.
+pub(crate) fn settle_level(
+    provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
+    chosen: Option<String>,
+) -> Option<String> {
+    if !provider.thinking.is_empty() {
+        return chosen;
+    }
+    let shape = shape?;
+    match chosen {
+        Some(level) if shape.has(&level) => Some(level),
+        Some(level) => crate::catalog::clamp(&shape.levels(), &level).or(Some(level)),
+        None => shape.default_level(),
+    }
 }
 
 /// Map user input onto a configured level name. Returns the canonical name, so
 /// the config never stores an alias.
 pub(crate) fn set_thinking(
     provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
     input: &str,
 ) -> Result<String, String> {
-    let names = level_names(provider);
+    let names = level_names(provider, shape);
     names
         .iter()
         .find(|name| name.eq_ignore_ascii_case(input))
@@ -280,9 +355,19 @@ pub(crate) fn level_of(
 }
 
 /// Warn once at startup if the config remembers a level the provider dropped.
-pub(crate) fn validate_level(provider: &config::ProviderConfig, level: Option<&str>) {
+pub(crate) fn validate_level(
+    provider: &config::ProviderConfig,
+    shape: Option<&crate::catalog::Shape>,
+    level: Option<&str>,
+) {
     let Some(level) = level else { return };
-    if !level_names(provider).iter().any(|name| name == level) {
+    if shape.is_some() && provider.thinking.is_empty() {
+        return;
+    }
+    if !level_names(provider, shape)
+        .iter()
+        .any(|name| name == level)
+    {
         crate::text::warn(&format!(
             "{}: thinking level \"{level}\" is not configured, using default",
             provider.name
@@ -1041,6 +1126,47 @@ pub(crate) fn resolve(providers: &[Provider], picks: [Option<&str>; 3]) -> (usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_shape_supplies_and_clamps_the_level() {
+        let cfg = config::ProviderConfig {
+            name: "local".into(),
+            base_url: "http://llm.local:8000/v1".into(),
+            api_key_env: None,
+            models_url: None,
+            session_header: None,
+            session_field: None,
+            max_tokens: None,
+            max_tokens_field: None,
+            store: None,
+            thinking: Vec::new(),
+        };
+        let shape = crate::catalog::Shape {
+            mask: 1 << 2 | 1 << 4 | 1 << 6,
+            toggle: true,
+            default: Some("high".into()),
+        };
+        assert_eq!(
+            settle_level(&cfg, Some(&shape), None).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            settle_level(&cfg, Some(&shape), Some("medium".into())).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            settle_level(&cfg, Some(&shape), Some("max".into())).as_deref(),
+            Some("max")
+        );
+        // A provider table keeps its old meaning: unset stays unset.
+        let mut table = cfg.clone();
+        table.thinking = vec![("high".into(), json!({"reasoning_effort": "high"}))];
+        assert_eq!(settle_level(&table, Some(&shape), None), None);
+        assert_eq!(
+            settle_level(&table, Some(&shape), Some("low".into())).as_deref(),
+            Some("low")
+        );
+    }
 
     #[test]
     fn the_mcp_row_names_every_server_and_counts_the_loaded() {
