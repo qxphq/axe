@@ -145,10 +145,13 @@ whose variable is unset is skipped rather than retried, and a literal `api_key`
 in the config is rejected.
 
 The splash is printed before any provider is asked for its model list; the
-lists are asked in parallel, each answer adding a `name: N models` line, so a
-slow network reads as work rather than as a blank terminal. A provider has 10 s
-to answer — one that does not is skipped with a line — and the MCP servers are
-started the same way.
+lists are asked in parallel, each answer adding a `name: N models` line as it
+lands, so a slow network reads as work rather than as a blank terminal. The
+session starts once the provider of the remembered model answers, or 5 s after
+the first one does, whichever comes first; a provider still connecting then
+joins `/model` when it answers, and one that fails says so in the transcript.
+A provider has 10 s to connect — one that does not is skipped with a line —
+and the MCP servers are started the same way.
 
 MCP servers are a second input file, `mcp.json` beside this one, read the same
 way and never part of it; see [MCP servers](#mcp-servers).
