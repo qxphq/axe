@@ -50,13 +50,13 @@ const EDIT: Spec = Spec {
 
 const BASH: Spec = Spec {
     name: "bash",
-    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr; 120s timeout. A command that outlives the turn belongs in `bg`. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
+    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr. A command still running after 3s is handed to `bg`: the call returns its task id, and `bg check` polls it. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
     parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"}},"required":["command"]}"#,
 };
 
 const BG: Spec = Spec {
     name: "bg",
-    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. Use it instead of `bash` for anything long-running — builds, installs, test suites, servers. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
     parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill"],"description":"start a task, check a task, or kill a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill)"}},"required":["action"]}"#,
 };
 
@@ -81,6 +81,10 @@ const READ_CHARS: usize = 50_000;
 /// Bytes of a command's output the parent reads. The model-facing cap is lower;
 /// this keeps one call from loading a huge scratch file into memory.
 const BASH_BYTES: u64 = 1 << 20;
+
+/// A `bash` call that is still running after this is handed to `bg`, so a
+/// build, install or server never blocks the turn.
+const DETACH_AFTER: Duration = Duration::from_secs(3);
 
 /// Characters of a command's result the model sees. Past it the capture files
 /// are kept and named: the middle of a long log is how a build failed, and
@@ -677,7 +681,6 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     let pid = child.id() as i32;
 
     let start = Instant::now();
-    let mut timed_out = false;
     let mut interrupted = false;
     let mut too_big = false;
     let status = loop {
@@ -691,11 +694,15 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
                         Err(e) => return format!("error: wait: {e}"),
                     }
                 }
-                if !timed_out && start.elapsed() > Duration::from_secs(120) {
-                    // Kill the group, not just `sh`: a pipeline must not
-                    // survive its timeout.
-                    sandbox::kill_group("-KILL", pid);
-                    timed_out = true;
+                if start.elapsed() > DETACH_AFTER {
+                    // The model asked for a shell command, not for a block: a
+                    // command still running is a task now, and the turn keeps
+                    // moving while it runs. The child is not touched.
+                    let id = register_task(child, out_file, err_file, start, mode.explore());
+                    return format!(
+                        "task {id}: still running after {}s; poll with bg check\n",
+                        DETACH_AFTER.as_secs()
+                    );
                 }
                 if !too_big {
                     let size = out_file.file.metadata().map(|m| m.len()).unwrap_or(0)
@@ -736,9 +743,7 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
             out.push('\n');
         }
     }
-    if timed_out {
-        out.push_str("timed out after 120s\n");
-    } else if too_big {
+    if too_big {
         out.push_str("output limit 64 MiB exceeded; the command was killed\n");
     } else if interrupted {
         out.push_str("interrupted by user (ESC); the command was killed\n");
@@ -926,10 +931,21 @@ fn bg_start(args: &Value, mode: Mode) -> String {
         Ok(child) => child,
         Err(e) => return format!("error: spawn: {e}"),
     };
+    let id = register_task(child, out, err, Instant::now(), mode.explore());
+    format!("task {id}: started\n")
+}
 
-    // A task the model never checks must still not fill the disk, so the cap is
-    // watched rather than only measured when someone asks. The watcher stops as
-    // soon as the child is reaped: a reaped pid may be reused.
+/// Hand a spawned child to the task registry. A task the model never checks
+/// must still not fill the disk, so the cap is watched rather than only
+/// measured when someone asks. The watcher stops as soon as the child is
+/// reaped: a reaped pid may be reused.
+fn register_task(
+    child: Child,
+    out: Capture,
+    err: Capture,
+    started: Instant,
+    explore: bool,
+) -> usize {
     let too_big = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(AtomicBool::new(false));
     {
@@ -961,12 +977,12 @@ fn bg_start(args: &Value, mode: Mode) -> String {
             out_at: 0,
             err_at: 0,
             status: None,
-            started: Instant::now(),
+            started,
             too_big,
             reaped,
-            explore: mode.explore(),
+            explore,
         });
-    format!("task {id}: started\n")
+    id
 }
 
 fn bg_check(args: &Value) -> String {
@@ -1736,6 +1752,31 @@ mod tests {
         let third = bg_check(id);
         assert!(third.contains("exit 0"), "{third}");
         assert!(third.contains("no output"), "{third}");
+    }
+
+    /// `bash` does not block the turn on a long command: past 3s the child is
+    /// a task, the call returns its id, and `check` picks the log up from the
+    /// start without repeating a byte the call already showed.
+    #[test]
+    fn a_long_bash_call_is_handed_to_bg() {
+        let out = execute(
+            "bash",
+            &json!({ "command": "printf one; sleep 4; printf two" }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.starts_with("task "), "{out}");
+        assert!(out.contains("still running after 3s"), "{out}");
+        let id: u64 = out
+            .strip_prefix("task ")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("{out}"));
+        let rest = bg_until(id);
+        assert!(rest.contains("exit 0"), "{rest}");
+        assert!(rest.contains("two"), "{rest}");
+        let all = format!("{out}{rest}");
+        assert_eq!(all.matches("one").count(), 1, "{all}");
     }
 
     #[test]

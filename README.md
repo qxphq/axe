@@ -505,7 +505,7 @@ A flip during the final answer takes effect when the turn ends.
 | `read(path, offset?, limit?)` | a text file (a binary one is refused); relative paths resolve from cwd; up to 50 000 characters |
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; ambiguous `old` fails |
-| `bash(command)` | run `sh -c` here; 120 s, 30 000 characters |
+| `bash(command)` | run `sh -c` here; hands off to `bg` after 3 s; 30 000 characters |
 | `bg(action, command?, id?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it |
 | `about()` | return this file: tools, config, paths, limits |
 | `fetch(url, start?, chars?)` | read a web page as text; explore mode only |
@@ -524,7 +524,9 @@ of the wrong type is an error, never a default, so a call that asked for line
 expands to `$HOME`, as a shell would; any other relative path is relative to
 the working directory.
 
-`bash` starts every call in the working directory, so `cd` is pointless. Its
+`bash` starts every call in the working directory, so `cd` is pointless. A
+command still running after 3 seconds is not killed: it becomes a `bg` task,
+and the call returns the task id so the turn keeps moving while it runs. Its
 output over 30 000 characters is cut, not streamed, and the result names an
 owner-only file holding each whole stream: the middle of a long log is usually
 where a build failed, and re-running the command that wrote it may not be safe.

@@ -51,7 +51,8 @@ invariants a change must not break.
    explore's allowlist because a command sends what `fetch` cannot. Tool errors
    are results for the model, not harness failures, and an argument its schema
    typed is never silently defaulted: absent is the default, a wrong type is an
-   error the model can act on. Truncate output, timeout `bash`, cap `bg`'s
+   error the model can act on. Truncate output, hand a `bash` call still
+   running after 3s to `bg`, cap `bg`'s
    output and kill the task past it, cap `fetch` at 1 MiB/50 000 chars and
    `web_search` at 1 MiB/20
    results; a `bash`, `bg` or MCP result cut to fit names an owner-only file holding
@@ -275,8 +276,9 @@ invariants a change must not break.
   search, system gzip for old bodies, UTC stamp, and the compaction marker a
   body continues from.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
-  task registry (a task is a child the turn does not wait for, confined when it
-  starts and killed with the session), `about`,
+  task registry (a task is a child the turn does not wait for — `bg start`, or
+  a `bash` call still running after 3s — confined when it starts and killed
+  with the session), `about`,
   and `Mode`: the tool set a session runs with, and the note and denial that
   announce it.
 - `web.rs` — `fetch`/`web_search`: host guard, HTML tokenizer, sanitizer,
