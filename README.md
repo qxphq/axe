@@ -71,8 +71,9 @@ pick in one directory is state, not config, and so is `/model -g`'s default.
 The first start in a terminal finds no file and asks which providers to add:
 an OpenAI-compatible endpoint (a name, the base URL, the variable holding its
 key, and the models URL when it is not the base URL + `/models`), DeepSeek
-(`DEEPSEEK_API_KEY`), or OpenCode Go (`OPENCODE_API_KEY`). The hosted two need
-nothing typed; their key is only ever read from the environment. Each provider
+(`DEEPSEEK_API_KEY`), OpenCode Go (`OPENCODE_API_KEY`), or Fireworks
+(`FIREWORKS_API_KEY`). The hosted ones need nothing typed; their key is only
+ever read from the environment. Each provider
 is checked by listing its models before it is saved; one that does not answer
 can be retried, edited, saved anyway, or dropped. The chooser comes back after
 each one, Esc finishes, and the model chooser follows, whose pick becomes the
