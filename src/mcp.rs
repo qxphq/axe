@@ -38,8 +38,8 @@ const LINE_CAP: usize = 4 << 20;
 const STDERR_CAP: usize = 64 * 1024;
 /// Tools one server may contribute, and the schema bytes it may add to the
 /// request: a server with hundreds of tools would flood the prefix.
-const TOOLS_PER_SERVER: usize = 128;
-const SCHEMA_BYTES: usize = 256 * 1024;
+const TOOLS_PER_SERVER: usize = 256;
+const SCHEMA_BYTES: usize = 512 * 1024;
 /// The model-facing result cap, like `bash`'s.
 const RESULT_CAP: usize = 30_000;
 /// OpenAI's tool-name limit.
