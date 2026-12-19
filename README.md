@@ -307,7 +307,7 @@ as `not loaded` and gives the model nothing until `/mcp load <name>` starts it
 under the current mode; its tools are then appended to the array for the rest
 of the process, which starts the provider's prompt cache over once. Nothing
 unloads a server, and a resume or a new start goes by the file again. At most
-128 tools and 256 KiB of schema per server, 4 MiB per message, and 30 000
+256 tools and 512 KiB of schema per server, 4 MiB per message, and 30 000
 characters per result with the whole text in a temporary file the
 result names. The model gets text: an image or a resource is `[image omitted]`.
 ESC stops waiting (the process keeps its server; an HTTP request is closed); a
