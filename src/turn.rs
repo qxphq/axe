@@ -24,6 +24,16 @@ use crate::render::{call_line, call_rows, detail, failed, mark, plain_text, Pain
 use crate::tools;
 use crate::ui;
 
+/// One finished tool call as a sink shows it: the call's rows with the outcome
+/// on the first, the failure's own words beneath them, and what a click on
+/// each opens in the modal.
+pub struct Echo<'a> {
+    pub rows: &'a [Row],
+    pub mark: (Paint, &'static str),
+    pub error: Option<&'a str>,
+    pub opens: &'a crate::render::Opens,
+}
+
 /// Where a turn's output goes: straight to stdout when piped, onto the channel
 /// when a prompt is on screen.
 pub trait Sink {
@@ -37,8 +47,8 @@ pub trait Sink {
     /// provider, a running command.
     fn status(&mut self, text: &str);
     /// One tool call, finished: the call's rows with its outcome on the first,
-    /// and the failure's own words beneath them.
-    fn echo(&mut self, call: &[Row], mark: (Paint, &'static str), error: Option<&str>);
+    /// the failure's own words beneath them, and what a click opens.
+    fn echo(&mut self, echo: &Echo);
     /// The round that ended is not an answer the model finished: the provider
     /// cut it at its limit, or the stream died before the protocol ended it.
     /// A line of the harness's own, under the text it is about.
@@ -139,7 +149,7 @@ impl Sink for PlainSink {
 
     fn status(&mut self, _text: &str) {}
 
-    fn echo(&mut self, call: &[Row], mark: (Paint, &'static str), error: Option<&str>) {
+    fn echo(&mut self, echo: &Echo) {
         self.flush();
         // A tool call is the harness's account of the turn, not the answer: a
         // piped run keeps stdout for the model's text and puts this on stderr,
@@ -150,14 +160,14 @@ impl Sink for PlainSink {
         self.last = Some(ui::Block::Tool);
         // Styled, and stripped, by stderr: a run whose stdout is a file
         // still writes these rows to the user's terminal.
-        for row in crate::render::marked(call.to_vec(), mark) {
+        for row in crate::render::marked(echo.rows.to_vec(), echo.mark) {
             let line: String = row
                 .iter()
                 .map(|(paint, text)| paint.ansi_err(text))
                 .collect();
             crate::text::err(&format!("{line}\n"));
         }
-        if let Some(error) = error {
+        if let Some(error) = echo.error {
             crate::text::err(&format!("    {}\n", Paint::Red.ansi_err(error)));
         }
     }
@@ -400,11 +410,14 @@ pub fn run_turn(
                         format!("error: {} panicked; the call was not run", call.name)
                     });
             let error = failed(&call.name, &result).then(|| detail(&result));
-            sink.echo(
-                &call_rows(call, Some(mode.explore()), Some(&result)),
-                mark(&call.name, &result),
-                error.as_deref(),
-            );
+            let rows = call_rows(call, Some(mode.explore()), Some(&result));
+            let opens = crate::render::opens(call, &rows, &result);
+            sink.echo(&Echo {
+                rows: &rows,
+                mark: mark(&call.name, &result),
+                error: error.as_deref(),
+                opens: &opens,
+            });
             history.push(tool_message(&call.id, &result));
             answered += 1;
         }
@@ -624,8 +637,9 @@ mod tests {
         fn status(&mut self, text: &str) {
             self.seen.push(format!("status:{text}"));
         }
-        fn echo(&mut self, call: &[Row], mark: (Paint, &'static str), error: Option<&str>) {
-            let line = call
+        fn echo(&mut self, echo: &Echo) {
+            let line = echo
+                .rows
                 .iter()
                 .map(|row| {
                     row.iter()
@@ -635,7 +649,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             self.seen
-                .push(format!("echo:{line} {} {:?}", mark.1, error));
+                .push(format!("echo:{line} {} {:?}", echo.mark.1, echo.error));
         }
         fn cut(&mut self, why: &str) {
             self.seen.push(format!("cut:{why}"));
@@ -1013,11 +1027,21 @@ mod tests {
         sink.text("hello\n\n\n");
         sink.end_round();
         assert!(matches!(sink.last, Some(ui::Block::Text)));
-        sink.echo(
-            &[vec![(Paint::Cyan, "read x".to_string())]],
-            (Paint::Green, "ok"),
-            Some("boom"),
-        );
+        let rows = [vec![(Paint::Cyan, "read x".to_string())]];
+        sink.echo(&Echo {
+            rows: &rows,
+            mark: (Paint::Green, "ok"),
+            error: Some("boom"),
+            opens: &crate::render::opens(
+                &api::ToolCall {
+                    id: String::new(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+                &rows,
+                "boom",
+            ),
+        });
         assert!(matches!(sink.last, Some(ui::Block::Tool)));
         sink.text("after");
         sink.reasoning("hidden");

@@ -128,10 +128,12 @@ invariants a change must not break.
     `/new`, which wipes the screen and its scrollback and starts the next
     session read-only: a session boundary — and, when the config's `mouse` is
     on, the rows a mouse drag selects, which are repainted reversed and put
-    back plain when the selection goes.
+    back plain when the selection goes, and the rows behind a modal, which are
+    dimmed and put back at full strength when it closes.
     That repaint never changes a row's text and happens inside a paint, before
     anything that would move the row: a selection lives only while the
-    geometry it was made at does.
+    geometry it was made at does, and a modal only while the rows it dimmed
+    are where it left them.
 13. **One writer, and it paints what is dirty.** While `ui::Screen` owns the
     terminal, only it draws. Every setter and transcript writer marks the screen
     dirty; `Screen::repaint()` paints only then, and the loops call it —
@@ -156,9 +158,10 @@ invariants a change must not break.
     build asserts no `Screen` is up when one of them writes. A piped run has no prompt,
     splash or notice — stdout is the model's text (and what a line asked for),
     and the harness's own lines, tool calls included, go to stderr. Only `Screen::write`, `Screen::settle`
-    and the selection's own rows write above the frame — the last one painted
-    reversed while selected and plain when dropped, inside the same paint and
-    before anything moves — and a block goes where the
+    and the rows a selection or a modal repaints write above the frame — the
+    selection reversed while it stands and plain when it drops, a modal's rows
+    dimmed while it is up and plain when it closes, all inside the same paint
+    and before anything moves — and a block goes where the
     transcript *ends* — `slack` counts the blank rows a frame that changed left
     above it, and `write` fills them from the top — so a block is always under
     the block before it, never under a gap.
@@ -251,7 +254,10 @@ invariants a change must not break.
   is up and the config's `mouse` is set: `mouse` reads a drag over the
   transcript against the last rows `write` kept, paints them reversed in the
   same paint as the frame, copies the text on release and keeps it for `Alt+Q`
-  until the selection goes. The info row is
+  until the selection goes. A click opens what the row carries — a clipped
+  `bash` command, a failed call's whole result — in a box over rows the same
+  paint dimmed, scrolled by the arrows and closed by Esc, owning every key
+  while it is up. The info row is
   pieces (`Info`), each
   with its own ANSI color: the caller says what a piece is, the screen how it
   looks. `Block` and `separated` are the one rule for the blank row between two
@@ -275,7 +281,9 @@ invariants a change must not break.
   reasoning line look like. The screen renders the same spans as cells.
 - `turn.rs` — the turn loop: one request per round, the queue a typed line joins
   at a boundary, the `Sink` trait and the piped sinks (`PlainSink`,
-  `TextSink`), and `History` (the one place a message is both
+  `TextSink`), `Echo` (what one finished call hands the screen: its rows, the
+  failure's line, and what a click on each opens), and `History` (the one
+  place a message is both
   appended to the request and written to the log).
 - `summary.rs` — the two requests that are not a turn: the transcript a
   `/compact` summary sees, the tail kept verbatim beside it, and the naming
