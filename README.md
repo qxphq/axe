@@ -482,9 +482,18 @@ terminal's own selection is behind a modifier. With it off (the default) the
 mouse stays the terminal's and `Alt+Q` asks it for the selection, as before. A
 selection dies when a block is written, the frame moves, the terminal is
 resized or another drag or click starts; its text goes with it, and `Alt+Q`
-falls back to the host's selection. A resize can leave the reversed rows on
-screen until new output overwrites them: the terminal rewrapped them and axe
-does not know where they went.
+falls back to the host's selection. A resize can leave the reversed or dimmed
+rows on screen until new output overwrites them: the terminal rewrapped them
+and axe does not know where they went.
+
+A click — not a drag — on a failed call's red line, or on a `bash` line whose
+command the transcript clipped, opens that whole text in a box over a dimmed
+screen: the call's name on the box's top edge, the text wrapped inside, and a
+scrollbar at the side saying where the window is. While the box is up it owns
+every key: ↑ ↓ PageUp PageDown Home End scroll it, Esc or Enter closes it (so
+does a click), and nothing reaches the prompt behind it — not even a paste —
+which is dimmed, and blinks no cursor. A resize closes it with the rows it
+dimmed.
 
 Turns run in the background: the prompt stays live while the model answers, and
 the lines typed meanwhile are queued, one row each above the prompt. Each joins

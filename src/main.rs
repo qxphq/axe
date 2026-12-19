@@ -44,8 +44,8 @@ use serde_json::{json, Value};
 
 use prompt::mode_note;
 use render::{
-    body, call_rows, detail, failed, line_of, mark, marked, plain_rows, plain_text, shell_echo,
-    shell_line, Paint, Row,
+    body, call_rows, command_opens, detail, failed, line_of, mark, marked, opens, plain_rows,
+    plain_text, shell_echo, shell_line, shell_rows, Row,
 };
 use repl::{
     choose, narrow, pump, readline, recall_lines, show_queue, spawn_input, take_back, Event, Input,
@@ -1192,18 +1192,18 @@ impl Session {
                                 .to_string(),
                         };
                         let result = results.get(call.id.as_str()).copied().unwrap_or("");
-                        let rows = marked(
-                            // The log keeps no mode: today's would claim a
-                            // confinement the call may not have run under.
-                            call_rows(&call, None, Some(result)),
-                            mark(&call.name, result),
-                        );
-                        screen.insert(
+                        // The log keeps no mode: today's would claim a
+                        // confinement the call may not have run under.
+                        let call_rows = call_rows(&call, None, Some(result));
+                        let payloads = opens(&call, &call_rows, result);
+                        let rows = marked(call_rows, mark(&call.name, result));
+                        screen.insert_opens(
                             rows.iter().map(|row| line_of(row)).collect(),
+                            payloads.rows,
                             ui::Block::Tool,
                         );
                         if failed(&call.name, result) {
-                            screen.fail(&detail(result));
+                            screen.fail_open(&detail(result), payloads.error);
                         }
                     }
                 }
@@ -1766,9 +1766,12 @@ impl Session {
         });
         screen.set_status("");
         screen.set_alert(None);
-        let rows = shell_echo(command, &result);
-        screen.insert(
+        let command_rows: Vec<Row> = shell_rows(command, Some(false));
+        let open = command_opens(command, &command_rows);
+        let rows = marked(command_rows, mark("bash", &result));
+        screen.insert_opens(
             rows.iter().map(|row| line_of(row)).collect(),
+            vec![open; rows.len()],
             ui::Block::Tool,
         );
         // The command's own words: the glyph on the line has already said how
@@ -2470,7 +2473,12 @@ impl Held {
             // Model text, already spaced by the sink.
             Event::Printed(text) => self.printed(&text, screen),
             // A tool call and its outcome on its first row.
-            Event::Echo(rows, error) => {
+            Event::Echo {
+                rows,
+                opens,
+                error,
+                full,
+            } => {
                 // A round that only reasoned and called a tool: its thought
                 // ends here, before the call it produced.
                 let tail = std::mem::take(&mut self.thought);
@@ -2478,12 +2486,13 @@ impl Held {
                 // The command that was running is in the transcript now; the
                 // status row goes back to being empty.
                 screen.set_status("");
-                screen.insert(
+                screen.insert_opens(
                     rows.iter().map(|row| line_of(row)).collect(),
+                    opens,
                     ui::Block::Tool,
                 );
                 if let Some(error) = &error {
-                    screen.fail(error);
+                    screen.fail_open(error, full);
                 }
             }
             // Reasoning, dim: it precedes the answer and is not the answer, and
@@ -2538,7 +2547,7 @@ impl Held {
         queue: &Queue,
         cancel: &http::Cancel,
     ) -> bool {
-        if key.code == KeyCode::Esc {
+        if key.code == KeyCode::Esc && !screen.modal_open() {
             if self.armed {
                 self.interrupted = true;
                 cancel.cancel();
@@ -2805,10 +2814,15 @@ impl Sink for ChannelSink {
         self.send(Event::Status(text.to_string()));
     }
 
-    fn echo(&mut self, call: &[Row], mark: (Paint, &'static str), error: Option<&str>) {
+    fn echo(&mut self, echo: &turn::Echo) {
         self.end_thought();
-        let rows = marked(call.to_vec(), mark);
-        self.send(Event::Echo(rows, error.map(str::to_string)));
+        let rows = marked(echo.rows.to_vec(), echo.mark);
+        self.send(Event::Echo {
+            rows,
+            opens: echo.opens.rows.clone(),
+            error: echo.error.map(str::to_string),
+            full: echo.opens.error.clone(),
+        });
     }
 
     fn cut(&mut self, why: &str) {
@@ -2869,7 +2883,7 @@ impl Sink for ChannelSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::call_line;
+    use crate::render::{call_line, Paint};
 
     use ratatui::crossterm::event::KeyModifiers;
 

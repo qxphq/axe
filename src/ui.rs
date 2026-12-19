@@ -28,6 +28,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::sync::Arc;
 
 #[cfg(test)]
 use ratatui::backend::TestBackend;
@@ -49,7 +50,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::editor::Buffer;
 use crate::markdown;
-use crate::render::Paint;
+use crate::render::{Detail, Paint};
 use crate::text::clip;
 
 /// Blank cells at each screen edge: nothing is written against the border.
@@ -260,6 +261,8 @@ enum Mode {
     Idle,
     /// A chooser: its header and entries take the rows the candidates would.
     Choosing,
+    /// A modal: the whole text a click asked for, in a box over the transcript.
+    Modal,
 }
 
 /// Where the live frame's parts sit, in screen rows. The parts carry rows, not
@@ -355,6 +358,10 @@ impl Frame {
             Mode::Idle => shown.hints.min(MAX_HINTS as u16).min(room),
             // A header, then entries: a chooser is worth at least two rows.
             Mode::Choosing => (height / 3).clamp(2, 10).min(room),
+            // A modal is a window over the transcript: as tall as the screen
+            // can spare it, keeping the prompt and the transcript's own rows.
+            // It gives way by the same rule as a chooser: no room, no box.
+            Mode::Modal => room,
         };
         // The blank row above the list or the queue is the same rule as the
         // blank row above the prompt: with neither it is that row, and with
@@ -688,7 +695,7 @@ pub struct Screen {
     /// The transcript's rows as they were written, newest last, so a drag can
     /// read the cells it crosses: the terminal keeps the text, axe keeps what
     /// it wrote.
-    rows: VecDeque<Line<'static>>,
+    rows: VecDeque<Kept>,
     /// The drag over the transcript, or the selection it left.
     drag: Option<Drag>,
     /// The text the last drag copied, for Alt+Q to quote without asking the
@@ -706,6 +713,24 @@ pub struct Screen {
     /// What the clipboard's own thread says when no tool took the selection.
     clip_tx: mpsc::Sender<String>,
     clip_rx: mpsc::Receiver<String>,
+    /// The window a click opened, when one is up.
+    modal: Option<Modal>,
+    /// The transcript rows above the frame are painted dimmed behind a modal.
+    dimmed: bool,
+}
+
+/// One row of the transcript as it was written, and what a click on it opens.
+struct Kept {
+    line: Line<'static>,
+    opens: Option<Arc<Detail>>,
+}
+
+/// A window a click opened: the whole text, scrolled with the arrows and
+/// closed with Esc. It covers the rows a chooser would, over the prompt.
+struct Modal {
+    title: String,
+    lines: Vec<String>,
+    scroll: usize,
 }
 
 /// A mouse drag over the transcript: the cell the button went down on and the
@@ -884,6 +909,8 @@ impl Screen {
             pending: None,
             clip_tx: tx,
             clip_rx: rx,
+            modal: None,
+            dimmed: false,
         }
     }
 
@@ -1111,6 +1138,11 @@ impl Screen {
     /// to the caller, which knows whether a turn is in flight.
     pub fn apply_key(&mut self, key: KeyEvent) -> Action {
         self.dirty = true;
+        // A modal owns every key while it is up: the prompt behind it is not
+        // being typed into.
+        if self.modal.is_some() {
+            return self.modal_key(key);
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         // A reverse search owns the keys while it is open: they edit the query,
@@ -1274,13 +1306,31 @@ impl Screen {
     /// Blocks are separated by one blank line, so a message never sits against
     /// the tool call that followed it. Consecutive tool calls are one block:
     /// they belong together.
+    #[cfg(test)]
     pub fn insert(&mut self, lines: Vec<Line<'static>>, block: Block) {
+        self.insert_opens(lines, Vec::new(), block);
+    }
+
+    /// Append lines with what a click on each opens in the modal: the opens
+    /// line up with the lines, one per line, and a line that wraps hands its
+    /// payload to every row it becomes.
+    pub fn insert_opens(
+        &mut self,
+        lines: Vec<Line<'static>>,
+        opens: Vec<Option<Arc<Detail>>>,
+        block: Block,
+    ) {
         // Anything that is not model text ends the block being collected: a
         // paragraph must not straddle a tool call, a thought, or a turn.
         if block != Block::Text {
             self.flush();
         }
-        self.write(lines, block);
+        let lines = lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| (line, opens.get(i).cloned().flatten()))
+            .collect();
+        self.write_rows(lines, block);
     }
 
     /// End the collected markdown: what it rendered to joins the transcript.
@@ -1303,7 +1353,9 @@ impl Screen {
 
     /// A chooser is not the prompt's frame but its own.
     fn mode(&self) -> Mode {
-        if self.menu.is_some() {
+        if self.modal.is_some() {
+            Mode::Modal
+        } else if self.menu.is_some() {
             Mode::Choosing
         } else {
             Mode::Idle
@@ -1356,6 +1408,13 @@ impl Screen {
     /// shrunk frame left behind end up below the block and never between it and
     /// the one before.
     fn write(&mut self, lines: Vec<Line<'static>>, block: Block) {
+        let lines = lines.into_iter().map(|line| (line, None)).collect();
+        self.write_rows(lines, block);
+    }
+
+    /// The same, with what a click on each line opens in the modal: a line
+    /// that wraps hands its payload to every row it becomes.
+    fn write_rows(&mut self, lines: Vec<(Line<'static>, Option<Arc<Detail>>)>, block: Block) {
         self.dirty = true;
         // Whatever follows a thought ends it, and the thought goes first.
         if block != Block::Thought {
@@ -1365,7 +1424,7 @@ impl Screen {
         // The separator belongs to the writer: a caller's own trailing blank
         // rows would be a second one, and a block that is nothing but blanks is
         // not a block at all.
-        while lines.last().is_some_and(blank) {
+        while lines.last().is_some_and(|(line, _)| blank(line)) {
             lines.pop();
         }
         if lines.is_empty() {
@@ -1380,7 +1439,7 @@ impl Screen {
         // so neither continues.
         let continues = !separated(self.last, block);
         if !continues {
-            lines.insert(0, Line::default());
+            lines.insert(0, (Line::default(), None));
         }
         self.last = Some(block);
         let width = self.term.size().map(|s| s.width).unwrap_or(80).max(1) as usize;
@@ -1390,10 +1449,13 @@ impl Screen {
         // A call's text starts under its glyph: a row it wraps to starts
         // there too, so the overflow never reads as a line of its own.
         let hang = if block == Block::Tool { TOOL_HANG } else { 0 };
-        let rows: Vec<Line<'static>> = lines
+        let rows: Vec<(Line<'static>, Option<Arc<Detail>>)> = lines
             .into_iter()
-            .map(expand_tabs)
-            .flat_map(|line| wrap(line, cols, hang))
+            .flat_map(|(line, opens)| {
+                wrap(expand_tabs(line), cols, hang)
+                    .into_iter()
+                    .map(move |row| (row, opens.clone()))
+            })
             .collect();
         let total = rows.len() as u16;
         // The rows a frame gave up are blank and already above it: the top of
@@ -1403,13 +1465,18 @@ impl Screen {
         let fits = self.slack.min(total);
         // The block and the frame under it are one paint.
         self.term.sync(true);
-        // A dropped selection's rows go back before this block is placed and
-        // the rows it read move: the map is still the one they were made at.
+        // A dropped selection's rows, and the rows a modal dimmed, go back
+        // before this block is placed and the rows they read move: the map is
+        // still the one they were made at.
+        self.undim();
         self.restore_rows();
         // Keep the rows as written: a mouse drag reads them, and only what axe
-        // wrote can be copied.
-        for row in &rows {
-            self.rows.push_back(row.clone());
+        // wrote can be copied. A click reads what they open.
+        for (line, opens) in &rows {
+            self.rows.push_back(Kept {
+                line: line.clone(),
+                opens: opens.clone(),
+            });
         }
         while self.rows.len() > ROW_CAP {
             self.rows.pop_front();
@@ -1422,13 +1489,15 @@ impl Screen {
         // nothing at the top instead of painting over what is there.
         if fits > 0 {
             let top = self.term.area().top().saturating_sub(self.slack);
-            let _ = self.term.paint_above(top, above, width as u16, margin);
+            let lines: Vec<Line<'static>> = above.into_iter().map(|(line, _)| line).collect();
+            let _ = self.term.paint_above(top, lines, width as u16, margin);
             self.slack -= fits;
         }
         if total > fits {
+            let lines: Vec<Line<'static>> = rest.into_iter().map(|(line, _)| line).collect();
             let _ = self
                 .term
-                .insert_before(total - fits, |buf| paint(buf, rest, margin));
+                .insert_before(total - fits, |buf| paint(buf, lines, margin));
         }
         let _ = self.draw();
         self.term.sync(false);
@@ -1517,8 +1586,27 @@ impl Screen {
     /// A failed tool call's own words, red, directly under the call: it is part
     /// of the call's block, so no blank line separates the two.
     pub fn fail(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.plain(text, ERROR_STYLE, "    ", Block::Tool);
+        self.fail_open(text, None);
+    }
+
+    /// The same, with what a click on those words opens: the whole result the
+    /// one line only starts.
+    pub fn fail_open(&mut self, text: &str, opens: Option<Arc<Detail>>) {
+        if text.is_empty() {
+            return;
+        }
+        self.flush();
+        let lines: Vec<(Line<'static>, Option<Arc<Detail>>)> = split(text)
+            .into_iter()
+            .map(|line| {
+                (
+                    Line::styled(format!("    {line}"), ERROR_STYLE),
+                    opens.clone(),
+                )
+            })
+            .collect();
+        if !lines.is_empty() {
+            self.write_rows(lines, Block::Tool);
         }
     }
 
@@ -1538,6 +1626,8 @@ impl Screen {
         self.rows.clear();
         self.forget_selection();
         self.menu = None;
+        self.modal = None;
+        self.dimmed = false;
         self.status.clear();
         self.alert = None;
         self.queued.clear();
@@ -1600,6 +1690,10 @@ impl Screen {
             // back where the reflow moved them.
             self.forget_selection();
             self.rows.clear();
+            self.dimmed = false;
+            // The rows a modal dimmed are not where it left them any more,
+            // and the rows it opened from are gone: the modal goes with them.
+            self.modal = None;
         }
         let width = size.width;
         let margin = PAD.min(width.saturating_sub(1));
@@ -1617,6 +1711,12 @@ impl Screen {
         // from the terminal: an insert walks it down the screen until it
         // reaches the bottom, and the parts follow it.
         let layout = layout.at(self.term.area().y);
+        // A box with no room is no box: a modal that cannot be drawn must not
+        // hold the keys, or typing into a prompt that looks dead would read as
+        // broken. The click that asked for it is simply lost.
+        if self.modal.is_some() && layout.list.height < 3 {
+            self.modal = None;
+        }
         // The cursor is the frame's: a buffer longer than the rows it composes
         // in scrolls to keep it, from the bottom of the box up. The rows it
         // composes in are the box's less the line it is drawn with.
@@ -1638,22 +1738,43 @@ impl Screen {
         if let Some(menu) = &mut self.menu {
             menu.visible = entries;
         }
-        let menu = self.menu.as_ref().filter(|_| entries > 0).map(|menu| {
-            let start = menu.scroll;
-            let end = (start + entries).min(menu.rows.len());
-            (
-                menu.header.clone(),
-                menu.rows[start..end].to_vec(),
-                menu.selected,
-                menu.scroll,
-            )
+        // A modal is a box over the list rows: its title on the top border,
+        // the text wrapped to the box's inside and a scrollbar on the right.
+        // The scroll is counted in rows the terminal shows, so the draw clamps
+        // it to what the text needs.
+        let modal = self.modal.as_mut().map(|modal| {
+            let text_cols = cols.saturating_sub(3).max(1);
+            let rows: Vec<String> = modal
+                .lines
+                .iter()
+                .flat_map(|line| wrap(Line::raw(line.clone()), text_cols, 0))
+                .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect();
+            let visible = layout.list.height.saturating_sub(2) as usize;
+            modal.scroll = modal.scroll.min(rows.len().saturating_sub(visible));
+            (modal.title.clone(), modal.scroll, rows, visible)
         });
+        let menu = self
+            .menu
+            .as_ref()
+            .filter(|_| modal.is_none() && entries > 0)
+            .map(|menu| {
+                let start = menu.scroll;
+                let end = (start + entries).min(menu.rows.len());
+                (
+                    menu.header.clone(),
+                    menu.rows[start..end].to_vec(),
+                    menu.selected,
+                    menu.scroll,
+                )
+            });
         // The candidates take the list rows while nothing is being chosen, the
         // window following the selection so the one the next step takes is on
         // screen. They sit above the prompt, bottom row first, so the next
         // candidate is always the one nearest what is being typed.
         let (hints, at) = match menu {
             Some(_) => (Vec::new(), 0),
+            None if modal.is_some() => (Vec::new(), 0),
             None => self.hint_rows(),
         };
         let total = hints.len();
@@ -1697,6 +1818,11 @@ impl Screen {
         // back first.
         self.restore_rows();
         self.paint_selection(frame_top, width, margin);
+        if self.modal.is_some() {
+            self.dim_rows(frame_top, width, margin);
+        } else {
+            self.restore_dim(frame_top, width, margin);
+        }
         let mut cursor = Position::default();
 
         let frame = self.term.draw(|frame| {
@@ -1833,6 +1959,92 @@ impl Screen {
                 }
                 None => {}
             }
+            // A modal dims what is behind it: every cell the frame drew, and
+            // the transcript rows above the frame, which `dim_rows` painted
+            // outside this buffer. The box goes on top at full strength.
+            if modal.is_some() {
+                for cell in &mut frame.buffer_mut().content {
+                    cell.modifier |= Modifier::DIM;
+                }
+            }
+            if let Some((title, scroll, rows, _)) = &modal {
+                let area = part(layout.list);
+                // The dimmed cells under the box go back to plain first: a
+                // widget's style patches what the cell carries, so the box
+                // would inherit the dim it is drawn over.
+                for y in area.y..area.bottom() {
+                    for x in area.x..area.right() {
+                        if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+                            cell.reset();
+                        }
+                    }
+                }
+                frame.render_widget(
+                    Outline::default().borders(Borders::ALL).border_style(DIM),
+                    area,
+                );
+                let inner = Rect {
+                    x: area.x + 1,
+                    y: area.y + 1,
+                    width: area.width.saturating_sub(2),
+                    height: area.height.saturating_sub(2),
+                }
+                .intersection(screen);
+                let heading = clip(title, inner.width.saturating_sub(2) as usize);
+                frame.render_widget(
+                    Paragraph::new(Line::styled(format!(" {heading} "), DIM)),
+                    Rect {
+                        x: inner.x,
+                        y: area.y,
+                        width: inner.width,
+                        height: 1,
+                    }
+                    .intersection(screen),
+                );
+                // The last column inside the box is the scrollbar; the text
+                // wraps to the columns before it.
+                let body = inner.width.saturating_sub(1);
+                let shown = (inner.height as usize).min(rows.len());
+                let len = rows.len();
+                for i in 0..inner.height as usize {
+                    let y = inner.y + i as u16;
+                    if let Some(row) = rows.get(scroll + i) {
+                        frame.render_widget(
+                            Paragraph::new(Line::raw(clip(row, body as usize))),
+                            Rect {
+                                x: inner.x,
+                                y,
+                                width: body,
+                                height: 1,
+                            }
+                            .intersection(screen),
+                        );
+                    }
+                    // A track and a thumb that says where in the text the
+                    // window is; nothing at all when it all fits.
+                    let (mark, style) = if len > shown {
+                        let thumb = (shown * shown / len).max(1);
+                        let at = (scroll * (shown - thumb)) / (len - shown).max(1);
+                        if i >= at && i < at + thumb {
+                            ("█", PROMPT_STYLE)
+                        } else {
+                            ("│", DIM)
+                        }
+                    } else {
+                        (" ", DIM)
+                    };
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(mark, style)),
+                        Rect {
+                            x: inner.x + body,
+                            y,
+                            width: 1,
+                            height: 1,
+                        }
+                        .intersection(screen),
+                    );
+                }
+            }
             // A failed `settle` can leave the layout taller than the
             // screen it was drawn into; the cursor is the one thing that
             // cannot be clipped by a rect. It is the frame's row, not the
@@ -1847,7 +2059,10 @@ impl Screen {
                 screen.x + margin + PROMPT_EDGE + pad.len() as u16 + ccol,
                 row,
             );
-            frame.set_cursor_position(cursor);
+            // A modal owns the keys: no cursor blinks in the prompt behind it.
+            if modal.is_none() {
+                frame.set_cursor_position(cursor);
+            }
         });
         let rows = frame?;
         self.dirty = false;
@@ -1936,6 +2151,58 @@ impl Screen {
         self.copied.as_deref()
     }
 
+    /// Whether a modal is up: the caller must let Esc close it rather than
+    /// take it for its own.
+    pub fn modal_open(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    /// The keys a modal owns: the arrows and paging scroll it, Esc or Enter
+    /// closes it, and nothing reaches the prompt behind it.
+    fn modal_key(&mut self, key: KeyEvent) -> Action {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+            self.modal = None;
+            return Action::None;
+        }
+        let Some(modal) = &mut self.modal else {
+            return Action::None;
+        };
+        match key.code {
+            KeyCode::Up => modal.scroll = modal.scroll.saturating_sub(1),
+            KeyCode::Down => modal.scroll = modal.scroll.saturating_add(1),
+            KeyCode::PageUp => modal.scroll = modal.scroll.saturating_sub(10),
+            KeyCode::PageDown => modal.scroll = modal.scroll.saturating_add(10),
+            KeyCode::Home => modal.scroll = 0,
+            KeyCode::End => modal.scroll = usize::MAX,
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Open the window a click asked for. It starts at the top; the draw
+    /// clamps the scroll to what the text needs.
+    fn open_modal(&mut self, detail: Arc<Detail>) {
+        self.modal = Some(Modal {
+            title: detail.title.clone(),
+            lines: detail.text.lines().map(str::to_string).collect(),
+            scroll: 0,
+        });
+        self.dirty = true;
+    }
+
+    /// A click on a transcript row: it opens the modal when the row has
+    /// something the transcript only showed the start of.
+    fn click(&mut self, row: u16) {
+        let frame_top = self.term.area().y;
+        let Some(index) = self.row_index(frame_top, row) else {
+            return;
+        };
+        let Some(detail) = self.rows.get(index).and_then(|kept| kept.opens.clone()) else {
+            return;
+        };
+        self.open_modal(detail);
+    }
+
     /// A mouse event. A drag over the transcript selects the rows it crosses,
     /// and letting go copies them and keeps them for Alt+Q; a click selects
     /// nothing and only drops what was selected before. Shift+drag is the
@@ -1949,6 +2216,15 @@ impl Screen {
         // A resize in the same batch has moved the rows axe is holding, and
         // until the next draw it does not know where they went.
         if self.size != self.term.size().ok() {
+            return;
+        }
+        // A modal is closed by a click, like Esc: the frame behind it is not
+        // a thing to drag in.
+        if self.modal.is_some() {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.modal = None;
+                self.dirty = true;
+            }
             return;
         }
         match mouse.kind {
@@ -1978,8 +2254,10 @@ impl Screen {
                 let Some(drag) = self.drag else { return };
                 if drag.anchor == drag.head {
                     // A click is no selection: nothing is copied, and the
-                    // clipboard is left as it was.
+                    // clipboard is left as it was. What the row opens, when it
+                    // opens anything, is the modal.
                     self.drop_selection();
+                    self.click(mouse.row);
                     return;
                 }
                 let frame_top = self.term.area().y;
@@ -2031,7 +2309,8 @@ impl Screen {
             }
             let line = self
                 .row_index(frame_top, row)
-                .and_then(|index| self.rows.get(index));
+                .and_then(|index| self.rows.get(index))
+                .map(|kept| &kept.line);
             let Some(line) = line else {
                 out.push(String::new());
                 continue;
@@ -2098,7 +2377,7 @@ impl Screen {
         let width = self.term.size().map(|s| s.width).unwrap_or(80).max(1);
         let margin = PAD.min(width.saturating_sub(1));
         for row in first..=last {
-            self.paint_row(frame_top, row, None, width, margin);
+            self.paint_row(frame_top, row, None, false, width, margin);
         }
     }
 
@@ -2137,7 +2416,7 @@ impl Screen {
             } else {
                 None
             };
-            self.paint_row(frame_top, row, cols, width, margin);
+            self.paint_row(frame_top, row, cols, false, width, margin);
         }
     }
 
@@ -2149,20 +2428,63 @@ impl Screen {
         frame_top: u16,
         screen_row: u16,
         cols: Option<(usize, usize)>,
+        dim: bool,
         width: u16,
         margin: u16,
     ) {
         let Some(index) = self.row_index(frame_top, screen_row) else {
             return;
         };
-        let Some(line) = self.rows.get(index).cloned() else {
+        let Some(mut line) = self.rows.get(index).map(|kept| kept.line.clone()) else {
             return;
         };
-        let line = match cols {
-            Some((from, to)) => reverse_cols(&line, from, to),
-            None => line,
-        };
+        if let Some((from, to)) = cols {
+            line = reverse_cols(&line, from, to);
+        }
+        if dim {
+            line.style = line.style.add_modifier(Modifier::DIM);
+            line.spans = line
+                .spans
+                .into_iter()
+                .map(|span| Span::styled(span.content, span.style.add_modifier(Modifier::DIM)))
+                .collect();
+        }
         let _ = self.term.paint_above(screen_row, vec![line], width, margin);
+    }
+
+    /// Paint every transcript row the terminal still shows dimmed, behind a
+    /// modal: the box is the one thing at full strength.
+    fn dim_rows(&mut self, frame_top: u16, width: u16, margin: u16) {
+        if self.dimmed {
+            return;
+        }
+        for row in 0..frame_top {
+            self.paint_row(frame_top, row, None, true, width, margin);
+        }
+        self.dimmed = true;
+    }
+
+    /// Put the dimmed rows back plain.
+    fn restore_dim(&mut self, frame_top: u16, width: u16, margin: u16) {
+        if !self.dimmed {
+            return;
+        }
+        for row in 0..frame_top {
+            self.paint_row(frame_top, row, None, false, width, margin);
+        }
+        self.dimmed = false;
+    }
+
+    /// `restore_dim` with the geometry the terminal has now: what a write and
+    /// a frame move call before they change it.
+    fn undim(&mut self) {
+        if !self.dimmed {
+            return;
+        }
+        let frame_top = self.term.area().y;
+        let width = self.term.size().map(|s| s.width).unwrap_or(80).max(1);
+        let margin = PAD.min(width.saturating_sub(1));
+        self.restore_dim(frame_top, width, margin);
     }
 
     /// The terminal changed under us: the next repaint is not optional. What
@@ -2193,6 +2515,7 @@ impl Screen {
         // while the geometry that placed them still holds.
         self.drop_selection();
         self.restore_rows();
+        self.undim();
         if height > area.height {
             self.term.insert_before(height - area.height, |_| {})?;
         } else {
@@ -2272,6 +2595,11 @@ impl Screen {
     /// pasted block is one submission, not one per line. A terminal may hand
     /// over CRLF; that is still one line break.
     pub fn insert_text(&mut self, text: &str) {
+        // A modal owns input: a paste behind it would land on a prompt the
+        // user cannot see.
+        if self.modal.is_some() {
+            return;
+        }
         self.dirty = true;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if text.is_empty() {
@@ -5590,6 +5918,292 @@ mod tests {
         screen.draw().unwrap();
         assert!(!reversed(&screen), "a reversed row survived the move");
         assert_eq!(screen.copied(), None);
+    }
+
+    /// A click on a row that opens something shows the whole text in a box,
+    /// with its title and a scrollbar; the arrows scroll it and Esc closes it.
+    #[test]
+    fn a_click_opens_the_whole_text_in_a_modal() {
+        let mut screen = Screen::test_screen(40, 24);
+        let detail = Detail {
+            title: "✗ tool".to_string(),
+            text: (1..=20).map(|i| format!("line {i}\n")).collect(),
+        };
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool ✗")],
+            vec![Some(Arc::new(detail))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let row_of = |screen: &Screen, needle: &str| -> u16 {
+            let width = 40usize;
+            let cells = &screen.test_buffer().content;
+            (0..top)
+                .find(|&r| {
+                    let at = r as usize * width;
+                    row_text(&cells[at..at + width]).contains(needle)
+                })
+                .unwrap()
+        };
+        let row = row_of(&screen, "✚ tool");
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert!(screen.modal_open());
+        screen.draw().unwrap();
+        let all: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("✗ tool"), "{all}");
+        assert!(all.contains("line 1"), "{all}");
+        assert!(!all.contains("line 20"), "the window holds what fits");
+        assert!(all.contains('█'), "the scrollbar has a thumb: {all}");
+        // The arrows scroll the window; the bottom of the text is reachable.
+        for _ in 0..40 {
+            screen.apply_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        screen.draw().unwrap();
+        let all: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("line 20"), "{all}");
+        // Esc closes it, and the transcript row it opened from is still there.
+        screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!screen.modal_open());
+        screen.draw().unwrap();
+        let all: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("✚ tool"), "{all}");
+        assert!(!all.contains("line 20"), "{all}");
+    }
+
+    /// A modal dims the transcript rows above it and the frame behind it, and
+    /// puts them back at full strength when it closes.
+    #[test]
+    fn a_modal_dims_what_is_behind_it() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.output("behind the box\n");
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ tool".to_string(),
+                text: "boom".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.insert_text("typed");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let width = 40usize;
+        let find = |screen: &Screen, needle: &str| -> (u16, u16) {
+            let cells = &screen.test_buffer().content;
+            for r in 0..24u16 {
+                let at = r as usize * width;
+                if let Some(x) = row_text(&cells[at..at + width]).find(needle) {
+                    return (r, x as u16);
+                }
+            }
+            panic!("{needle} is not on screen");
+        };
+        let dimmed = |screen: &Screen, x: u16, y: u16| {
+            screen
+                .test_buffer()
+                .cell((x, y))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::DIM))
+        };
+        let (text_row, text_col) = find(&screen, "behind the box");
+        let (tool_row, _) = find(&screen, "✚ tool");
+        assert!(text_row < top, "the row is in the transcript");
+        assert!(!dimmed(&screen, text_col, text_row));
+        // Click the row that opens: the modal dims the transcript row, the
+        // frame's prompt, and the modal's own text stays at full strength.
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row: tool_row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        screen.draw().unwrap();
+        let (text_row, text_col) = find(&screen, "behind the box");
+        assert!(dimmed(&screen, text_col, text_row), "the transcript dims");
+        let (prompt_row, prompt_col) = find(&screen, "typed");
+        assert!(dimmed(&screen, prompt_col, prompt_row), "the frame dims");
+        let (boom_row, boom_col) = find(&screen, "boom");
+        assert!(!dimmed(&screen, boom_col, boom_row), "the box does not");
+        // Esc closes it: the rows read at full strength again.
+        screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        screen.draw().unwrap();
+        let (text_row, text_col) = find(&screen, "behind the box");
+        assert!(!dimmed(&screen, text_col, text_row));
+        let (prompt_row, prompt_col) = find(&screen, "typed");
+        assert!(!dimmed(&screen, prompt_col, prompt_row));
+    }
+
+    /// A modal owns input — a paste behind it lands nowhere — and a resize
+    /// closes it with the rows it dimmed. On a screen with no room for the box
+    /// the box gives way, and the prompt keeps its borders.
+    #[test]
+    fn a_modal_owns_input_and_dies_with_its_geometry() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.output("line\n");
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ tool".to_string(),
+                text: "boom".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let width = 40usize;
+        let cells = &screen.test_buffer().content;
+        let row = (0..top)
+            .find(|&r| {
+                let at = r as usize * width;
+                row_text(&cells[at..at + width]).contains("✚ tool")
+            })
+            .unwrap();
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert!(screen.modal_open());
+        screen.insert_text("typed");
+        assert!(screen.is_empty(), "a paste behind the modal lands nowhere");
+        screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!screen.modal_open());
+        assert!(screen.is_empty(), "and nothing arrives when it closes");
+        // A resize: the rows are rewrapped, so the box goes with them.
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert!(screen.modal_open());
+        match &mut screen.term {
+            Term::Test(term) => term.backend_mut().resize(30, 20),
+            Term::Real(_) => unreachable!(),
+        }
+        screen.draw().unwrap();
+        assert!(!screen.modal_open());
+    }
+
+    /// On a terminal too short for the box, the box gives way like a chooser:
+    /// the prompt keeps its own rows and borders.
+    #[test]
+    fn a_short_terminal_gives_the_modal_up_not_the_prompt() {
+        let mut screen = Screen::test_screen(30, 8);
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ tool".to_string(),
+                text: "boom".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let width = 30usize;
+        let cells = &screen.test_buffer().content;
+        let row = (0..top)
+            .find(|&r| {
+                let at = r as usize * width;
+                row_text(&cells[at..at + width]).contains("✚ tool")
+            })
+            .unwrap();
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        screen.draw().unwrap();
+        let all: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains('┌'), "the prompt keeps its box: {all}");
+        assert!(!all.contains("boom"), "and the box has no room: {all}");
+        assert!(!screen.modal_open(), "no box, no modal: the keys are free");
+    }
+
+    /// A click on a row with nothing behind it opens nothing, and a short text
+    /// has no scrollbar.
+    #[test]
+    fn a_click_on_a_plain_row_opens_nothing() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.output("plain line\n");
+        screen.draw().unwrap();
+        let row = screen.term.area().y - 1;
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert!(!screen.modal_open());
+        // A text that fits shows no thumb.
+        screen.insert_opens(
+            vec![Line::from("  ✚ short")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ short".to_string(),
+                text: "one line\n".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let width = 40usize;
+        let cells = &screen.test_buffer().content;
+        let row = (0..top)
+            .find(|&r| {
+                let at = r as usize * width;
+                row_text(&cells[at..at + width]).contains("✚ short")
+            })
+            .unwrap();
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        screen.draw().unwrap();
+        let all: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("one line"), "{all}");
+        assert!(!all.contains('█'), "nothing to scroll: {all}");
     }
 
     /// A click in the frame is no selection, and a drag that starts there

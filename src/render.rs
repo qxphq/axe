@@ -3,10 +3,20 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::api;
 use crate::text;
+
+/// What a click on a transcript row opens in the modal: a title and the whole
+/// text the row only showed the start of.
+#[derive(Clone)]
+pub struct Detail {
+    pub title: String,
+    pub text: String,
+}
 
 /// A style this binary uses for transcript text. Two renderers read it: the
 /// screen's cells, and ANSI escapes when there is no screen.
@@ -134,6 +144,53 @@ pub(crate) fn shell_rows(command: &str, explore: Option<bool>) -> Vec<Row> {
         rows.push(row(Paint::Dim, format!("… +{} lines", rest.len() - shown)));
     }
     rows
+}
+
+/// What a click on a call's rows opens in the modal, and what the failure's
+/// own line opens: the whole command where its rows do not show it, and the
+/// whole result where the call failed.
+pub(crate) struct Opens {
+    /// Parallel to the call's rows. Shared, so a long command or result is
+    /// held once however many rows and wrapped rows point at it.
+    pub rows: Vec<Option<Arc<Detail>>>,
+    /// The failure's own line, when the call failed.
+    pub error: Option<Arc<Detail>>,
+}
+
+/// The payloads for one finished call: a `bash` command its rows clipped, and
+/// the result of a call that failed. A command that fits its one line opens
+/// nothing — the row already shows all of it.
+pub(crate) fn opens(call: &api::ToolCall, rows: &[Row], result: &str) -> Opens {
+    let v: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let failed = failed(&call.name, result);
+    let command = (call.name == "bash")
+        .then(|| v["command"].as_str())
+        .flatten()
+        .and_then(|command| command_opens(command, rows));
+    let whole = || Detail {
+        title: format!("✗ {}", call.name),
+        text: result.to_string(),
+    };
+    let row = command.or_else(|| failed.then(|| Arc::new(whole())));
+    Opens {
+        rows: vec![row; rows.len()],
+        error: failed.then(|| Arc::new(whole())),
+    }
+}
+
+/// The whole command when the rows that show it clipped it: what a click on a
+/// shell's rows opens. A command that fits its one line opens nothing — the
+/// row already shows all of it.
+pub(crate) fn command_opens(command: &str, rows: &[Row]) -> Option<Arc<Detail>> {
+    // A trailing newline is not a second line the row failed to show.
+    let clipped =
+        rows.len() > 1 || text::oneline(command.trim_start(), 120) != command.trim().trim_start();
+    clipped.then(|| {
+        Arc::new(Detail {
+            title: "▷ bash".to_string(),
+            text: command.to_string(),
+        })
+    })
 }
 
 /// A finished call as rows: a `bash` command whole, any other call on its one
@@ -509,5 +566,49 @@ mod tests {
         assert!(failed("bash", "exit: 1\nboom"));
         assert!(failed("bash", "exit: signal\n"));
         assert_eq!(mark("write", "wrote 3 bytes to a").1, "✓");
+    }
+
+    /// What a click opens: the whole command where its rows clipped it, the
+    /// whole result where the call failed, and nothing where the row already
+    /// shows all there is.
+    #[test]
+    fn a_click_opens_a_clipped_command_or_a_whole_failure() {
+        let call = |name: &str, arguments: &str| api::ToolCall {
+            id: String::new(),
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        // A command that fits its one line opens nothing.
+        let short = call("bash", r#"{"command":"echo hi"}"#);
+        let rows = call_rows(&short, Some(false), Some("exit: 0\nhi"));
+        let open = opens(&short, &rows, "exit: 0\nhi");
+        assert!(open.rows.iter().all(Option::is_none));
+        assert!(open.error.is_none());
+        // A command wider than the row opens the whole of itself.
+        let long = "x".repeat(200);
+        let wide = call("bash", &serde_json::json!({"command": long}).to_string());
+        let rows = call_rows(&wide, Some(false), Some("exit: 0\n"));
+        let open = opens(&wide, &rows, "exit: 0\n");
+        assert_eq!(open.rows[0].as_ref().unwrap().text, long);
+        assert!(open.error.is_none());
+        // A trailing newline is no second line: the row showed it all.
+        let newline = call("bash", r#"{"command":"echo hi\n"}"#);
+        let rows = call_rows(&newline, Some(false), Some("exit: 0\nhi"));
+        assert!(opens(&newline, &rows, "exit: 0\nhi").rows[0].is_none());
+        // A failure opens the whole result: on the failure's own line, and on
+        // the call's when its rows hold no command to show.
+        let tool = call("mcp__x__y", "{}");
+        let result = "error: {\n \"a\": 1\n}";
+        let rows = call_rows(&tool, Some(false), Some(result));
+        let open = opens(&tool, &rows, result);
+        assert_eq!(open.error.as_ref().unwrap().text, result);
+        assert_eq!(open.rows[0].as_ref().unwrap().text, result);
+        assert_eq!(open.rows[0].as_ref().unwrap().title, "✗ mcp__x__y");
+        // A failed bash command whose rows were clipped keeps the command on
+        // its rows and the result on the failure's line.
+        let rows = call_rows(&wide, Some(false), Some("exit: 1\nboom"));
+        let open = opens(&wide, &rows, "exit: 1\nboom");
+        assert_eq!(open.rows[0].as_ref().unwrap().text, long);
+        assert_eq!(open.error.as_ref().unwrap().text, "exit: 1\nboom");
     }
 }

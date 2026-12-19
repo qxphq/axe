@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::http;
-use crate::render::Row;
+use crate::render::{Detail, Row};
 use crate::turn::Queue;
 use crate::ui;
 
@@ -36,9 +36,14 @@ pub(crate) enum Event {
     Paste(String),
     /// Transcript text: finished model lines, already spaced.
     Printed(String),
-    /// One tool call and its outcome, as styled rows, and the failure's own
-    /// words when it failed.
-    Echo(Vec<Row>, Option<String>),
+    /// One tool call and its outcome, as styled rows: what a click on each row
+    /// opens, and the failure's own line with what a click on it opens.
+    Echo {
+        rows: Vec<Row>,
+        opens: Vec<Option<Arc<Detail>>>,
+        error: Option<String>,
+        full: Option<Arc<Detail>>,
+    },
     /// A transient label for the status row.
     Status(String),
     /// The round is not a whole answer: a provider cut or a stream that died.
@@ -306,7 +311,7 @@ pub(crate) fn pump<T>(
     let mut armed = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Event::Key(key)) if key.code == KeyCode::Esc => {
+            Ok(Event::Key(key)) if key.code == KeyCode::Esc && !screen.modal_open() => {
                 armed = !armed;
                 if armed {
                     screen.set_alert(Some("× press ESC again to interrupt"));
@@ -527,7 +532,7 @@ pub(crate) fn field(
             Err(mpsc::RecvTimeoutError::Disconnected) => break None,
         };
         match event {
-            Event::Key(key) if key.code == KeyCode::Esc => break None,
+            Event::Key(key) if key.code == KeyCode::Esc && !screen.modal_open() => break None,
             Event::Key(key) => match screen.apply_key(key) {
                 ui::Action::Submit => break Some(screen.take().trim().to_string()),
                 ui::Action::Eof => break None,

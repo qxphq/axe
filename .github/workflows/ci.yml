@@ -192,6 +192,15 @@ jobs:
             '!Space' '!Space' '!Space' '!Space' '!Space' '!Space' '!Escape' '!Escape' \
             --expect 'Explore: off' --expect 'a full bash are available'
 
+      - name: a click opens a failure's whole text in a box
+        run: |
+          # A click on a failed call's red line opens the whole result in a
+          # box over a dimmed screen; Esc closes it.
+          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+            'tool:bash:{"command":"ls /no/such/path"}' '!Escape' '!Escape' \
+            '@mouse:down:6:14' '@mouse:up:6:14' --expect '┌ ✗ bash' \
+            --expect 'No such file or directory'
+
       - name: a mouse drag selects, copies and quotes
         run: |
           # `mouse` is opt-in: with it a drag over the transcript reverses the
