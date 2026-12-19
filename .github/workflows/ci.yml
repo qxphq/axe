@@ -192,6 +192,20 @@ jobs:
             '!Space' '!Space' '!Space' '!Space' '!Space' '!Space' '!Escape' '!Escape' \
             --expect 'Explore: off' --expect 'a full bash are available'
 
+      - name: a mouse drag selects, copies and quotes
+        run: |
+          # `mouse` is opt-in: with it a drag over the transcript reverses the
+          # cells it crosses, copies them, and Alt+Q quotes that same text;
+          # without it the same drag is not axe's to see. The row is counted
+          # from the frame up, which nothing above the frame can move: six
+          # rows above the frame's top is `alpha`'s row at this size.
+          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 'text:hi' \
+            ' !echo alpha' ' !echo beta' \
+            '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' --expect '> alpha'
+          ./harness.py --size 80x24 --scroll 0 --wait 1 'text:hi' ' !echo alpha' \
+            '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' \
+            --refute '> alpha' --expect 'nothing selected'
+
       - name: a resize, fetch paging, the host guard and /compact
         run: |
           set -ex

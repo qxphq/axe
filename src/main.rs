@@ -300,6 +300,9 @@ struct Session {
     /// (`/explore`). Starts from `cfg.explore_by_default`; the history carries
     /// the note.
     mode: tools::Mode,
+    /// The config's `mouse`: axe takes the mouse and a drag over the
+    /// transcript selects and copies.
+    mouse: bool,
     /// The last round's token count, from the provider. `None` until a turn
     /// reports one: the fill is then estimated from the history.
     used: Option<u64>,
@@ -614,7 +617,8 @@ impl Session {
     /// One line at a time from a terminal we own. Keys arrive on the channel, so
     /// a turn in flight never blocks the prompt.
     fn run_interactive(mut self) -> Result<(), String> {
-        let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
+        let mut screen =
+            ui::Screen::new(self.mouse).map_err(|e| format!("cannot take the terminal: {e}"))?;
         screen.set_explore(self.mode.explore());
         let menu = Rc::new(RefCell::new(self.snapshot()));
         screen.set_slash_completer({
@@ -2447,6 +2451,7 @@ impl Held {
         match event {
             Event::Key(key) => return self.key(key, screen, queue, cancel),
             Event::Paste(text) => screen.insert_text(&text),
+            Event::Mouse(mouse) => screen.mouse(mouse),
             // The turn took a queued line into its history: it is no longer
             // pending, and it belongs in the transcript at the point the model
             // saw it. The queue is read oldest first, which is the row the
@@ -3553,6 +3558,7 @@ mod tests {
             shape: None,
             conflicts: Vec::new(),
             mode: tools::Mode::Explore,
+            mouse: false,
             used: None,
             cached: 0,
             used_bytes: 0,

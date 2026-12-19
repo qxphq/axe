@@ -204,6 +204,9 @@ class Tmux:
     def send_keys(self, keys):
         self.run("send-keys", "-t", self.session, *keys, check=True)
 
+    def send_bytes(self, text):
+        self.run("send-keys", "-t", self.session, "-l", "--", text, check=True)
+
     def record(self, path):
         # What the program wrote, escapes and all: a notification is bytes
         # the pane never draws, so only the raw stream can show it was sent.
@@ -291,6 +294,9 @@ class Pyte:
     def send_literal(self, text):
         self.write(text + "\r")
 
+    def send_bytes(self, text):
+        self.write(text)
+
     def send_keys(self, keys):
         for key in keys:
             if key in KEYS:
@@ -341,13 +347,15 @@ def parse_size(raw):
         raise SystemExit(f"harness: bad --size {raw!r}, want COLSxROWS")
 
 
-def write_config(root, port, notify=None):
+def write_config(root, port, notify=None, mouse=False):
     cfg = Path(root) / "config" / "axe"
     cfg.mkdir(parents=True, exist_ok=True)
     extra = {}
     if notify:
         # No wait: every turn the harness runs is a long one.
         extra["notify"] = {"via": notify, "after": 0}
+    if mouse:
+        extra["mouse"] = True
     (cfg / "config.json").write_text(
         json.dumps(
             {
@@ -424,6 +432,9 @@ def main():
                     help="do not allow fetch to reach the fixture server")
     ap.add_argument("--notify", choices=("bell", "osc9", "osc777"),
                     help="set the config's notify.via, with after 0")
+    ap.add_argument("--mouse", action="store_true",
+                    help="set the config's mouse: axe takes the mouse, so a "
+                         "drag over the transcript selects")
     ap.add_argument("--expect-raw", action="append", default=[],
                     metavar="TEXT",
                     help="fail unless the bytes axe wrote contain TEXT "
@@ -475,7 +486,7 @@ def main():
     tmux = Tmux(socket, conf) if args.term == "tmux" else Pyte()
     ok = False
     try:
-        config_home = write_config(work, port, args.notify)
+        config_home = write_config(work, port, args.notify, args.mouse)
         if args.no_config:
             (config_home / "axe" / "config.json").unlink()
         env = {
@@ -502,6 +513,14 @@ def main():
         for arg in args.turns:
             if arg.startswith("!"):
                 tmux.send_keys(arg[1:].split())
+            elif arg.startswith("@mouse:"):
+                # A mouse event, as the SGR bytes a pane reads: press, drag or
+                # release of the left button, at a 0-based column and row.
+                kind, column, row = arg[len("@mouse:"):].split(":")
+                buttons = {"down": (0, "M"), "drag": (32, "M"), "up": (0, "m")}
+                extra, mark = buttons[kind]
+                bytes_ = f"\x1b[<{extra};{int(column) + 1};{int(row) + 1}{mark}"
+                tmux.send_bytes(bytes_)
             elif arg.startswith("@resize:"):
                 tmux.resize(*parse_size(arg[len("@resize:") :]))
             elif arg.startswith("@buffer:"):

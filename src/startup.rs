@@ -227,6 +227,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         shape,
         conflicts,
         mode,
+        mouse: cfg.mouse,
         used: None,
         cached: 0,
         used_bytes: 0,
@@ -832,7 +833,8 @@ enum Draft {
 /// next start asks again. The keys are the screen's only while it asks: the
 /// MCP approval later in the start reads stdin itself.
 fn first_run() -> Result<(), String> {
-    let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
+    let mut screen =
+        ui::Screen::new(false).map_err(|e| format!("cannot take the terminal: {e}"))?;
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let (_, keys) = repl::spawn_keys(tx, stop.clone());

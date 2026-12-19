@@ -1,9 +1,13 @@
-//! The host's selection. axe cannot see a selection itself — the terminal, or
-//! the multiplexer in front of it, owns the text and hands it on through the
-//! tools the machine carries — so `Alt+Q` asks those tools and takes the newest
-//! answer, as a blockquote the user answers under.
+//! The clipboard and the host's selection. A drag made in the transcript is
+//! axe's own: the screen keeps its rows, reads the cells the drag crossed and
+//! puts them on the clipboard. What axe did not select — a selection the
+//! terminal or the multiplexer in front of it owns — it cannot see, so `Alt+Q`
+//! asks the tools the machine carries and takes the newest answer, as a
+//! blockquote the user answers under.
 
+use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 use crate::ui;
 
@@ -35,11 +39,88 @@ fn sources() -> Vec<(&'static str, &'static [&'static str])> {
     out
 }
 
-/// Alt+Q: the host's selection as a blockquote at the cursor, on the line the
-/// user answers under. The quote is a pointer to text the model already has, so
-/// quoting a passage costs a line rather than the passage.
+/// Alt+Q: the selection as a blockquote at the cursor, on the line the user
+/// answers under. A drag in the transcript is axe's own selection and is
+/// quoted as it stands; anything else is the host's, asked for by name. The
+/// quote is a pointer to text the model already has, so quoting a passage
+/// costs a line rather than the passage.
 pub(crate) fn quote(screen: &mut ui::Screen) {
-    put(screen, selection());
+    let selected = screen.copied().map(str::to_string);
+    put(screen, selected.or_else(selection));
+}
+
+/// The commands that take a selection, in the order the sources report one: a
+/// multiplexer keeps its own buffer, and the system clipboard is what a plain
+/// terminal has.
+fn sinks() -> Vec<(&'static str, &'static [&'static str])> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let mut out = Vec::new();
+    if set("TMUX") {
+        out.push(("tmux", &["load-buffer", "-"] as &[&str]));
+    }
+    if set("WAYLAND_DISPLAY") {
+        out.push(("wl-copy", &[] as &[&str]));
+    }
+    if set("DISPLAY") {
+        out.push(("xclip", &["-i", "-selection", "clipboard"]));
+        out.push(("xsel", &["-i", "-b"]));
+    }
+    if cfg!(target_os = "macos") {
+        out.push(("pbcopy", &[]));
+    }
+    out
+}
+
+/// Put a selection on the clipboard, through the first tool that takes it. All
+/// of it — the write, the wait for the tool to answer, and the next tool when
+/// one fails — runs on a thread of its own: a tool that stalls must never hold
+/// up the screen. When none of them takes it, the reason goes back to the
+/// screen's channel.
+pub(crate) fn copy(text: &str, done: mpsc::Sender<String>) {
+    let text = text.to_string();
+    std::thread::spawn(move || {
+        let sinks = sinks();
+        if sinks
+            .iter()
+            .any(|(program, args)| send(&text, program, args))
+        {
+            return;
+        }
+        let why = if sinks.is_empty() {
+            "clipboard: nothing here takes a selection (tmux, wl-copy, xclip, xsel, pbcopy)"
+                .to_string()
+        } else {
+            let tried: Vec<&str> = sinks.iter().map(|(name, _)| *name).collect();
+            format!("clipboard: none of {} took the selection", tried.join(", "))
+        };
+        let _ = done.send(why);
+    });
+}
+
+/// One tool, one try: the text down its stdin, then its exit status. A tool
+/// that forks to serve the clipboard answers the wait at once, and one that
+/// fails asynchronously — a dead display — answers it too, which is what
+/// spawn success alone would not have told.
+fn send(text: &str, program: &str, args: &[&str]) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    if !wrote {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    child.wait().is_ok_and(|status| status.success())
 }
 
 /// What a press is worth, split from the asking so both outcomes stand on

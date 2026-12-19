@@ -118,6 +118,11 @@ pub struct Config {
     pub skills: Vec<PathBuf>,
     /// The terminal notification a long turn ends with; `None` is silence.
     pub notify: Option<Notify>,
+    /// Whether axe takes the mouse: a drag over the transcript then selects
+    /// and copies. Off unless the config sets `"mouse": true`, because the
+    /// mouse reporting that carries a drag also takes the wheel, and the
+    /// transcript's scrollback is the terminal's to scroll.
+    pub mouse: bool,
 }
 
 pub fn path() -> PathBuf {
@@ -157,7 +162,8 @@ const EXAMPLE: &str = r#"{
   "thinking": {},
   "system": null,
   "agents": null,
-  "skills": []
+  "skills": [],
+  "mouse": false
 }"#;
 
 /// The providers setup offers, in its order: the endpoint the user describes
@@ -394,6 +400,7 @@ pub(crate) const TOP_KEYS: &[&str] = &[
     "agents",
     "skills",
     "notify",
+    "mouse",
 ];
 
 pub(crate) const PROVIDER_KEYS: &[&str] = &[
@@ -721,6 +728,7 @@ fn parse_value(v: &Value) -> Result<Config, String> {
         agents: string_field(v.get("agents"), "agents", "")?.map(|raw| resolve_path(&raw)),
         skills: parse_skills(v)?,
         notify: parse_notify(v)?,
+        mouse: bool_field(v.get("mouse"), "mouse", "")?.unwrap_or(false),
     })
 }
 
@@ -898,6 +906,27 @@ mod tests {
         assert_eq!(cfg.providers[0].base_url, "http://local:8000/v1");
         assert!(!cfg.explore_by_default);
         assert_eq!(cfg.system.as_deref(), Some("be brief"));
+    }
+
+    /// The mouse is the terminal's until the config says otherwise: the
+    /// reporting that carries a drag takes the wheel, so `mouse` is off unless
+    /// the file turns it on.
+    #[test]
+    fn the_mouse_is_axes_only_when_the_config_says_so() {
+        let file = r#"{ "providers": { "p": { "base_url": "http://p" } } }"#;
+        let plain = parse_value(&serde_json::from_str(file).unwrap()).unwrap();
+        assert!(!plain.mouse);
+        let on = parse_value(&serde_json::json!({
+            "providers": { "p": { "base_url": "http://p" } },
+            "mouse": true
+        }))
+        .unwrap();
+        assert!(on.mouse);
+        let wrong = parse_value(&serde_json::json!({
+            "providers": { "p": { "base_url": "http://p" } },
+            "mouse": "true"
+        }));
+        assert!(wrong.is_err());
     }
 
     #[test]

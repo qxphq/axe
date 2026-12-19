@@ -93,6 +93,8 @@ invariants a change must not break.
     `osc777`) — there is no standard, so axe never sends two and never guesses
     the terminal; inside tmux an OSC rides a DCS passthrough, and it goes out
     through `Screen::repaint`, after the frame it reports on.
+    `mouse` is off unless the config turns it on: the reporting that carries a
+    drag also takes the wheel, and the scrollback is the terminal's to scroll.
     Config `model` is the seed: the selection a directory starts on is its own
     `state.json`, then `<state tree>/default.json` (what `/model -g` and
     `/thinking -g` write), then the config. A thinking level is remembered the
@@ -124,7 +126,12 @@ invariants a change must not break.
     blank rows above it; `slack` counts them and the next block fills them
     from the top. Everything above is appended, never repainted — except
     `/new`, which wipes the screen and its scrollback and starts the next
-    session read-only: a session boundary.
+    session read-only: a session boundary — and, when the config's `mouse` is
+    on, the rows a mouse drag selects, which are repainted reversed and put
+    back plain when the selection goes.
+    That repaint never changes a row's text and happens inside a paint, before
+    anything that would move the row: a selection lives only while the
+    geometry it was made at does.
 13. **One writer, and it paints what is dirty.** While `ui::Screen` owns the
     terminal, only it draws. Every setter and transcript writer marks the screen
     dirty; `Screen::repaint()` paints only then, and the loops call it —
@@ -148,8 +155,10 @@ invariants a change must not break.
     `io::stdout()` and `io::stdin()` everywhere but their owners, and a debug
     build asserts no `Screen` is up when one of them writes. A piped run has no prompt,
     splash or notice — stdout is the model's text (and what a line asked for),
-    and the harness's own lines, tool calls included, go to stderr. Only `Screen::write` and
-    `Screen::settle` write rows above the frame, and a block goes where the
+    and the harness's own lines, tool calls included, go to stderr. Only `Screen::write`, `Screen::settle`
+    and the selection's own rows write above the frame — the last one painted
+    reversed while selected and plain when dropped, inside the same paint and
+    before anything moves — and a block goes where the
     transcript *ends* — `slack` counts the blank rows a frame that changed left
     above it, and `write` fills them from the top — so a block is always under
     the block before it, never under a gap.
@@ -218,10 +227,14 @@ invariants a change must not break.
   because this is where the choice is made.
 - `prompt.rs` — the system prompt: the built-in rules, then the instructions and
   the skills catalogue, built once as the prefix every request shares.
-- `clip.rs` — the host's selection and `Alt+Q` (`quote`): the tools that report
-  it (`tmux show-buffer`, `wl-paste`, `xclip`, `xsel`, `pbpaste`), the order the
+- `clip.rs` — the clipboard and `Alt+Q` (`quote`): the tools that put a
+  selection on it (`tmux load-buffer`, `wl-copy`, `xclip`, `xsel`, `pbcopy`,
+  tried in that order on a thread of its own, with the failure reported back to
+  the screen), and the tools that report the host's selection (`tmux
+  show-buffer`, `wl-paste`, `xclip`, `xsel`, `pbpaste`), the order the
   environment puts them in, the cap, and the blockquote a press lays on the
-  prompt. axe owns no selection; it asks.
+  prompt. A drag axe saw is its own selection and is quoted as it stands; any
+  other is the host's, asked for by name.
 - `catalog.rs` — the embedded models.dev thinking snapshot: ladder, default,
   provider/model resolution, conflict shapes and the clamp.
 - `store.rs` — the session on disk and the live history that feeds it:
@@ -234,7 +247,12 @@ invariants a change must not break.
   for a chooser, put in place by `settle`), key mapping, the caller's slash and
   path completers, the chooser,
   `write` for transcript blocks (wrapped here, since a clipped line would be
-  lost) and the `slack` it places them by. The info row is pieces (`Info`), each
+  lost) and the `slack` it places them by. The mouse is axe's while the screen
+  is up and the config's `mouse` is set: `mouse` reads a drag over the
+  transcript against the last rows `write` kept, paints them reversed in the
+  same paint as the frame, copies the text on release and keeps it for `Alt+Q`
+  until the selection goes. The info row is
+  pieces (`Info`), each
   with its own ANSI color: the caller says what a piece is, the screen how it
   looks. `Block` and `separated` are the one rule for the blank row between two
   blocks, which both writers use.
@@ -437,7 +455,8 @@ each other.
 python3 and tmux (pyte for `--term pyte`). CI runs the journeys below, so a
 regression in the screen, the confinement or the MCP approval fails a build rather than waiting for a person:
 the deny and the allow, the mid-turn queue, a resize, fetch paging with the host
-guard, `/compact`, a project MCP file that asks once, and the
+guard, `/compact`, a mouse drag that selects the transcript and quotes it, a
+project MCP file that asks once, and the
 notification a finished turn sends (`--notify VIA` sets it with no wait;
 `--expect-raw`/`--refute-raw` read the bytes the pane received, escapes
 included). `--work DIR` keeps one directory and its state; `--wait` and
@@ -446,7 +465,10 @@ the dump, and `--expect`/`--refute` make it an assertion. See `harness.py --help
 and `mock.py` for fixtures and replies.
 
 `@resize:COLSxROWS` resizes the pane between steps, which is what a terminal
-split does; it is how the frame's re-anchoring is checked. `@buffer:TEXT` sets
+split does; it is how the frame's re-anchoring is checked. `@mouse:KIND:COL:ROW`
+sends a mouse event as the SGR bytes a terminal would (`down`, `drag` or `up`,
+0-based column and row), which is how a drag over the transcript is checked.
+`@buffer:TEXT` sets
 the tmux buffer, which is the selection `Alt+Q` asks the multiplexer for. tmux
 rewraps on a narrowing, so it only ever takes the measured branch of
 `ui::reflowed`;
