@@ -356,18 +356,26 @@ typed, in order, gaps allowed — so `/mdl` lists `/model`. ↓ and ↑ move the
 and leave the line as typed, wrapping at both ends; Enter runs the marked row
 and Tab puts it on the line, so a step never rewrites the prompt by itself.
 
+After a command and a space the menu lists only what that command takes next:
+`/mcp` lists its verbs and the configured server names, `/mcp load` the servers
+not running, `/mcp remove` every configured name, and `/mcp add` its flags;
+`/model` and `/thinking` list `-g` and their values — every provider's models,
+or the levels the current one configures — with the values alone after `-g`.
+`/skill:` lists the skill names. Free text (`/sessions` queries, a request after
+`/skill:name`, `/mcp add` values) takes no candidates. Arguments match as a
+prefix, and the rows are full lines, so Enter runs the marked one.
+
+Bare `/model` and `/thinking` open a chooser over what they pick from — every
+provider's models, or the levels this one configures — opened on the one in
+use, walked with the arrows, which stop at the ends, narrowed by typing, closed
+with Esc, applied on Enter. `/model dee` is the same chooser, already narrowed;
+`/model provider/id` sets one directly, and `-g` (`--global`) is the same pair
+for the global default.
+
 A path in a message is not something to run: its list shows the path being
 completed rather than the message around it. Without `@`, only Tab writes one
 onto the line, and Enter submits the line exactly as it was typed; an `@` list
 is the one Enter picks from (below).
-
-`/model` and `/thinking` are the exception: their argument is not completed,
-because Enter would take a candidate before the command ran. Bare, they open a
-chooser over what they pick from — every provider's models, or the levels this
-one configures — opened on the one in use, walked with the arrows, which stop
-at the ends, narrowed by typing, closed with Esc, applied on Enter. `/model
-dee` is the same chooser, already narrowed; `/model provider/id` sets one
-directly, and `-g` (`--global`) is the same pair for the global default.
 
 A line starting with `!` is your own shell: it runs through the same tool, its
 output joins the history as a user message, and no turn follows — the model

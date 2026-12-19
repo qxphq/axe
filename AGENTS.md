@@ -17,7 +17,7 @@ invariants a change must not break.
    insufficient. MCP servers are the one addition on that list: they are the
    only way to give the model a capability axe will never build in, and they
    are additive — no built-in tool moves behind one. One feature per change.
-3. **Small surface.** Twenty-four modules; a new module needs a separate concern,
+3. **Small surface.** Twenty-five modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
    SSE only. Express differences as config (`base_url`, `models_url`,
@@ -203,9 +203,8 @@ invariants a change must not break.
 ## Architecture
 
 - `main.rs` — what a session is: the lifecycle (startup chooser, `/sessions`,
-  `/new`, naming), model and thinking selection (a chooser that typing narrows;
-  no argument completion, because Enter would take the candidate), slash
-  commands, driving a turn (`messages_turn`, `turn`), and the screen's sink
+  `/new`, naming), model and thinking selection (a chooser that typing narrows),
+  slash commands, driving a turn (`messages_turn`, `turn`), and the screen's sink
   (`ChannelSink`). Two producers (keys, a turn) feed
   one `mpsc` channel; the main thread applies events and draws once per batch.
 - `repl.rs` — the terminal's line loop: the key thread and the cursor-report
@@ -232,7 +231,8 @@ invariants a change must not break.
 - `ui.rs` — the screen: the live frame (`Frame`, a layout from what the frame
   shows — the prompt's rows, the queued lines, the candidates — and from the
   mode
-  for a chooser, put in place by `settle`), key mapping, completion, the chooser,
+  for a chooser, put in place by `settle`), key mapping, the caller's slash and
+  path completers, the chooser,
   `write` for transcript blocks (wrapped here, since a clipped line would be
   lost) and the `slack` it places them by. The info row is pieces (`Info`), each
   with its own ANSI color: the caller says what a piece is, the screen how it
@@ -246,6 +246,13 @@ invariants a change must not break.
   drops the `@`. Only a line's first
   token completes without it: a path in a message is prose. `ui` reaches it
   through a function pointer, so the screen never touches the filesystem.
+- `slash.rs` — the slash-command menu: what can follow each command, from a
+  snapshot of the session (model specs, thinking levels, skill names, MCP
+  servers and whether each is running). Bare names match fuzzily in table
+  order with a prefix first; arguments match as a prefix and only the command's
+  own menu is listed. `main` pushes a fresh snapshot into the screen's shared
+  completion closure whenever the session state changes, so `ui` holds no
+  command table and no session state.
 - `render.rs` — transcript text: `Paint`, and what a call, a command and a
   reasoning line look like. The screen renders the same spans as cells.
 - `turn.rs` — the turn loop: one request per round, the queue a typed line joins

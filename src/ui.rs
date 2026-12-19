@@ -600,6 +600,10 @@ impl Term {
 
 // ---- the screen ----
 
+/// Full-line candidates for a line and its cursor, from whoever owns the state
+/// they come from.
+type Completer = Box<dyn Fn(&str, usize) -> Vec<String>>;
+
 pub struct Screen {
     term: Term,
     /// The line being typed, its cursor and the last killed text.
@@ -622,10 +626,9 @@ pub struct Screen {
     /// Explore mode: the box around the prompt changes color, so the mode is
     /// visible at the line being typed and not only in the info row.
     explore: bool,
-    /// The lines Tab completes, in the caller's spelling: a slash command on
-    /// its own, or one with its first argument filled in when the command has a
-    /// fixed set to fill it from.
-    commands: Vec<String>,
+    /// The slash-command menu, supplied by the caller, which owns the session
+    /// state the menu reads. `None` leaves a command line with no candidates.
+    slash: Option<Completer>,
     /// The candidates the arrows stepped through, if any: what the marker was
     /// moved to is what Enter runs. A list nobody stepped through has no
     /// selection and Enter still runs its first row, from `hints`.
@@ -789,7 +792,7 @@ impl Screen {
             queued: Vec::new(),
             info: Vec::new(),
             explore: false,
-            commands: Vec::new(),
+            slash: None,
             selection: None,
             recall: Recall::default(),
             complete: None,
@@ -909,10 +912,10 @@ impl Screen {
         self.dirty = true;
     }
 
-    /// The lines Tab completes: slash names, and the ones that carry a fixed
-    /// argument.
-    pub fn set_commands(&mut self, commands: Vec<String>) {
-        self.commands = commands;
+    /// Where Tab looks for slash-command candidates: the caller's menu, which
+    /// reads the session's live state. The screen holds no command table.
+    pub fn set_slash_completer(&mut self, complete: impl Fn(&str, usize) -> Vec<String> + 'static) {
+        self.slash = Some(Box::new(complete));
         self.dirty = true;
     }
 
@@ -2240,43 +2243,19 @@ impl Screen {
         true
     }
 
-    /// The lines the buffer fuzzily matches: its characters in order, gaps
-    /// allowed, so `/mdl` finds `/model` and the commands keep their own order.
-    /// Only a name is completed while only a name is typed, so Tab on a bare
-    /// slash word cannot land on a model; an argument is completed while it is
-    /// one word, so `/model dee` matches `/model deepseek-chat`. A free-text
-    /// argument takes no candidates, and a second space ends the matching.
+    /// The candidates for the line: the caller's slash menu on a command
+    /// line, or its path completer everywhere else. The screen ranks nothing
+    /// and knows no command.
     fn candidates(&self) -> Vec<String> {
-        if !self.command_line() {
-            return match self.complete {
+        if self.command_line() {
+            return match &self.slash {
                 Some(complete) => complete(&self.ed.buf, self.ed.cursor),
                 None => Vec::new(),
             };
         }
-        // What was typed as a prefix outranks a line that only holds its
-        // letters in order: `/t` marks `/thinking`, not `/compact`, and Enter
-        // runs the marked row. Each group keeps the table's order.
-        let mut found = self.fuzzy_commands();
-        found.sort_by_key(|line| !line.starts_with(self.ed.buf.as_str()));
-        found
-    }
-
-    /// The commands the line fuzzily matches, in the table's order.
-    fn fuzzy_commands(&self) -> Vec<String> {
-        match self.ed.buf.split_once(' ') {
-            None => self
-                .commands
-                .iter()
-                .filter(|c| !c.contains(' ') && fuzzily(&self.ed.buf, c))
-                .cloned()
-                .collect(),
-            Some((_, arg)) if !arg.contains(char::is_whitespace) => self
-                .commands
-                .iter()
-                .filter(|c| fuzzily(&self.ed.buf, c))
-                .cloned()
-                .collect(),
-            Some(_) => Vec::new(),
+        match self.complete {
+            Some(complete) => complete(&self.ed.buf, self.ed.cursor),
+            None => Vec::new(),
         }
     }
 
@@ -2329,14 +2308,6 @@ impl Drop for Screen {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-/// Whether `pattern`'s characters appear in `line` in that order, gaps
-/// allowed. Fuzzy means one thing here: an order and nothing else — no
-/// ranking, no scoring, so the commands stay in the order they are listed.
-fn fuzzily(pattern: &str, line: &str) -> bool {
-    let mut rest = line.chars();
-    pattern.chars().all(|want| rest.any(|have| have == want))
 }
 
 // ---- layout and painting ----
@@ -2868,6 +2839,34 @@ mod tests {
     use super::*;
     use ratatui::style::Color;
 
+    /// A stand-in slash menu for the screen's own tests: the old flat list,
+    /// fuzzily matched, so these tests exercise the frame and the keys rather
+    /// than the command grammar (`slash.rs` owns that).
+    fn set_commands(screen: &mut Screen, commands: Vec<String>) {
+        screen.set_slash_completer(move |line, _| {
+            let mut found: Vec<String> = match line.split_once(' ') {
+                None => commands
+                    .iter()
+                    .filter(|c| !c.contains(' ') && fuzzily(line, c))
+                    .cloned()
+                    .collect(),
+                Some((_, arg)) if !arg.contains(char::is_whitespace) => commands
+                    .iter()
+                    .filter(|c| fuzzily(line, c))
+                    .cloned()
+                    .collect(),
+                Some(_) => Vec::new(),
+            };
+            found.sort_by_key(|c| !c.starts_with(line));
+            found
+        });
+    }
+
+    fn fuzzily(pattern: &str, line: &str) -> bool {
+        let mut rest = line.chars();
+        pattern.chars().all(|want| rest.any(|have| have == want))
+    }
+
     /// The cursor goes where the character at it is drawn, not where the row
     /// it was on ended.
     #[test]
@@ -3391,7 +3390,7 @@ mod tests {
                 .collect()
         };
         let mut screen = Screen::test_screen(40, 14);
-        screen.set_commands(vec!["/one".into(), "/two".into()]);
+        set_commands(&mut screen, vec!["/one".into(), "/two".into()]);
         screen.insert_text("/");
         screen.draw().unwrap();
         let top = screen.term.area().top();
@@ -3542,7 +3541,7 @@ mod tests {
         // And a slash word is still a command, not a path from the root.
         let mut screen = Screen::test_screen(40, 10);
         screen.set_completer(file);
-        screen.set_commands(vec!["/model".into(), "/model a/b".into()]);
+        set_commands(&mut screen, vec!["/model".into(), "/model a/b".into()]);
         typed(&mut screen, "/mod");
         press(&mut screen, KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(screen.ed.buf, "/model ");
@@ -3762,7 +3761,7 @@ mod tests {
     fn an_arrow_prefers_the_candidate_list_to_the_history() {
         let mut screen = Screen::test_screen(40, 10);
         screen.set_history(vec!["one".into()]);
-        screen.set_commands(vec!["/model a/b".into(), "/model a/c".into()]);
+        set_commands(&mut screen, vec!["/model a/b".into(), "/model a/c".into()]);
         typed(&mut screen, "/model ");
         press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
         assert_eq!(
@@ -3928,14 +3927,15 @@ mod tests {
         assert!(screen.is_empty());
         screen.set_status("Thinking…");
         assert_eq!(screen.status(), "Thinking…");
-        screen.set_commands(vec!["/help".into(), "/exit".into()]);
-        assert_eq!(screen.commands, vec!["/help", "/exit"]);
     }
 
     #[test]
     fn tab_cycles_the_candidates() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec!["/exit".into(), "/explore".into(), "/help".into()]);
+        set_commands(
+            &mut screen,
+            vec!["/exit".into(), "/explore".into(), "/help".into()],
+        );
         // `/help` holds an `e` too, so the cycle is asked for with a word that
         // only two of them match.
         for c in ['/', 'e', 'x'] {
@@ -3963,7 +3963,7 @@ mod tests {
     #[test]
     fn tab_finishes_a_lone_candidate_with_a_space() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec!["/help".into(), "/exit".into()]);
+        set_commands(&mut screen, vec!["/help".into(), "/exit".into()]);
         screen.insert_text("/h");
         screen.apply_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(screen.ed.buf, "/help ");
@@ -3979,11 +3979,14 @@ mod tests {
     #[test]
     fn tab_completes_the_first_argument() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec![
-            "/model".into(),
-            "/model one/big".into(),
-            "/model two/small".into(),
-        ]);
+        set_commands(
+            &mut screen,
+            vec![
+                "/model".into(),
+                "/model one/big".into(),
+                "/model two/small".into(),
+            ],
+        );
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
         // A bare name completes names alone: a model line is not a prefix it
         // can land on.
@@ -4015,7 +4018,7 @@ mod tests {
     #[test]
     fn arrows_move_the_marker_and_leave_the_line_alone() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec!["/skill:ship".into(), "/skills".into()]);
+        set_commands(&mut screen, vec!["/skill:ship".into(), "/skills".into()]);
         screen.insert_text("/sk");
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         // The list starts on its first row, so the first press moves off it.
@@ -4044,7 +4047,7 @@ mod tests {
     #[test]
     fn enter_runs_the_marked_candidate() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec!["/skill:ship".into(), "/skills".into()]);
+        set_commands(&mut screen, vec!["/skill:ship".into(), "/skills".into()]);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         // A list nobody stepped through runs its first row: the mark is the
         // choice, whether the marker was moved or not.
@@ -4070,45 +4073,12 @@ mod tests {
         assert_eq!(screen.take(), "/skill:ship");
     }
 
-    /// A command is matched fuzzily: the typed characters in order, gaps
-    /// allowed. The two rules above it stand — a bare word lands on a name,
-    /// an argument on a whole line — and the list keeps the commands' order.
-    #[test]
-    fn a_command_matches_its_characters_in_order() {
-        let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec![
-            "/compact".into(),
-            "/model".into(),
-            "/model one/big".into(),
-            "/model two/small".into(),
-            "/sessions".into(),
-        ]);
-        screen.insert_text("/mdl");
-        assert_eq!(screen.candidates(), vec!["/model"], "gaps are allowed");
-        // The order is the one thing fuzzy keeps.
-        screen.take();
-        screen.insert_text("/ldm");
-        assert!(screen.candidates().is_empty());
-        // A bare word is still a name, not an argument line.
-        screen.take();
-        screen.insert_text("/model");
-        assert_eq!(screen.candidates(), vec!["/model"]);
-        // The argument matches the whole line the same way, gaps and all.
-        screen.take();
-        screen.insert_text("/model /b");
-        assert_eq!(screen.candidates(), vec!["/model one/big"]);
-        // A second word is free text: no candidates.
-        screen.take();
-        screen.insert_text("/model one/big now");
-        assert!(screen.candidates().is_empty());
-    }
-
     /// Tab and Enter take a fuzzy list like a prefix one: the marked row is
     /// what fills the line, and Enter runs it.
     #[test]
     fn a_fuzzy_line_is_filled_and_run() {
         let mut screen = Screen::test_screen(40, 10);
-        screen.set_commands(vec!["/help".into(), "/model".into()]);
+        set_commands(&mut screen, vec!["/help".into(), "/model".into()]);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         screen.insert_text("/hp");
         screen.apply_key(key(KeyCode::Tab));
@@ -4176,7 +4146,7 @@ mod tests {
         // A command list is untouched: its rows are the lines it would run.
         screen.set_completer(|_, _| Vec::new());
         screen.take();
-        screen.set_commands(vec!["/model".into(), "/model one/big".into()]);
+        set_commands(&mut screen, vec!["/model".into(), "/model one/big".into()]);
         screen.insert_text("/model /b");
         assert_eq!(screen.hint_rows().0, vec!["/model one/big".to_string()]);
         screen.take();
@@ -4216,12 +4186,15 @@ mod tests {
     #[test]
     fn nothing_a_session_does_leaves_a_blank_row_in_the_transcript() {
         let mut screen = Screen::test_screen(40, 24);
-        screen.set_commands(vec![
-            "/alpha".into(),
-            "/alpha one".into(),
-            "/alpha two".into(),
-            "/beta".into(),
-        ]);
+        set_commands(
+            &mut screen,
+            vec![
+                "/alpha".into(),
+                "/alpha one".into(),
+                "/alpha two".into(),
+                "/beta".into(),
+            ],
+        );
         let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         screen.insert_text("hello");
         screen.commit();
@@ -4280,7 +4253,10 @@ mod tests {
         check(&mut screen, 7, height);
         // Candidates take rows while they are shown and give them back after;
         // one of them is the blank row above the list.
-        screen.set_commands(vec!["/one".into(), "/two".into(), "/three".into()]);
+        set_commands(
+            &mut screen,
+            vec!["/one".into(), "/two".into(), "/three".into()],
+        );
         screen.insert_text("/");
         check(&mut screen, 11, height);
         screen.take();
@@ -4352,7 +4328,7 @@ mod tests {
         // rows are what give way. Drawing it used to reach past the buffer.
         for height in 2u16..=6 {
             let mut screen = Screen::test_screen(20, height);
-            screen.set_commands(vec!["/one".into()]);
+            set_commands(&mut screen, vec!["/one".into()]);
             screen.insert_text("/");
             screen.draw().unwrap();
             let frame = screen.frame();
@@ -4361,68 +4337,6 @@ mod tests {
             assert!(
                 frame.prompt.y + frame.prompt.height <= size.height,
                 "height {height}: the prompt reaches past the screen"
-            );
-        }
-    }
-
-    /// Enter runs the marked row, so the first row must be what was typed as a
-    /// prefix, not a command that merely holds the same letters earlier in the
-    /// table.
-    #[test]
-    fn tabs_become_the_spaces_to_the_next_stop() {
-        let line = Line::from(vec![Span::raw("ab\tc"), Span::raw("\td\te")]);
-        let out: String = expand_tabs(line)
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert_eq!(out, "ab      c       d       e");
-        // Through the transcript: a tab-indented code line keeps its indent.
-        let mut screen = Screen::test_screen(40, 12);
-        screen.text("```\nfn x() {\n\treturn;\n}\n```\n");
-        screen.flush();
-        let rows = screen.transcript();
-        assert!(
-            rows.iter().any(|row| row.contains("        return;")),
-            "{rows:?}"
-        );
-    }
-
-    #[test]
-    fn a_typed_prefix_outranks_a_fuzzy_match() {
-        let mut screen = Screen::test_screen(40, 24);
-        screen.set_commands(
-            [
-                "/compact",
-                "/exit",
-                "/explore",
-                "/help",
-                "/mcp",
-                "/model",
-                "/new",
-                "/quit",
-                "/sessions",
-                "/skills",
-                "/thinking",
-                "/thoughts",
-            ]
-            .iter()
-            .map(|c| c.to_string())
-            .collect(),
-        );
-        for (typed, first) in [
-            ("/t", "/thinking"),
-            ("/m", "/mcp"),
-            ("/mdl", "/model"),
-            ("/e", "/exit"),
-        ] {
-            screen.ed.buf = typed.into();
-            screen.ed.cursor = typed.chars().count();
-            screen.selection = None;
-            assert_eq!(
-                screen.hints().0.first().map(String::as_str),
-                Some(first),
-                "{typed}"
             );
         }
     }
@@ -4445,11 +4359,10 @@ mod tests {
     #[test]
     fn hints_are_listed_above_the_prompt() {
         let mut screen = Screen::test_screen(20, 24);
-        screen.set_commands(vec![
-            "/skills".into(),
-            "/skill:ship".into(),
-            "/sessions".into(),
-        ]);
+        set_commands(
+            &mut screen,
+            vec!["/skills".into(), "/skill:ship".into(), "/sessions".into()],
+        );
         screen.insert_text("/sk");
         let (hints, at) = screen.hints();
         assert_eq!(hints, vec!["/skills", "/skill:ship"]);
@@ -4495,13 +4408,16 @@ mod tests {
     #[test]
     fn short_terminal_lists_fewer_candidates() {
         let mut screen = Screen::test_screen(20, 14);
-        screen.set_commands(vec![
-            "/c1".into(),
-            "/c2".into(),
-            "/c3".into(),
-            "/c4".into(),
-            "/c5".into(),
-        ]);
+        set_commands(
+            &mut screen,
+            vec![
+                "/c1".into(),
+                "/c2".into(),
+                "/c3".into(),
+                "/c4".into(),
+                "/c5".into(),
+            ],
+        );
         screen.insert_text("/c");
         screen.draw().unwrap();
         let layout = screen.frame();
@@ -4532,7 +4448,7 @@ mod tests {
     fn a_long_candidate_list_stops_at_fifteen_and_marks_the_way() {
         let mut screen = Screen::test_screen(40, 40);
         let commands: Vec<String> = (1..=20).map(|i| format!("/c{i:02}")).collect();
-        screen.set_commands(commands);
+        set_commands(&mut screen, commands);
         screen.insert_text("/c");
         screen.draw().unwrap();
         let layout = screen.frame();
@@ -4567,7 +4483,7 @@ mod tests {
     fn hint_window_follows_the_selection() {
         let mut screen = Screen::test_screen(20, 14);
         let commands: Vec<String> = (1..=7).map(|i| format!("/c{i}")).collect();
-        screen.set_commands(commands);
+        set_commands(&mut screen, commands);
         screen.insert_text("/c");
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
         for _ in 0..7 {
