@@ -19,6 +19,7 @@ mod repl;
 mod sandbox;
 mod sessions;
 mod skills;
+mod slash;
 mod startup;
 mod state;
 mod store;
@@ -29,7 +30,9 @@ mod turn;
 mod ui;
 mod web;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -533,24 +536,6 @@ fn parse_command(line: &str) -> Command {
     Command::Turn(line.to_string())
 }
 
-/// Slash commands, for Tab completion in the prompt. Only the name is
-/// completed; `/model` and `/thinking` take their argument as typed.
-const COMMANDS: &[&str] = &[
-    "/compact",
-    "/exit",
-    "/explore",
-    "/help",
-    "/mcp",
-    "/model",
-    "/new",
-    "/provider",
-    "/quit",
-    "/sessions",
-    "/skills",
-    "/thinking",
-    "/thoughts",
-];
-
 /// A skill name that can be typed as one word after `/skill:`.
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
@@ -631,7 +616,11 @@ impl Session {
     fn run_interactive(mut self) -> Result<(), String> {
         let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
         screen.set_explore(self.mode.explore());
-        screen.set_commands(self.commands());
+        let menu = Rc::new(RefCell::new(self.snapshot()));
+        screen.set_slash_completer({
+            let menu = Rc::clone(&menu);
+            move |line, cursor| slash::complete(line, cursor, &menu.borrow())
+        });
         screen.set_info(self.info());
         screen.set_history(state::read_history(&self.state.cwd));
         screen.set_completer(complete::paths);
@@ -646,6 +635,7 @@ impl Session {
             screen: &mut screen,
             rx: &rx,
         });
+        self.refresh_menu(&menu);
         // The directory's recent sessions are a chooser, not a printout: the
         // list can be walked with the arrows and vanishes when typing starts.
         if !self.startup.is_empty() {
@@ -666,6 +656,7 @@ impl Session {
         loop {
             self.poll_naming(Some(&mut screen));
             self.poll_joining(Some(&mut screen));
+            self.refresh_menu(&menu);
             let (line, was_queued) = match pending.pop_front() {
                 Some(line) => (line, true),
                 // A line a finished turn handed back is still the user's; the
@@ -679,6 +670,7 @@ impl Session {
                     let mut idle = |screen: &mut ui::Screen| {
                         self.poll_naming(Some(screen));
                         self.poll_joining(Some(screen));
+                        self.refresh_menu(&menu);
                     };
                     match readline(&mut screen, &rx, &mut idle) {
                         Some(Input::Line(line)) => {
@@ -694,6 +686,7 @@ impl Session {
                                 screen: &mut screen,
                                 rx: &rx,
                             });
+                            self.refresh_menu(&menu);
                             continue;
                         }
                         Some(Input::Menu(index)) => {
@@ -705,6 +698,7 @@ impl Session {
                             if let Err(e) = self.resume(&meta.id, Some(&mut screen)) {
                                 screen.error(&format!("axe: {e}\n"));
                             }
+                            self.refresh_menu(&menu);
                             continue;
                         }
                         Some(Input::Cancel) => {
@@ -720,13 +714,15 @@ impl Session {
                 screen.echo_user(&line);
                 self.remember(&line, &mut screen);
             }
-            match self.dispatch(
+            let cmd = self.dispatch(
                 &line,
                 &mut Console::Screen {
                     screen: &mut screen,
                     rx: &rx,
                 },
-            ) {
+            );
+            self.refresh_menu(&menu);
+            match cmd {
                 Cmd::Exit => break,
                 Cmd::Continue => {}
                 Cmd::Turn(input) => {
@@ -1669,17 +1665,35 @@ impl Session {
         }
     }
 
-    /// The lines Tab completes: the slash commands, and `/skill:<name>` for
-    /// every loaded skill whose name can be typed as one word. No argument is
-    /// in the list: `/model` and `/thinking` take theirs from a chooser, and a
-    /// candidate would be taken by Enter before the command ran.
-    fn commands(&self) -> Vec<String> {
-        let mut commands: Vec<String> =
-            COMMANDS.iter().map(|command| command.to_string()).collect();
-        for skill in self.skills.iter().filter(|skill| safe_name(&skill.name)) {
-            commands.push(format!("/skill:{}", skill.name));
+    /// What the slash menu offers now: model specs, the current model's
+    /// thinking levels, skill names, and every configured MCP server with
+    /// whether it is running. Pushed into the screen's shared snapshot whenever
+    /// one of those changes.
+    fn snapshot(&self) -> slash::Snapshot {
+        let mut models = Vec::new();
+        for provider in &self.providers {
+            for model in &provider.models {
+                models.push(format!("{}/{}", provider.name, model.id));
+            }
         }
-        commands
+        slash::Snapshot {
+            models,
+            thinking: level_names(&self.providers[self.provider].cfg, self.shape.as_ref()),
+            skills: self
+                .skills
+                .iter()
+                .filter(|skill| safe_name(&skill.name))
+                .map(|skill| skill.name.clone())
+                .collect(),
+            mcp: mcp::standing()
+                .into_iter()
+                .map(|(name, standing)| (name, matches!(standing, mcp::Standing::Loaded(_))))
+                .collect(),
+        }
+    }
+
+    fn refresh_menu(&self, menu: &Rc<RefCell<slash::Snapshot>>) {
+        *menu.borrow_mut() = self.snapshot();
     }
 
     /// `/skills`: what was found, where it came from, and what the model sees.
@@ -2914,7 +2928,7 @@ mod tests {
             Command::Sessions(Some("q".into()))
         );
         assert_eq!(parse_command("/compact"), Command::Compact);
-        assert!(COMMANDS.contains(&"/compact"));
+        assert!(slash::COMMANDS.contains(&"/compact"));
         assert_eq!(parse_command("! ls"), Command::Shell("ls".into()));
         assert_eq!(parse_command("!"), Command::Empty);
         assert_eq!(parse_command("hello"), Command::Turn("hello".into()));
@@ -3086,7 +3100,7 @@ mod tests {
         crate::state::testenv::with_env_lock(|| {
             assert!(help_text().contains(&*config::path().to_string_lossy()));
         });
-        for name in COMMANDS {
+        for name in slash::COMMANDS {
             assert!(HELP.contains(name), "{name} is missing from HELP");
             assert!(readme.contains(name), "{name} is missing from README");
         }
@@ -3510,7 +3524,10 @@ mod tests {
             skills: vec![skill],
             ..bare_session()
         };
-        assert!(session.commands().contains(&"/skill:demo".to_string()));
+        assert!(
+            slash::complete("/skill:", "/skill:".len(), &session.snapshot())
+                .contains(&"/skill:demo".to_string())
+        );
         let listing = session.skill_listing();
         assert!(listing.contains("demo"));
         assert!(listing.contains("tools: Read"));

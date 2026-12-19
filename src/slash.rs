@@ -1,0 +1,265 @@
+//! Slash-command completion: what can follow each command, from a snapshot of
+//! the session. The screen asks the caller's closure for candidates, so this
+//! module never touches the terminal, the filesystem or a registry.
+
+/// The commands, in the order the menu lists them. `/skill:<name>` follows,
+/// from the snapshot.
+pub(crate) const COMMANDS: &[&str] = &[
+    "/compact",
+    "/exit",
+    "/explore",
+    "/help",
+    "/mcp",
+    "/model",
+    "/new",
+    "/provider",
+    "/quit",
+    "/sessions",
+    "/skills",
+    "/thinking",
+    "/thoughts",
+];
+
+/// `/mcp`'s subcommands, in the order the menu lists them.
+const MCP_VERBS: &[&str] = &["load", "add", "remove", "forget", "list", "help"];
+
+/// The flags `/mcp add` takes, in the order the menu lists them.
+const MCP_ADD_FLAGS: &[&str] = &[
+    "--project",
+    "--no-autoload",
+    "--url",
+    "--timeout",
+    "--env",
+    "--header",
+];
+
+/// What the session can offer at completion time: model specs, thinking
+/// levels, skill names, and the configured MCP servers with whether each is
+/// running.
+#[derive(Default)]
+pub struct Snapshot {
+    pub models: Vec<String>,
+    pub thinking: Vec<String>,
+    pub skills: Vec<String>,
+    pub mcp: Vec<(String, bool)>,
+}
+
+/// The full-line candidates for `line` with the cursor at its end. A bare
+/// command name is matched fuzzily — the typed characters in order, gaps
+/// allowed — in table order with a prefix first; an argument is matched as a
+/// prefix, and only the menu its command opens is listed.
+pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
+    if cursor != line.chars().count() || !line.starts_with('/') {
+        return Vec::new();
+    }
+    let Some((cmd, rest)) = line.split_once(char::is_whitespace) else {
+        return ranked(line, names(snap));
+    };
+    // A path is not a command: a second `/` in the first word settles it.
+    if cmd[1..].contains('/') {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let typing = !rest.is_empty() && !rest.ends_with(char::is_whitespace);
+    let (base, partial) = if typing {
+        (&tokens[..tokens.len() - 1], tokens[tokens.len() - 1])
+    } else {
+        (&tokens[..], "")
+    };
+    let words: Vec<String> = match cmd {
+        "/mcp" => mcp_words(base, snap),
+        "/model" => scope_words(base, &snap.models),
+        "/thinking" => scope_words(base, &snap.thinking),
+        _ => Vec::new(),
+    };
+    let head = if base.is_empty() {
+        cmd.to_string()
+    } else {
+        format!("{} {}", cmd, base.join(" "))
+    };
+    words
+        .into_iter()
+        .filter(|word| word.starts_with(partial))
+        .map(|word| format!("{head} {word}"))
+        .collect()
+}
+
+/// The candidates after a command that takes `-g` and a value: the flag and
+/// the values on the first word, the values alone after the flag.
+fn scope_words(base: &[&str], values: &[String]) -> Vec<String> {
+    if base.is_empty() {
+        let mut words = vec!["-g".to_string()];
+        words.extend(values.iter().cloned());
+        words
+    } else if base.len() == 1 && base[0] == "-g" {
+        values.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+fn mcp_words(base: &[&str], snap: &Snapshot) -> Vec<String> {
+    match base {
+        // `/mcp <name>` shows one server; the verbs come first so Enter on an
+        // empty argument picks an action, not a name.
+        [] => MCP_VERBS
+            .iter()
+            .map(|verb| verb.to_string())
+            .chain(snap.mcp.iter().map(|(name, _)| name.clone()))
+            .collect(),
+        ["load"] => snap
+            .mcp
+            .iter()
+            .filter(|(_, running)| !running)
+            .map(|(name, _)| name.clone())
+            .collect(),
+        ["remove"] => snap.mcp.iter().map(|(name, _)| name.clone()).collect(),
+        ["add"] => MCP_ADD_FLAGS.iter().map(|flag| flag.to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn names(snap: &Snapshot) -> Vec<String> {
+    let mut out: Vec<String> = COMMANDS.iter().map(|cmd| cmd.to_string()).collect();
+    out.extend(snap.skills.iter().map(|name| format!("/skill:{name}")));
+    out
+}
+
+/// Fuzzy matches in table order, with what was typed as a prefix first: `/t`
+/// marks `/thinking`, not `/compact`, and Enter runs the marked row.
+fn ranked(typed: &str, names: Vec<String>) -> Vec<String> {
+    let mut found: Vec<String> = names
+        .into_iter()
+        .filter(|name| fuzzily(typed, name))
+        .collect();
+    found.sort_by_key(|name| !name.starts_with(typed));
+    found
+}
+
+/// Whether `pattern`'s characters appear in `line` in that order, gaps
+/// allowed.
+fn fuzzily(pattern: &str, line: &str) -> bool {
+    let mut rest = line.chars();
+    pattern.chars().all(|want| rest.any(|have| have == want))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            models: vec!["mock/big".into(), "mock/small".into()],
+            thinking: vec!["low".into(), "high".into()],
+            skills: vec!["demo".into(), "ship".into()],
+            mcp: vec![
+                ("alpha".into(), true),
+                ("beta".into(), false),
+                ("gamma".into(), false),
+            ],
+        }
+    }
+
+    fn at(line: &str) -> Vec<String> {
+        complete(line, line.chars().count(), &snap())
+    }
+
+    #[test]
+    fn a_bare_name_lists_commands_and_skills() {
+        let all = at("/");
+        assert!(all.contains(&"/mcp".to_string()));
+        assert!(all.contains(&"/skill:demo".to_string()));
+        // Prefix hits keep the table's order; `/skills` is before the skills.
+        assert_eq!(at("/sk"), vec!["/skills", "/skill:demo", "/skill:ship"]);
+        assert_eq!(at("/skill:"), vec!["/skill:demo", "/skill:ship"]);
+        assert_eq!(at("/model"), vec!["/model"]);
+    }
+
+    #[test]
+    fn a_command_matches_its_characters_in_order() {
+        assert_eq!(at("/mdl"), vec!["/model"], "gaps are allowed");
+        assert!(complete("/ldm", 4, &Snapshot::default()).is_empty());
+        // A typed prefix outranks a fuzzy match.
+        assert_eq!(at("/t").first().map(String::as_str), Some("/thinking"));
+        assert_eq!(at("/m").first().map(String::as_str), Some("/mcp"));
+        assert_eq!(at("/e").first().map(String::as_str), Some("/exit"));
+    }
+
+    #[test]
+    fn mcp_opens_verbs_then_names_and_each_verb_its_own_set() {
+        let first = at("/mcp ");
+        assert_eq!(
+            first,
+            vec![
+                "/mcp load",
+                "/mcp add",
+                "/mcp remove",
+                "/mcp forget",
+                "/mcp list",
+                "/mcp help",
+                "/mcp alpha",
+                "/mcp beta",
+                "/mcp gamma",
+            ]
+        );
+        assert_eq!(at("/mcp l"), vec!["/mcp load", "/mcp list"]);
+        // Only a server that is not running can be loaded; a failed one can.
+        assert_eq!(at("/mcp load "), vec!["/mcp load beta", "/mcp load gamma"]);
+        assert_eq!(at("/mcp load b"), vec!["/mcp load beta"]);
+        assert_eq!(
+            at("/mcp remove "),
+            vec!["/mcp remove alpha", "/mcp remove beta", "/mcp remove gamma"]
+        );
+        assert_eq!(
+            at("/mcp add "),
+            vec![
+                "/mcp add --project",
+                "/mcp add --no-autoload",
+                "/mcp add --url",
+                "/mcp add --timeout",
+                "/mcp add --env",
+                "/mcp add --header",
+            ]
+        );
+        assert_eq!(at("/mcp add --"), at("/mcp add "));
+        // A command or name already given takes no further candidates.
+        assert!(at("/mcp load beta ").is_empty());
+        assert!(at("/mcp list ").is_empty());
+        assert!(at("/mcp alpha ").is_empty());
+    }
+
+    #[test]
+    fn model_and_thinking_complete_the_flag_and_their_values() {
+        assert_eq!(
+            at("/model "),
+            vec!["/model -g", "/model mock/big", "/model mock/small"]
+        );
+        assert_eq!(
+            at("/model -g "),
+            vec!["/model -g mock/big", "/model -g mock/small"]
+        );
+        assert_eq!(
+            at("/model mo"),
+            vec!["/model mock/big", "/model mock/small"]
+        );
+        assert_eq!(at("/model mock/b"), vec!["/model mock/big"]);
+        assert!(at("/model mock/big ").is_empty());
+        assert_eq!(
+            at("/thinking "),
+            vec!["/thinking -g", "/thinking low", "/thinking high"]
+        );
+        assert_eq!(at("/thinking -g h"), vec!["/thinking -g high"]);
+        assert!(at("/thinking high ").is_empty());
+    }
+
+    #[test]
+    fn free_text_and_paths_take_no_candidates() {
+        assert!(at("/sessions query ").is_empty());
+        assert!(at("/skill:demo ").is_empty());
+        assert!(at("/provider x").is_empty());
+        assert!(at("/tmp/x").is_empty());
+        assert!(at("!ls ").is_empty());
+        // A cursor away from the end is not completing a line.
+        assert!(complete("/mcp ", 2, &snap()).is_empty());
+    }
+}
