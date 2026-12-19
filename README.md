@@ -97,6 +97,7 @@ to the file — atomic and owner-only, its keys in alphabetical order.
 | `system` | text appended to the built-in prompt |
 | `agents` | extra instructions file; `~/` expands, relative to the config |
 | `skills` | extra skill directories or `SKILL.md` files |
+| `mouse` | axe takes the mouse, so a drag over the transcript selects and copies; default `false`, because the same reporting takes the wheel from the scrollback |
 | `notify` | `{"via": "bell" \| "osc9" \| "osc777", "after": seconds}`: ping the terminal when a long turn ends ([Notifications](#notifications)) |
 
 A provider entry describes the differences between servers, never code paths:
@@ -465,9 +466,25 @@ where typing filters it and Enter on an empty line resumes the selection.
 | Ctrl+B / Ctrl+F, Alt+B / Alt+F | move by character, by word |
 | Ctrl+W, Alt+W, Alt+D | kill the word before, before, after |
 | Ctrl+U / Ctrl+K | kill to the start / to the end |
-| Alt+Q | quote the terminal's selection into the prompt as a blockquote, cursor on the line below |
+| Alt+Q | quote the selection into the prompt as a blockquote, cursor on the line below: the last drag in the transcript, or the terminal's own |
 | Ctrl+R | search the history backwards: the line previews the match, Enter accepts, Esc gives the line back |
 | Ctrl+Y / Ctrl+T / Alt+T | yank (a run of kills yanks back whole) / transpose characters / transpose words |
+
+A mouse drag over the transcript selects the cells it crosses, painted reversed
+as it goes; letting go puts them on the clipboard — best effort, through the
+first of `tmux load-buffer`, `wl-copy`, `xclip`, `xsel` or `pbcopy` that takes
+them, with a line in the transcript when none does — and `Alt+Q` quotes that
+same text while the selection stands. A click copies nothing. Shift+drag is the
+terminal's own selection (Option+drag on macOS), and drops axe's. This needs
+`"mouse": true`: mouse reporting is all-or-nothing, so while it is on the wheel
+is reported to axe and dropped — it does not scroll the scrollback — and the
+terminal's own selection is behind a modifier. With it off (the default) the
+mouse stays the terminal's and `Alt+Q` asks it for the selection, as before. A
+selection dies when a block is written, the frame moves, the terminal is
+resized or another drag or click starts; its text goes with it, and `Alt+Q`
+falls back to the host's selection. A resize can leave the reversed rows on
+screen until new output overwrites them: the terminal rewrapped them and axe
+does not know where they went.
 
 Turns run in the background: the prompt stays live while the model answers, and
 the lines typed meanwhile are queued, one row each above the prompt. Each joins

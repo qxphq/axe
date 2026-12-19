@@ -23,9 +23,11 @@
 //! as space rather than as a separator between two messages.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
+use std::sync::mpsc;
 
 #[cfg(test)]
 use ratatui::backend::TestBackend;
@@ -33,7 +35,8 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::{Buffer as Cells, Cell};
 use ratatui::crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyModifiers,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::{cursor, execute, queue, terminal};
 use ratatui::layout::{Alignment, Position, Rect, Size};
@@ -85,6 +88,16 @@ const ERROR_STYLE: Style = Paint::Red.style();
 /// that cannot write, a window that is nearly full. Also explore mode's box,
 /// which says the tool set is read-only.
 const CAUTION: Style = Paint::Yellow.style();
+/// Mouse reporting: press, drag and release (`1000`, `1002`) in SGR (`1006`),
+/// so a drag over the transcript is axe's to read and its coordinates are
+/// cells rather than the 223-capped ones. Motion with no button down (`1003`)
+/// is not asked for: it would send an event per cell the pointer crosses.
+const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/// The same three, off, on the way out of the terminal.
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+/// Rows of the transcript kept as they were written, for a drag to read: only
+/// what axe wrote can be copied, and only the last of them are on screen.
+const ROW_CAP: usize = 1024;
 
 // ---- the pieces a caller names ----
 
@@ -669,6 +682,49 @@ pub struct Screen {
     drawn: Option<Drawn>,
     /// This terminal has been seen to rewrap the frame on a narrowing.
     reflows: bool,
+    /// The config said axe may take the mouse: the terminal reports drags to
+    /// it, and a drag over the transcript selects.
+    mouse_on: bool,
+    /// The transcript's rows as they were written, newest last, so a drag can
+    /// read the cells it crosses: the terminal keeps the text, axe keeps what
+    /// it wrote.
+    rows: VecDeque<Line<'static>>,
+    /// The drag over the transcript, or the selection it left.
+    drag: Option<Drag>,
+    /// The text the last drag copied, for Alt+Q to quote without asking the
+    /// host for a selection it does not have. It lives and dies with the
+    /// selection it came from.
+    copied: Option<String>,
+    /// The cells the last paint reversed, in reading order, so a selection
+    /// that moves — across columns as well as rows — can put what it left
+    /// back. A row range alone would not see a drag within a row.
+    reversed: Option<((u16, u16), (u16, u16))>,
+    /// The rows a dropped selection reversed, waiting for the paint that puts
+    /// them back: a drop is not a paint, and no row above the frame is written
+    /// outside one.
+    pending: Option<(u16, u16)>,
+    /// What the clipboard's own thread says when no tool took the selection.
+    clip_tx: mpsc::Sender<String>,
+    clip_rx: mpsc::Receiver<String>,
+}
+
+/// A mouse drag over the transcript: the cell the button went down on and the
+/// cell it is on now, as screen column and row.
+#[derive(Clone, Copy)]
+struct Drag {
+    anchor: (u16, u16),
+    head: (u16, u16),
+}
+
+impl Drag {
+    /// The two ends in reading order: the earlier cell first.
+    fn ends(&self) -> ((u16, u16), (u16, u16)) {
+        if (self.anchor.1, self.anchor.0) <= (self.head.1, self.head.0) {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
 }
 
 /// A frame as it was drawn: the size, its first row, how long each row came
@@ -738,12 +794,15 @@ fn row_lengths(buf: &Cells) -> Vec<u16> {
 impl Screen {
     /// Take the terminal. Fails if there is no terminal to take, or if the
     /// terminal cannot be put into raw mode.
-    pub fn new() -> io::Result<Screen> {
+    pub fn new(mouse: bool) -> io::Result<Screen> {
         // No alternate screen: the transcript is the user's scrollback.
         // `try_init_with_options` hard-codes its backend, so what it does is
         // done here: restore the terminal if this panics, then raw mode.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            if mouse {
+                let _ = write_stdout(MOUSE_OFF.as_bytes());
+            }
             ratatui::restore();
             hook(info);
         }));
@@ -777,13 +836,23 @@ impl Screen {
             EnableBracketedPaste,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
         );
+        // The mouse is axe's while the screen owns the terminal, when the
+        // config says so: a drag over the transcript is the one selection axe
+        // can see, and the reporting that carries it takes the wheel too.
+        if mouse {
+            let _ = term.backend_mut().write_all(MOUSE_ON.as_bytes());
+            let _ = Write::flush(term.backend_mut());
+        }
         crate::text::screen_owns_terminal(true);
-        Ok(Screen::bare(Term::Real(term)))
+        let mut screen = Screen::bare(Term::Real(term));
+        screen.mouse_on = mouse;
+        Ok(screen)
     }
 
     /// A screen whose terminal is already taken: every field starts where a
     /// session starts, and the first draw is owed.
     fn bare(term: Term) -> Screen {
+        let (tx, rx) = mpsc::channel();
         Screen {
             term,
             ed: Buffer::default(),
@@ -807,6 +876,14 @@ impl Screen {
             size: None,
             drawn: None,
             reflows: false,
+            mouse_on: false,
+            rows: VecDeque::new(),
+            drag: None,
+            copied: None,
+            reversed: None,
+            pending: None,
+            clip_tx: tx,
+            clip_rx: rx,
         }
     }
 
@@ -829,7 +906,11 @@ impl Screen {
             },
         )
         .unwrap();
-        Screen::bare(Term::Test(term))
+        // A test screen reads the mouse as a terminal with the config's
+        // `mouse` would.
+        let mut screen = Screen::bare(Term::Test(term));
+        screen.mouse_on = true;
+        screen
     }
 
     #[cfg(test)]
@@ -1290,6 +1371,10 @@ impl Screen {
         if lines.is_empty() {
             return;
         }
+        // A new block moves the transcript, so the selection goes: what it
+        // reversed is put back inside this paint, while the geometry that
+        // placed those rows still holds.
+        self.drop_selection();
         // Consecutive tool calls are one block: they belong together. A user
         // line is its own, and markdown arrives one laid-out block at a time,
         // so neither continues.
@@ -1318,6 +1403,17 @@ impl Screen {
         let fits = self.slack.min(total);
         // The block and the frame under it are one paint.
         self.term.sync(true);
+        // A dropped selection's rows go back before this block is placed and
+        // the rows it read move: the map is still the one they were made at.
+        self.restore_rows();
+        // Keep the rows as written: a mouse drag reads them, and only what axe
+        // wrote can be copied.
+        for row in &rows {
+            self.rows.push_back(row.clone());
+        }
+        while self.rows.len() > ROW_CAP {
+            self.rows.pop_front();
+        }
         let mut above = rows;
         let rest = above.split_off(fits as usize);
         // The head fills the slack from its top, and the rest is inserted next
@@ -1439,6 +1535,8 @@ impl Screen {
         self.slack = 0;
         self.size = None;
         self.drawn = None;
+        self.rows.clear();
+        self.forget_selection();
         self.menu = None;
         self.status.clear();
         self.alert = None;
@@ -1496,6 +1594,12 @@ impl Screen {
         // slack; `settle` puts the frame back on the bottom.
         if self.size.is_some_and(|last| last != size) {
             self.slack = 0;
+            // The pane was rewrapped, so where each stored row sits is the
+            // terminal's answer now and not axe's: a selection dies with the
+            // shape it was made at, and the rows it reversed cannot be put
+            // back where the reflow moved them.
+            self.forget_selection();
+            self.rows.clear();
         }
         let width = size.width;
         let margin = PAD.min(width.saturating_sub(1));
@@ -1587,6 +1691,12 @@ impl Screen {
         // would be: it is a question, like the offer.
         let alert = self.search_label().or_else(|| self.alert.clone());
         let frame_top = self.term.area().y;
+        // The rows a selection reversed are above the frame, which is the one
+        // region the frame's own draw does not reach: they are painted here,
+        // inside the same paint as the frame. A dropped selection's rows go
+        // back first.
+        self.restore_rows();
+        self.paint_selection(frame_top, width, margin);
         let mut cursor = Position::default();
 
         let frame = self.term.draw(|frame| {
@@ -1796,6 +1906,10 @@ impl Screen {
         if let Some(bytes) = self.notice.take() {
             self.emit(&bytes);
         }
+        // A copy that no tool took says so, once the frame under it is drawn.
+        while let Ok(why) = self.clip_rx.try_recv() {
+            self.output(&format!("axe: {why}\n"));
+        }
     }
 
     /// Queue a notification for the next repaint. It is an escape, not a row:
@@ -1814,6 +1928,241 @@ impl Screen {
             #[cfg(test)]
             Term::Test(_) => {}
         }
+    }
+
+    /// The text the last mouse drag copied, as it was left: Alt+Q quotes this
+    /// rather than asking the host for a selection axe made itself.
+    pub fn copied(&self) -> Option<&str> {
+        self.copied.as_deref()
+    }
+
+    /// A mouse event. A drag over the transcript selects the rows it crosses,
+    /// and letting go copies them and keeps them for Alt+Q; a click selects
+    /// nothing and only drops what was selected before. Shift+drag is the
+    /// host's selection, not axe's, so it only drops axe's. Anything else — a
+    /// drag in the frame, the wheel — is dropped: the frame is not a widget,
+    /// and what scrolled off belongs to the terminal.
+    pub fn mouse(&mut self, mouse: MouseEvent) {
+        if !self.mouse_on {
+            return;
+        }
+        // A resize in the same batch has moved the rows axe is holding, and
+        // until the next draw it does not know where they went.
+        if self.size != self.term.size().ok() {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.drop_selection();
+                if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.dirty = true;
+                    return;
+                }
+                let frame_top = self.term.area().y;
+                if self.row_index(frame_top, mouse.row).is_some() {
+                    let at = (mouse.column, mouse.row);
+                    self.drag = Some(Drag {
+                        anchor: at,
+                        head: at,
+                    });
+                }
+                self.dirty = true;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.head = (mouse.column, mouse.row);
+                    self.dirty = true;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(drag) = self.drag else { return };
+                if drag.anchor == drag.head {
+                    // A click is no selection: nothing is copied, and the
+                    // clipboard is left as it was.
+                    self.drop_selection();
+                    return;
+                }
+                let frame_top = self.term.area().y;
+                let margin = self.margin();
+                let text = self.selected_text(drag, frame_top, margin);
+                if !text.is_empty() {
+                    // A test screen has no clipboard, and must not reach one.
+                    if matches!(self.term, Term::Real(_)) {
+                        crate::clip::copy(&text, self.clip_tx.clone());
+                    }
+                    self.copied = Some(text);
+                } else {
+                    self.drop_selection();
+                }
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The blank cells at each edge, as `write` and `draw` lay them out.
+    fn margin(&self) -> u16 {
+        let width = self.term.size().map(|s| s.width).unwrap_or(80).max(1);
+        PAD.min(width.saturating_sub(1))
+    }
+
+    /// The transcript row a screen row shows, when axe wrote it and the
+    /// terminal still shows it: `None` for the frame, a slack row, or a row
+    /// that scrolled out of reach.
+    fn row_index(&self, frame_top: u16, screen_row: u16) -> Option<usize> {
+        let above = frame_top.checked_sub(self.slack)?;
+        if screen_row >= above {
+            return None;
+        }
+        let back = usize::from(above - screen_row);
+        (back <= self.rows.len()).then(|| self.rows.len() - back)
+    }
+
+    /// The text a drag covers: one line per row, from the earlier end to the
+    /// later, the ends of the rows kept as they read. A row the drag crosses
+    /// that holds no text of axe's is an empty line, and the frame is where
+    /// the selection stops.
+    fn selected_text(&self, drag: Drag, frame_top: u16, margin: u16) -> String {
+        let (lo, hi) = drag.ends();
+        let mut out = Vec::new();
+        for row in lo.1..=hi.1 {
+            if row >= frame_top {
+                break;
+            }
+            let line = self
+                .row_index(frame_top, row)
+                .and_then(|index| self.rows.get(index));
+            let Some(line) = line else {
+                out.push(String::new());
+                continue;
+            };
+            // An end in the margin is no cell of the row's text: nothing of
+            // that row is selected.
+            let from = if row == lo.1 {
+                text_col(lo.0, margin)
+            } else {
+                Some(0)
+            };
+            let to = if row == hi.1 {
+                text_col(hi.0, margin)
+            } else {
+                Some(usize::MAX)
+            };
+            match (from, to) {
+                (Some(from), Some(to)) => {
+                    out.push(slice_cols(line, from, to).trim_end().to_string())
+                }
+                _ => out.push(String::new()),
+            }
+        }
+        out.join("\n").trim_end().to_string()
+    }
+
+    /// Drop the selection and the text it copied, and mark the rows it
+    /// reversed to be painted plain: `restore_rows` does that inside a paint,
+    /// before the geometry that placed them moves.
+    fn drop_selection(&mut self) {
+        let drag = self.drag.take();
+        let reversed = self.reversed.take();
+        let copied = self.copied.take();
+        if drag.is_none() && reversed.is_none() && copied.is_none() {
+            return;
+        }
+        self.dirty = true;
+        if let Some((first, last)) = reversed {
+            let (first, last) = (first.1, last.1);
+            self.pending = Some(match self.pending {
+                Some((a, b)) => (a.min(first), b.max(last)),
+                None => (first, last),
+            });
+        }
+    }
+
+    /// Drop the selection without putting its rows back: the terminal
+    /// rewrapped them, and where they went is not axe's to know. What was
+    /// selected and copied goes with it, so Alt+Q asks the host again.
+    fn forget_selection(&mut self) {
+        self.drag = None;
+        self.reversed = None;
+        self.pending = None;
+        self.copied = None;
+    }
+
+    /// Put back the rows a dropped selection had reversed. Inside a paint,
+    /// like every write above the frame.
+    fn restore_rows(&mut self) {
+        let Some((first, last)) = self.pending.take() else {
+            return;
+        };
+        let frame_top = self.term.area().y;
+        let width = self.term.size().map(|s| s.width).unwrap_or(80).max(1);
+        let margin = PAD.min(width.saturating_sub(1));
+        for row in first..=last {
+            self.paint_row(frame_top, row, None, width, margin);
+        }
+    }
+
+    /// Paint the selected cells reversed, and put back what the last paint
+    /// reversed that the selection no longer covers. A selection that has not
+    /// moved is left alone: a repaint of the frame is no reason to rewrite it.
+    fn paint_selection(&mut self, frame_top: u16, width: u16, margin: u16) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let (lo, hi) = drag.ends();
+        let want = (lo, hi);
+        if self.reversed == Some(want) {
+            return;
+        }
+        // The rows to touch are the union of what the selection covers now and
+        // what the last paint reversed, so a move puts back what it left.
+        let (first, last) = match self.reversed {
+            Some((a, b)) => (a.1.min(lo.1), b.1.max(hi.1)),
+            None => (lo.1, hi.1),
+        };
+        self.reversed = Some(want);
+        for row in first..=last {
+            let cols = if (lo.1..=hi.1).contains(&row) {
+                let from = if row == lo.1 {
+                    text_col(lo.0, margin)
+                } else {
+                    Some(0)
+                };
+                let to = if row == hi.1 {
+                    text_col(hi.0, margin)
+                } else {
+                    Some(usize::MAX)
+                };
+                from.zip(to)
+            } else {
+                None
+            };
+            self.paint_row(frame_top, row, cols, width, margin);
+        }
+    }
+
+    /// One transcript row as the terminal should show it now: reversed across
+    /// the text columns `cols`, or plain when the selection is not on it. A
+    /// row the terminal no longer shows is left alone.
+    fn paint_row(
+        &mut self,
+        frame_top: u16,
+        screen_row: u16,
+        cols: Option<(usize, usize)>,
+        width: u16,
+        margin: u16,
+    ) {
+        let Some(index) = self.row_index(frame_top, screen_row) else {
+            return;
+        };
+        let Some(line) = self.rows.get(index).cloned() else {
+            return;
+        };
+        let line = match cols {
+            Some((from, to)) => reverse_cols(&line, from, to),
+            None => line,
+        };
+        let _ = self.term.paint_above(screen_row, vec![line], width, margin);
     }
 
     /// The terminal changed under us: the next repaint is not optional. What
@@ -1839,6 +2188,11 @@ impl Screen {
         if area.height == height && area.y == top {
             return Ok(());
         }
+        // The frame is about to move, and with it every transcript row above
+        // it: a selection is put back before the rows it was made over shift,
+        // while the geometry that placed them still holds.
+        self.drop_selection();
+        self.restore_rows();
         if height > area.height {
             self.term.insert_before(height - area.height, |_| {})?;
         } else {
@@ -1880,6 +2234,9 @@ impl Screen {
         let area = self.term.area();
         match &mut self.term {
             Term::Real(term) => {
+                if self.mouse_on {
+                    let _ = term.backend_mut().write_all(MOUSE_OFF.as_bytes());
+                }
                 let _ = execute!(
                     term.backend_mut(),
                     PopKeyboardEnhancementFlags,
@@ -2466,6 +2823,68 @@ fn paint_above<B: Backend>(
     });
     backend.draw(cells)?;
     backend.flush()
+}
+
+/// A screen column as a column of the row's own text: `None` for a cell in
+/// the margin, which holds no text of the row.
+fn text_col(col: u16, margin: u16) -> Option<usize> {
+    col.checked_sub(margin).map(usize::from)
+}
+
+/// The characters of a row whose cells fall inside the columns `from..=to`, as
+/// one string: what a mouse drag took out of it.
+fn slice_cols(line: &Line<'static>, from: usize, to: usize) -> String {
+    let mut out = String::new();
+    let mut col = 0usize;
+    for span in &line.spans {
+        for c in span.content.chars() {
+            let width = c.width().unwrap_or(1).max(1);
+            if col + width > from && col <= to {
+                out.push(c);
+            }
+            col += width;
+        }
+    }
+    out
+}
+
+/// The same row with the cells inside the columns `from..=to` reversed: the
+/// highlight a selection draws, on the one terminal that owns the rows.
+fn reverse_cols(line: &Line<'static>, from: usize, to: usize) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+    for span in &line.spans {
+        let mut text = String::new();
+        let mut on: Option<bool> = None;
+        for c in span.content.chars() {
+            let width = c.width().unwrap_or(1).max(1);
+            let selected = col + width > from && col <= to;
+            if let Some(was) = on.filter(|&was| was != selected) {
+                spans.push(Span::styled(
+                    std::mem::take(&mut text),
+                    reversed(span.style, was),
+                ));
+            }
+            on = Some(selected);
+            text.push(c);
+            col += width;
+        }
+        if let Some(selected) = on {
+            spans.push(Span::styled(text, reversed(span.style, selected)));
+        }
+    }
+    let mut out = line.clone();
+    out.spans = spans;
+    out
+}
+
+/// A span's style, reversed when a selection covers it.
+fn reversed(style: Style, on: bool) -> Style {
+    if on {
+        style.add_modifier(Modifier::REVERSED)
+    } else {
+        style
+    }
 }
 
 /// A row's tabs as the spaces a terminal would put there: to the next stop of
@@ -4873,5 +5292,377 @@ mod tests {
         screen.close();
         screen.close();
         assert!(screen.restored);
+    }
+
+    /// A drag over the transcript takes the cells it crossed, one line per row,
+    /// and letting go keeps them for Alt+Q.
+    #[test]
+    fn a_drag_over_the_transcript_copies_what_it_crossed() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\nsecond line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let row_of = |screen: &Screen, needle: &str| -> u16 {
+            let cells = &screen.test_buffer().content;
+            let width = 40usize;
+            (0..top)
+                .find(|&r| {
+                    let at = r as usize * width;
+                    row_text(&cells[at..at + width]).contains(needle)
+                })
+                .unwrap()
+        };
+        let first = row_of(&screen, "first line");
+        let second = row_of(&screen, "second line");
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        // From the first cell of the first row to the sixth of the second:
+        // "first line" whole, and "second" up to the cell under the pointer.
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD, first));
+        screen.mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            PAD + 5,
+            second,
+        ));
+        screen.mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            PAD + 5,
+            second,
+        ));
+        assert_eq!(screen.copied(), Some("first line\nsecond"));
+        // The selected cells are painted reversed, the ones past the pointer
+        // are not.
+        screen.repaint();
+        let cell = |x: u16, y: u16| screen.test_buffer().cell((x, y)).unwrap().clone();
+        assert!(cell(PAD, first).modifier.contains(Modifier::REVERSED));
+        assert!(cell(PAD + 5, second).modifier.contains(Modifier::REVERSED));
+        assert!(!cell(PAD + 6, second).modifier.contains(Modifier::REVERSED));
+        // A new block moves the transcript: the highlight goes with the
+        // selection it belonged to, and the row reads plain again.
+        screen.output("third line\n");
+        screen.draw().unwrap();
+        let cells = &screen.test_buffer().content;
+        let plain = (0..top).all(|r| {
+            let at = r as usize * 40;
+            cells[at..at + 40]
+                .iter()
+                .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
+        });
+        assert!(plain, "the highlight outlived its selection");
+    }
+
+    /// A click is no selection: the cell under the pointer is not copied, and
+    /// the clipboard is not touched.
+    #[test]
+    fn a_click_copies_nothing() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let at = |kind| MouseEvent {
+            kind,
+            column: PAD + 2,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(at(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(at(MouseEventKind::Up(MouseButton::Left)));
+        screen.draw().unwrap();
+        assert_eq!(screen.copied(), None);
+        assert!(screen.drag.is_none());
+        let cells = &screen.test_buffer().content;
+        assert!(
+            cells
+                .iter()
+                .all(|cell| !cell.modifier.contains(Modifier::REVERSED)),
+            "a click left a highlight behind"
+        );
+    }
+
+    /// What a drag copied belongs to the selection that made it: a new block,
+    /// `/new` or a click drops both, so Alt+Q asks the host again.
+    #[test]
+    fn a_copied_selection_dies_with_its_highlight() {
+        let drag = |screen: &mut Screen| {
+            screen.output("first line\n");
+            screen.draw().unwrap();
+            let top = screen.term.area().y;
+            let mouse = |kind, column| MouseEvent {
+                kind,
+                column,
+                row: top - 1,
+                modifiers: KeyModifiers::NONE,
+            };
+            screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD));
+            screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 4));
+            screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 4));
+            assert_eq!(screen.copied(), Some("first"));
+        };
+        // A new block: the selection and its text are gone, and the rows it
+        // reversed read plain again.
+        let mut screen = Screen::test_screen(40, 10);
+        drag(&mut screen);
+        screen.output("second block\n");
+        screen.draw().unwrap();
+        assert_eq!(screen.copied(), None);
+        assert!(screen.drag.is_none());
+        assert!(screen.reversed.is_none());
+        // `/new` starts a session with nothing of the last one to quote.
+        let mut screen = Screen::test_screen(40, 10);
+        drag(&mut screen);
+        screen.reset();
+        assert_eq!(screen.copied(), None);
+        // A resize: the terminal rewrapped the rows, so neither the highlight
+        // nor the text it stood for survives.
+        let mut screen = Screen::test_screen(40, 10);
+        drag(&mut screen);
+        screen.forget_selection();
+        assert_eq!(screen.copied(), None);
+        // A click drops it too.
+        let mut screen = Screen::test_screen(40, 10);
+        drag(&mut screen);
+        let top = screen.term.area().y;
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert_eq!(screen.copied(), None);
+    }
+
+    /// A drag that ends in the margin selects nothing of that row: the margin
+    /// is blank, not a cell of text.
+    #[test]
+    fn a_drag_into_the_margin_takes_no_cell_of_the_row() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\nsecond line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        // From the first row's text down and left into the margin of the
+        // second: the first row comes whole, the second holds no cell under
+        // the pointer.
+        screen.mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            PAD + 3,
+            top - 2,
+        ));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0, top - 1));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 0, top - 1));
+        assert_eq!(screen.copied(), Some("st line"));
+    }
+
+    /// Shift+drag is the host's selection: it drops axe's and starts none of
+    /// its own, so Alt+Q asks the terminal instead.
+    #[test]
+    fn a_shift_drag_leaves_the_selection_to_the_host() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 4));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 4));
+        assert!(screen.copied().is_some());
+        let mut shifted = mouse(MouseEventKind::Down(MouseButton::Left), PAD);
+        shifted.modifiers = KeyModifiers::SHIFT;
+        screen.mouse(shifted);
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 4));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 4));
+        assert_eq!(screen.copied(), None);
+        assert!(screen.drag.is_none());
+    }
+
+    /// Dropping a selection only marks its rows: they are put back inside the
+    /// next paint, never written on their own.
+    #[test]
+    fn a_dropped_selection_is_restored_by_the_next_paint() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 4));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 4));
+        screen.draw().unwrap();
+        let reversed = |screen: &Screen| {
+            screen
+                .test_buffer()
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        };
+        assert!(reversed(&screen));
+        screen.drop_selection();
+        assert!(screen.pending.is_some(), "the drop paints nothing itself");
+        screen.draw().unwrap();
+        assert!(!reversed(&screen));
+    }
+
+    /// A drag within a row moves the highlight across the row's cells: what
+    /// the last paint reversed outside the new span goes back, and what the
+    /// span grew over is taken.
+    #[test]
+    fn a_drag_within_a_row_moves_the_highlight() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let row = screen.term.area().y - 1;
+        let on = |screen: &Screen, x: u16| {
+            screen
+                .test_buffer()
+                .cell((x, row))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED))
+        };
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD));
+        screen.draw().unwrap();
+        assert!(on(&screen, PAD), "the anchor cell is reversed");
+        assert!(!on(&screen, PAD + 2));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 2));
+        screen.draw().unwrap();
+        assert!(on(&screen, PAD), "the span covers from the anchor");
+        assert!(on(&screen, PAD + 2), "and grew to the pointer");
+        assert!(!on(&screen, PAD + 3));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 2));
+        assert_eq!(screen.copied(), Some("fir"));
+    }
+
+    /// A frame that grows while a selection stands puts its rows back before
+    /// the rows move: nothing above the frame stays reversed after the move,
+    /// and no row is painted plain at the moved geometry.
+    #[test]
+    fn a_growing_frame_restores_the_selection_before_it_moves_the_rows() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), PAD));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), PAD + 4));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), PAD + 4));
+        screen.draw().unwrap();
+        let reversed = |screen: &Screen| {
+            screen
+                .test_buffer()
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        };
+        assert!(reversed(&screen));
+        // A prompt that wraps grows the frame, and the growing pushes the
+        // transcript up: the rows are put back before that happens.
+        screen.insert_text("one\ntwo\nthree\nfour");
+        screen.draw().unwrap();
+        assert!(!reversed(&screen), "a reversed row survived the move");
+        assert_eq!(screen.copied(), None);
+    }
+
+    /// A click in the frame is no selection, and a drag that starts there
+    /// selects nothing.
+    #[test]
+    fn a_drag_in_the_frame_selects_nothing() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("transcript\n");
+        screen.draw().unwrap();
+        let top = screen.term.area().y;
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD,
+            row: top + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left)));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert_eq!(screen.copied(), None);
+        assert!(screen.drag.is_none());
+    }
+
+    #[test]
+    fn a_selection_reverses_only_the_columns_it_covers() {
+        let line = Line::from("abcdef");
+        let reversed = reverse_cols(&line, 1, 3);
+        let text: String = reversed
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(text, "abcdef");
+        // The reversed run is the middle, and the two ends keep the style they
+        // had.
+        let runs: Vec<(String, bool)> = reversed
+            .spans
+            .iter()
+            .map(|span| {
+                (
+                    span.content.to_string(),
+                    span.style.add_modifier.contains(Modifier::REVERSED),
+                )
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            vec![
+                ("a".to_string(), false),
+                ("bcd".to_string(), true),
+                ("ef".to_string(), false),
+            ]
+        );
+        // Reading the same columns out of the row gives the same characters.
+        assert_eq!(slice_cols(&line, 1, 3), "bcd");
+        assert_eq!(slice_cols(&line, 0, usize::MAX), "abcdef");
+        // A wide glyph cannot be split: a selection that reaches either of
+        // its cells takes the whole glyph, so the reversed run reads whole.
+        let wide = Line::from("今日x");
+        let runs: Vec<(String, bool)> = reverse_cols(&wide, 1, 2)
+            .spans
+            .iter()
+            .map(|span| {
+                (
+                    span.content.to_string(),
+                    span.style.add_modifier.contains(Modifier::REVERSED),
+                )
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            vec![("今日".to_string(), true), ("x".to_string(), false)]
+        );
+        assert_eq!(slice_cols(&wide, 1, 2), "今日");
     }
 }

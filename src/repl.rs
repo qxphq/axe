@@ -30,6 +30,8 @@ pub(crate) enum Input {
 /// Events from the two producers that never draw: keys, and the turn.
 pub(crate) enum Event {
     Key(ratatui::crossterm::event::KeyEvent),
+    /// The mouse: only a drag over the transcript means anything to axe.
+    Mouse(ratatui::crossterm::event::MouseEvent),
     /// Bracketed paste: inserted at the cursor, never submitted on its own.
     Paste(String),
     /// Transcript text: finished model lines, already spaced.
@@ -209,6 +211,11 @@ pub(crate) fn spawn_keys(
                         return;
                     }
                 }
+                Ok(TermEvent::Mouse(mouse)) => {
+                    if tx.send(Event::Mouse(mouse)).is_err() {
+                        return;
+                    }
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -327,6 +334,7 @@ pub(crate) fn pump<T>(
                 }
             }
             Ok(Event::Paste(text)) => screen.insert_text(&text),
+            Ok(Event::Mouse(mouse)) => screen.mouse(mouse),
             Ok(Event::Resize) => screen.invalidate(),
             Ok(Event::Eof) => {
                 cancel.cancel();
@@ -422,6 +430,10 @@ pub(crate) fn readline(
             },
             Event::Paste(text) => {
                 screen.insert_text(&text);
+                screen.repaint();
+            }
+            Event::Mouse(mouse) => {
+                screen.mouse(mouse);
                 screen.repaint();
             }
             Event::Resize => {
@@ -522,6 +534,7 @@ pub(crate) fn field(
                 _ => {}
             },
             Event::Paste(text) => screen.insert_text(&text),
+            Event::Mouse(mouse) => screen.mouse(mouse),
             Event::Resize => screen.invalidate(),
             Event::Eof => break None,
             _ => {}
