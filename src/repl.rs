@@ -671,6 +671,20 @@ mod tests {
         assert!(queue.lock().unwrap().is_empty(), "the rest is taken back");
     }
 
+    /// A note waiting in the queue is what the idle prompt yields, so the
+    /// session starts a turn from it.
+    #[test]
+    fn a_waiting_note_comes_out_of_readline() {
+        let _guard = crate::tools::NOTE_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (_tx, rx) = mpsc::channel();
+        let mut screen = ui::Screen::test_screen(40, 10);
+        crate::tools::restore_note("[bg] task 1: running (1s)\n".into());
+        let got = readline(&mut screen, &rx, &mut |_| {});
+        assert!(matches!(got, Some(Input::Note(note)) if note.contains("running")));
+    }
+
     #[test]
     fn a_recalled_queue_lands_above_what_was_typed() {
         let mut screen = ui::Screen::test_screen(40, 10);

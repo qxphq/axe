@@ -904,6 +904,10 @@ static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
 /// backlog.
 static NOTES: Mutex<VecDeque<(usize, String)>> = Mutex::new(VecDeque::new());
 
+/// Serializes the tests that read or write the shared notes queue.
+#[cfg(test)]
+pub(crate) static NOTE_LOCK: Mutex<()> = Mutex::new(());
+
 /// The oldest notification waiting, for the prompt to turn into a turn.
 pub(crate) fn take_note() -> Option<String> {
     NOTES
@@ -1098,13 +1102,15 @@ fn bg_notify(args: &Value) -> String {
 }
 
 /// Deliver a note for the task every interval its `notify` says, until it is
-/// turned off, the task exits or the registry loses it. The report is the one
-/// `check` renders, so its offsets advance and nothing is handed over twice.
+/// turned off, the task exits or the registry loses it. An exit is a report of
+/// its own and goes out as soon as it is seen, not at the next tick; the report
+/// is the one `check` renders, so its offsets advance and nothing is handed
+/// over twice.
 fn watch_notifications(id: usize, every: Arc<AtomicU64>) {
     let mut armed = every.load(Ordering::Relaxed);
     let mut next = Instant::now() + Duration::from_secs(armed.max(1));
     loop {
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(250));
         let secs = every.load(Ordering::Relaxed);
         // A new interval counts from now, so changing it takes effect at once
         // rather than after the old one's wait.
@@ -1126,16 +1132,17 @@ fn watch_notifications(id: usize, every: Arc<AtomicU64>) {
                 None => return,
             }
         }
-        if Instant::now() < next {
-            continue;
-        }
+        let due = Instant::now() >= next;
         let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
             return;
         };
         reap(task);
-        let report = bg_report(task);
         let done = task.status.is_some();
+        if !done && !due {
+            continue;
+        }
+        let report = bg_report(task);
         if done {
             task.watching = false;
         }
@@ -1940,6 +1947,7 @@ mod tests {
     /// blocking, and the notes stop when the task exits or `every` is 0.
     #[test]
     fn notify_delivers_status_notes_until_the_task_ends_or_is_cancelled() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf one; sleep 2; printf two");
         let out = execute(
             "bg",
@@ -2007,6 +2015,37 @@ mod tests {
             Mode::Normal,
         );
         assert!(out.contains("missing \"every\""), "{out}");
+    }
+
+    /// A task that returns is reported as soon as its exit is seen, not at the
+    /// next tick: an hour-long interval still kicks the model when it ends.
+    #[test]
+    fn a_task_exit_is_delivered_at_once_even_with_a_long_interval() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("sleep 1");
+        execute(
+            "bg",
+            &json!({ "action": "notify", "id": id, "every": 3600 }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(5);
+        let mut note = None;
+        while Instant::now() < deadline {
+            if let Some(found) = take_note() {
+                note = Some(found);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let note = note.expect("the exit note");
+        assert!(note.contains("exit 0"), "{note}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// A task is `bash`'s child in every way that matters: explore mode's

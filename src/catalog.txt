@@ -4079,6 +4079,7 @@ m	opencode	kimi-k3.1-pro-fast	84	6	0
 m	opencode	laguna-s-2.1-free	28	-	0
 m	opencode	ling-3.0-flash-free	28	-	0
 m	opencode	ll-alpha-free	124	-	0
+m	opencode	minimax-m3.1-flash	124	-	0
 m	opencode	minimax-m3.1-flash-free	124	-	0
 m	opencode	mistral-large-4	17	-	0
 m	opencode	nemotron-3.5-super-vl-free	63	-	0
