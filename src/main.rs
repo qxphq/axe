@@ -661,8 +661,8 @@ impl Session {
             self.poll_naming(Some(&mut screen));
             self.poll_joining(Some(&mut screen));
             self.refresh_menu(&menu);
-            let (line, was_queued) = match pending.pop_front() {
-                Some(line) => (line, true),
+            let (line, was_queued, note) = match pending.pop_front() {
+                Some(line) => (line, true, false),
                 // A line a finished turn handed back is still the user's; the
                 // prompt is only reached while input is still there, and a
                 // turn or a command that consumed the `Eof` event must not
@@ -683,8 +683,11 @@ impl Session {
                             if let Err(e) = state::append_history(&self.state.cwd, &line) {
                                 self.warn(format!("history: {e}"));
                             }
-                            (line, false)
+                            (line, false, false)
                         }
+                        // A `bg notify` note is the harness's, not the user's:
+                        // it is neither remembered nor echoed as a typed line.
+                        Some(Input::Note(note)) => (note, false, true),
                         Some(Input::Explore) => {
                             self.toggle_explore(&mut Console::Screen {
                                 screen: &mut screen,
@@ -714,9 +717,12 @@ impl Session {
                 }
             };
             // A committed line is echoed by `readline`; a queued one was not.
+            // A note is the harness's, so the transcript shows it as a notice.
             if was_queued {
                 screen.echo_user(&line);
                 self.remember(&line, &mut screen);
+            } else if note {
+                screen.output(&format!("◦ {}\n", line.trim_end()));
             }
             let cmd = self.dispatch(
                 &line,
@@ -1228,6 +1234,7 @@ impl Session {
         self.picks.clear();
         self.forget_count();
         self.set_session_header();
+        tools::forget_notes();
         if let Some(screen) = screen {
             screen.reset();
             screen.set_info(self.info());

@@ -540,7 +540,7 @@ A flip during the final answer takes effect when the turn ends.
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; ambiguous `old` fails |
 | `bash(command)` | run `sh -c` here; hands off to `bg` after 3 s; 30 000 characters |
-| `bg(action, command?, id?, wait?)` | a background task: `start` returns an id, `check` what it wrote since the last check (and blocks up to `wait` seconds for the task to exit), `kill` stops it |
+| `bg(action, command?, id?, every?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it, `notify` delivers its status and new output every `every` seconds |
 | `about()` | return this file: tools, config, paths, limits |
 | `fetch(url, start?, chars?)` | read a web page as text; explore mode only |
 | `web_search(query, count?)` | ranked results; explore mode only |
@@ -567,12 +567,16 @@ where a build failed, and re-running the command that wrote it may not be safe.
 
 `bg` is the same command without the wait: `start` returns an id at once,
 `check` returns the status and the output written since the previous check, and
-`kill` stops the task's whole process group. `check` takes an optional `wait`
-in seconds: it returns as soon as the task exits, or after that long, at most
-60 seconds — so a slow build costs one round instead of a spin of instant
-checks, and a cancelled turn stops the wait without touching the task. It has
-no timeout, and at 64 MiB
-of output the task is killed. The confinement is `bash`'s, applied when the
+`kill` stops the task's whole process group.
+`notify` with `every` seconds arms a timer instead of a wait: every interval
+the task's status and the output written since the last report are delivered
+to the session as a note the model reads as a user message (`[bg] …`) —
+starting a turn when the prompt is idle, waiting for the turn to end when one
+runs — and the notes stop when the task exits or `every` is 0. A note is
+recorded in the session like the user message it is; the task it reports on
+dies with the session. The task
+has no timeout, and at 64 MiB
+of output it is killed. The confinement is `bash`'s, applied when the
 task starts — a later mode flip does not narrow a process — and a task still
 running when the session ends is killed with it. In the transcript a call reads
 `◷ bg check 1 ✓` and, dim on the row under it, the status the poll reported
