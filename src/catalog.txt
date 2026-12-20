@@ -4071,6 +4071,7 @@ m	opencode	glm-5.3-fast	84	-	0
 m	opencode	glm-5.3-flash	84	-	0
 m	opencode	glm-5.3-flash-free	84	-	0
 m	opencode	hy3-free	28	-	t
+m	opencode	hy4	17	-	0
 m	opencode	hy4-flash-free	17	-	0
 m	opencode	inkling-2-small-free	95	-	0
 m	opencode	kimi-k3	84	-	t

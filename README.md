@@ -540,7 +540,7 @@ A flip during the final answer takes effect when the turn ends.
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; ambiguous `old` fails |
 | `bash(command)` | run `sh -c` here; hands off to `bg` after 3 s; 30 000 characters |
-| `bg(action, command?, id?, every?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it, `notify` delivers its status and new output every `every` seconds |
+| `bg(action, command?, id?, every?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it; an ending task reports its exit to the model on its own, and `notify` adds progress notes every `every` seconds |
 | `about()` | return this file: tools, config, paths, limits |
 | `fetch(url, start?, chars?)` | read a web page as text; explore mode only |
 | `web_search(query, count?)` | ranked results; explore mode only |
@@ -567,18 +567,17 @@ where a build failed, and re-running the command that wrote it may not be safe.
 
 `bg` is the same command without the wait: `start` returns an id at once,
 `check` returns the status and the output written since the previous check, and
-`kill` stops the task's whole process group.
-`notify` with `every` seconds arms a timer instead of a wait: every interval
-the task's status and the output written since the last report are delivered
-to the session as a note the model reads as a user message (`[bg] …`) —
-starting a turn when the prompt is idle, waiting for the turn to end when one
-runs — and the notes stop when the task exits or `every` is 0. `every` is
-capped at 15 minutes, and the task's exit is reported as soon as it is seen,
-not at the next interval. A note is
-recorded in the session like the user message it is; the task it reports on
-dies with the session. The task
-has no timeout, and at 64 MiB
-of output it is killed. The confinement is `bash`'s, applied when the
+`kill` stops the task's whole process group. When a task ends, its exit status
+and the output written since the last report are delivered to the session as a
+note the model reads as a user message (`[bg] …`) — no `notify` needed, and
+within a quarter second of the child being reaped. A check or a kill that
+already reported the exit is the report, so the watcher adds no second note.
+The note starts a turn when the prompt is idle and waits for the turn to end
+when one runs; it is recorded in the session like the user message it is,
+though the task it reports on dies with the session. `notify` with `every`
+seconds adds progress notes in between, at most 15 minutes apart; `every` 0
+turns them off, and they end with the task. The task has no timeout, and at
+64 MiB of output it is killed. The confinement is `bash`'s, applied when the
 task starts — a later mode flip does not narrow a process — and a task still
 running when the session ends is killed with it. In the transcript a call reads
 `◷ bg check 1 ✓` and, dim on the row under it, the status the poll reported
