@@ -56,8 +56,8 @@ const BASH: Spec = Spec {
 
 const BG: Spec = Spec {
     name: "bg",
-    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
-    parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill"],"description":"start a task, check a task, or kill a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill)"}},"required":["action"]}"#,
+    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. `check` takes `wait` seconds to block until the task exits (or that long, at most 60s), so a poll costs one round instead of many. Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill"],"description":"start a task, check a task, or kill a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill)"},"wait":{"type":"integer","description":"Seconds check blocks waiting for the task to exit before reporting; returns early when it exits, capped at 60. Absent or 0 checks at once (check)"}},"required":["action"]}"#,
 };
 
 /// axe's own README, compiled in: the binary describes itself without a
@@ -305,7 +305,7 @@ pub fn execute(name: &str, args: &str, cancel: &Cancel, mode: Mode) -> String {
     match name {
         "read" => read(&args),
         "bash" => bash(&args, cancel, mode),
-        "bg" => bg(&args, mode),
+        "bg" => bg(&args, cancel, mode),
         // Documentation, no I/O: the same answer in both modes.
         "about" => README_TEXT.to_string(),
         // The catalogue is mode-independent, so a toggle leaves the cached
@@ -893,10 +893,14 @@ struct Task {
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
 static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
 
-fn bg(args: &Value, mode: Mode) -> String {
+/// The most a `bg check` may block: a call parks the turn, so a long wait is
+/// the model's to ask for again, not one call's to hold.
+const BG_WAIT_MAX: u64 = 60;
+
+fn bg(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     match string(args, "action") {
         Ok("start") => bg_start(args, mode),
-        Ok("check") => bg_check(args),
+        Ok("check") => bg_check(args, cancel),
         Ok("kill") => bg_kill(args),
         Ok(other) => {
             format!("error: bg: \"action\" must be start, check or kill, got {other:?}")
@@ -985,28 +989,49 @@ fn register_task(
     id
 }
 
-fn bg_check(args: &Value) -> String {
+fn bg_check(args: &Value, cancel: &Cancel) -> String {
     let id = match integer(args, "id") {
         Ok(Some(id)) => id,
         Ok(None) => return "error: missing \"id\"".to_string(),
         Err(e) => return e,
     };
-    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
-    let index = match tasks.iter().position(|task| task.id as u64 == id) {
-        Some(index) => index,
-        None => {
-            let known: Vec<String> = tasks.iter().map(|task| task.id.to_string()).collect();
-            return format!(
-                "error: bg: no task {id}; {}",
-                if known.is_empty() {
-                    "no task has been started".to_string()
-                } else {
-                    format!("tasks: {}", known.join(", "))
-                }
-            );
-        }
+    let wait = match integer(args, "wait") {
+        Ok(Some(seconds)) => seconds.min(BG_WAIT_MAX),
+        Ok(None) => 0,
+        Err(e) => return e,
     };
-    bg_report(&mut tasks[index])
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = match tasks.iter().position(|task| task.id as u64 == id) {
+            Some(index) => index,
+            None => {
+                let known: Vec<String> = tasks.iter().map(|task| task.id.to_string()).collect();
+                return format!(
+                    "error: bg: no task {id}; {}",
+                    if known.is_empty() {
+                        "no task has been started".to_string()
+                    } else {
+                        format!("tasks: {}", known.join(", "))
+                    }
+                );
+            }
+        };
+        reap(&mut tasks[index]);
+        // An interrupted wait reports the task as it stands; the task keeps
+        // running, because Esc stops the turn, not the work it started.
+        if tasks[index].status.is_some()
+            || wait == 0
+            || cancel.cancelled()
+            || Instant::now() >= deadline
+        {
+            return bg_report(&mut tasks[index]);
+        }
+        // The registry is unlocked while waiting so a kill or another check
+        // never waits on this one.
+        drop(tasks);
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn bg_kill(args: &Value) -> String {
@@ -1029,14 +1054,20 @@ fn bg_kill(args: &Value) -> String {
     bg_report(task)
 }
 
-/// Reap the child if it is over, then render what the model has not seen yet.
-fn bg_report(task: &mut Task) -> String {
+/// Note that the child is over, if it is: `try_wait` is the only place a task's
+/// exit is observed, so a wait and a report both call it.
+fn reap(task: &mut Task) {
     if task.status.is_none() {
         if let Ok(Some(status)) = task.child.try_wait() {
             task.status = Some(exit(status));
             task.reaped.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// Reap the child if it is over, then render what the model has not seen yet.
+fn bg_report(task: &mut Task) -> String {
+    reap(task);
     let stdout = since(&mut task.out.file, &mut task.out_at);
     let stderr = since(&mut task.err.file, &mut task.err_at);
     let refused = task.explore && denied(&stderr);
@@ -1719,6 +1750,15 @@ mod tests {
         )
     }
 
+    fn bg_check_wait(id: u64, wait: u64, cancel: &Cancel) -> String {
+        execute(
+            "bg",
+            &json!({ "action": "check", "id": id, "wait": wait }).to_string(),
+            cancel,
+            Mode::Normal,
+        )
+    }
+
     /// Every check's result, joined: what the checks saw together is the
     /// whole log, and each byte of it exactly once.
     fn bg_until(id: u64) -> String {
@@ -1752,6 +1792,61 @@ mod tests {
         let third = bg_check(id);
         assert!(third.contains("exit 0"), "{third}");
         assert!(third.contains("no output"), "{third}");
+    }
+
+    /// A waiting check blocks until the task exits, so the model spends one
+    /// round on the poll instead of one per spin.
+    #[test]
+    fn a_check_can_wait_for_the_task_to_finish() {
+        let id = bg_start("sleep 1; printf done");
+        let start = Instant::now();
+        let out = bg_check_wait(id, 10, &Cancel::new());
+        assert!(out.starts_with(&format!("task {id}: exit 0")), "{out}");
+        assert!(out.contains("done"), "{out}");
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    /// A wait that outlives the task reports it running, with the seconds it
+    /// has taken, and does not touch the task.
+    #[test]
+    fn a_wait_stops_at_the_seconds_it_was_given() {
+        let id = bg_start("sleep 30");
+        let start = Instant::now();
+        let out = bg_check_wait(id, 1, &Cancel::new());
+        assert!(out.starts_with(&format!("task {id}: running")), "{out}");
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(900), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        execute(
+            "bg",
+            &json!({ "action": "kill", "id": id }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+    }
+
+    /// Esc stops the wait, not the task: the report says it is still running.
+    #[test]
+    fn a_cancelled_wait_reports_at_once() {
+        let id = bg_start("sleep 30");
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let start = Instant::now();
+        let out = bg_check_wait(id, 30, &cancel);
+        assert!(out.starts_with(&format!("task {id}: running")), "{out}");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        execute(
+            "bg",
+            &json!({ "action": "kill", "id": id }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
     }
 
     /// `bash` does not block the turn on a long command: past 3s the child is
