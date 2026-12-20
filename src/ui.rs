@@ -3436,6 +3436,18 @@ fn write_stdout(bytes: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
+/// Give the terminal back from outside the screen's own loop: a signal ends
+/// the process without running `close`, and a terminal left raw with the mouse
+/// still reporting is the shell's next problem. Nothing to do while no screen
+/// is up — a piped run's stdout is the model's text.
+pub fn restore_terminal() {
+    if !crate::text::screen_is_up() {
+        return;
+    }
+    let _ = write_stdout(MOUSE_OFF.as_bytes());
+    ratatui::restore();
+}
+
 /// Stdout that holds a paint until it ends. ratatui's backend flushes after
 /// every cursor move and clear, and a terminal that renders between two of
 /// those writes shows the frame erased; while a paint is open a flush keeps

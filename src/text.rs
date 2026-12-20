@@ -301,6 +301,11 @@ pub fn screen_owns_terminal(owns: bool) {
     SCREEN.store(owns, Ordering::SeqCst);
 }
 
+/// Whether a screen is up, for a caller that must not write when none is.
+pub fn screen_is_up() -> bool {
+    SCREEN.load(Ordering::SeqCst)
+}
+
 /// A write while the screen is up would land between its rows: a rendering
 /// bug, caught here in a debug build and by every harness journey.
 fn no_screen() {

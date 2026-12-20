@@ -675,7 +675,7 @@ mod tests {
     /// session starts a turn from it.
     #[test]
     fn a_waiting_note_comes_out_of_readline() {
-        let _guard = crate::tools::NOTE_LOCK
+        let _guard = crate::tools::TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let (_tx, rx) = mpsc::channel();

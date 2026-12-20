@@ -907,9 +907,11 @@ static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
 /// backlog.
 static NOTES: Mutex<VecDeque<(usize, String)>> = Mutex::new(VecDeque::new());
 
-/// Serializes the tests that read or write the shared notes queue.
+/// Serializes the tests that touch the shared task registry or notes queue:
+/// one that ends the session kills every task, so it must not overlap a test
+/// that is watching its own.
 #[cfg(test)]
-pub(crate) static NOTE_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// The oldest notification waiting, for the prompt to turn into a turn.
 pub(crate) fn take_note() -> Option<String> {
@@ -920,16 +922,25 @@ pub(crate) fn take_note() -> Option<String> {
         .map(|(_, text)| text)
 }
 
-/// A session boundary: its pending notes are dropped and its tasks stop
-/// speaking, so nothing the old session started talks into the new one. The
-/// tasks themselves keep running, as they did before `notify` existed.
-pub(crate) fn forget_notes() {
+/// A session boundary: the old session's tasks are killed and forgotten, and
+/// the notes they had not delivered are dropped, so nothing a session started
+/// outlives it or talks into the next one. The group is killed outright — a
+/// session that is over owes its children no grace — and the child is reaped
+/// here, because the registry was what held it.
+pub(crate) fn end_session() {
     NOTES.lock().unwrap_or_else(PoisonError::into_inner).clear();
     let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
     for task in tasks.iter_mut() {
         task.notify = 0;
         task.notified = true;
+        if task.status.is_none() {
+            let pid = task.child.id() as i32;
+            sandbox::kill_group("-KILL", pid);
+            let _ = task.child.wait();
+            task.reaped.store(true, Ordering::Relaxed);
+        }
     }
+    tasks.clear();
 }
 
 /// Put a note back at the front: a chooser that found one is not the prompt
@@ -1882,6 +1893,7 @@ mod tests {
     /// wrote since the check before it, not the whole log over again.
     #[test]
     fn a_background_task_is_started_checked_and_reported_once() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf one; sleep 1; printf two");
         let first = bg_check(id);
         assert!(first.starts_with(&format!("task {id}: running")), "{first}");
@@ -1902,6 +1914,7 @@ mod tests {
     /// start without repeating a byte the call already showed.
     #[test]
     fn a_long_bash_call_is_handed_to_bg() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let out = execute(
             "bash",
             &json!({ "command": "printf one; sleep 4; printf two" }).to_string(),
@@ -1924,6 +1937,7 @@ mod tests {
 
     #[test]
     fn a_background_task_can_be_killed() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("sleep 30");
         let out = execute(
             "bg",
@@ -1934,11 +1948,56 @@ mod tests {
         assert!(out.starts_with(&format!("task {id}: exit")), "{out}");
     }
 
+    /// A session boundary stops what the old session started: the task's group
+    /// is killed and reaped, its id is forgotten, and the notes it had queued
+    /// are dropped rather than delivered to the next session.
+    #[test]
+    fn a_session_boundary_kills_the_tasks_and_drops_their_notes() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("sleep 30");
+        let pid = {
+            let tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let task = tasks
+                .iter()
+                .find(|task| task.id as u64 == id)
+                .expect("the task that was just started");
+            task.child.id() as i32
+        };
+        deliver_note(id as usize, format!("[bg] task {id}: running (1s)\n"));
+        end_session();
+        assert!(take_note().is_none(), "a note outlived the session");
+        let out = bg_check(id);
+        assert!(out.contains(&format!("no task {id}")), "{out}");
+        // The group is gone, not merely forgotten: a killed task must not keep
+        // writing into the scratch after the session that started it. The
+        // signal lands a moment after `kill` returns, so the check waits.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let alive = std::process::Command::new("kill")
+                .arg("-0")
+                .arg("--")
+                .arg(format!("-{pid}"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "task {id}'s group {pid} outlived the session boundary"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// `notify` delivers the report on its own timer, without the call
     /// blocking, and the notes stop when the task exits or `every` is 0.
     #[test]
     fn notify_delivers_status_notes_until_the_task_ends_or_is_cancelled() {
-        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf one; sleep 2; printf two");
         let out = execute(
             "bg",
@@ -2012,7 +2071,7 @@ mod tests {
     /// A task's exit kicks the model on its own: no `notify` has to be armed.
     #[test]
     fn a_task_kicks_the_model_when_it_ends_without_notify() {
-        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf one; sleep 1; printf two");
         let start = Instant::now();
         let deadline = start + Duration::from_secs(5);
@@ -2040,7 +2099,7 @@ mod tests {
     /// not send a second one.
     #[test]
     fn a_check_that_reports_the_exit_suppresses_the_watchers_note() {
-        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf done");
         let out = bg_until(id);
         assert!(out.contains("exit 0"), "{out}");
@@ -2058,7 +2117,7 @@ mod tests {
     /// next tick: an hour-long interval still kicks the model when it ends.
     #[test]
     fn a_task_exit_is_delivered_at_once_even_with_a_long_interval() {
-        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("sleep 1");
         let out = execute(
             "bg",
@@ -2090,6 +2149,7 @@ mod tests {
     /// allowlist reaches it too.
     #[test]
     fn a_background_task_runs_in_the_mode_it_started_in() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let out = execute(
             "bg",
             &json!({ "action": "start", "command": "echo explore" }).to_string(),

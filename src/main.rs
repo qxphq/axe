@@ -18,6 +18,7 @@ mod render;
 mod repl;
 mod sandbox;
 mod sessions;
+mod signals;
 mod skills;
 mod slash;
 mod startup;
@@ -154,21 +155,38 @@ fn main() {
         }
         Cli::Run { .. } => {}
     }
+    // A signal ends the process without unwinding, so the cleanup below is
+    // the signal thread's too: the terminal goes back first, or the shell
+    // that follows a raw one is unusable.
+    signals::install(|sig| {
+        ui::restore_terminal();
+        reap();
+        std::process::exit(128 + sig);
+    });
     let result = startup::run(asked.start());
-    // MCP servers are ours: nothing outlives the session that started it. They
-    // go first — a server still alive has the scratch in its write rules and
-    // could put a file back under it.
-    mcp::shutdown();
-    // A background task's group goes next: its output lives in the scratch the
-    // line below removes.
-    tools::cleanup();
-    // The scratch directory is the one thing a session creates outside the
-    // terminal; a static's `Drop` never runs, so this is the hook.
-    sandbox::cleanup();
+    reap();
     if let Err(e) = result {
         crate::text::warn(&e);
         std::process::exit(1);
     }
+}
+
+/// The exit chain, whichever way the process ends: MCP servers are ours and
+/// nothing outlives the session that started it, so they go first — a server
+/// still alive has the scratch in its write rules and could put a file back
+/// under it. A background task's group goes next, because its output lives in
+/// the scratch the last line removes; the scratch is the one thing a session
+/// creates outside the terminal, and a static's `Drop` never runs. It runs
+/// once: a signal that arrives while the session is already ending must not
+/// signal a group id the system has recycled.
+fn reap() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    mcp::shutdown();
+    tools::cleanup();
+    sandbox::cleanup();
 }
 
 /// One tool-less completion for `/compact`. The summary is text, not a turn.
@@ -248,6 +266,13 @@ fn request_body(
     body
 }
 
+/// A title request in flight, and the way to stop it: a session switch ends
+/// the session it names, and the answer would be the wrong session's.
+struct Naming {
+    rx: Receiver<Option<(String, String)>>,
+    cancel: Arc<http::Cancel>,
+}
+
 /// The conversation as one plain-text transcript for the summarizing request.
 /// API messages would carry `tool_calls` without the `tools` array that defines
 /// them, which a strict provider refuses; text cannot. The oldest messages go
@@ -262,10 +287,10 @@ fn title_request(
     level: Option<&str>,
     user: &str,
     assistant: &str,
+    cancel: &http::Cancel,
 ) -> Option<String> {
     let messages = summary::naming_messages(user, assistant);
     let extra = tool_less_extra(provider, shape, level, 0.3);
-    let cancel = http::Cancel::new();
     api::stream_chat(
         &provider.ep,
         provider.key.as_deref(),
@@ -274,7 +299,7 @@ fn title_request(
         &messages,
         &json!([]),
         Some(&extra),
-        &cancel,
+        cancel,
         |_| {},
         |_| {},
     )
@@ -329,7 +354,7 @@ struct Session {
     /// The ids a piped `/sessions` listing numbered, for `/sessions N`.
     picks: Vec<String>,
     /// A background title request, when one is in flight.
-    naming: Option<Receiver<Option<(String, String)>>>,
+    naming: Option<Naming>,
     /// A user-facing warning to render at the next safe point.
     warning: Option<String>,
     /// The skills discovered at startup; the catalogue is in the prompt.
@@ -1074,6 +1099,16 @@ impl Session {
         }
     }
 
+    /// What the session being left owns beyond its history: its title request
+    /// stops, and its background tasks are killed with it, so nothing the old
+    /// session started outlives it or talks into the next one.
+    fn leave_session(&mut self) {
+        if let Some(naming) = self.naming.take() {
+            naming.cancel.cancel();
+        }
+        tools::end_session();
+    }
+
     /// The provider's affinity token follows the conversation. A resumed
     /// session must keep its own, or the provider starts a cold one. The body
     /// field a provider routes its cache by carries the same id.
@@ -1125,11 +1160,11 @@ impl Session {
         // The session being left is closed like `/new` closes it: a title the
         // model never gave falls back to its first request.
         self.finalize_session();
+        self.leave_session();
 
         self.messages.restart(self.mode, sandbox_note(), messages);
         self.sid = id.to_string();
         self.store = Some(store);
-        self.naming = None;
         self.forget_count();
         self.set_session_header();
 
@@ -1239,13 +1274,12 @@ impl Session {
         if let Some(dir) = dir {
             self.store = Some(Store::fresh(dir, &sid));
         }
+        self.leave_session();
         self.messages.restart(self.mode, sandbox_note(), Vec::new());
         self.sid = sid;
-        self.naming = None;
         self.picks.clear();
         self.forget_count();
         self.set_session_header();
-        tools::forget_notes();
         if let Some(screen) = screen {
             screen.reset();
             screen.set_info(self.info());
@@ -1284,6 +1318,8 @@ impl Session {
         let shape = self.shape.clone();
         let fallback = sessions::fallback(self.messages.conversation());
         let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(http::Cancel::new());
+        let request_cancel = Arc::clone(&cancel);
         thread::spawn(move || {
             let named = title_request(
                 &provider,
@@ -1292,19 +1328,20 @@ impl Session {
                 level.as_deref(),
                 &user,
                 &assistant,
+                &request_cancel,
             )
             .as_deref()
             .and_then(summary::parse_naming)
             .unwrap_or(fallback);
             let _ = tx.send(Some(named));
         });
-        self.naming = Some(rx);
+        self.naming = Some(Naming { rx, cancel });
     }
 
     /// Apply a finished background title, if one is ready. A title is metadata;
     /// waiting for the next key is enough and never blocks the prompt.
     fn poll_naming(&mut self, mut screen: Option<&mut ui::Screen>) {
-        let Some(received) = self.naming.as_ref().map(|rx| rx.try_recv()) else {
+        let Some(received) = self.naming.as_ref().map(|naming| naming.rx.try_recv()) else {
             return;
         };
         match received {
@@ -4480,7 +4517,16 @@ mod tests {
             ep: server.ep.clone(),
             ..test_provider()
         };
-        let text = title_request(&provider, "m", None, None, "the request", "the answer").unwrap();
+        let text = title_request(
+            &provider,
+            "m",
+            None,
+            None,
+            "the request",
+            "the answer",
+            &http::Cancel::new(),
+        )
+        .unwrap();
         assert_eq!(
             summary::parse_naming(&text),
             Some(("A short title".to_string(), "One sentence.".to_string()))
@@ -4499,7 +4545,10 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Some(("Named".to_string(), "Summary".to_string())))
             .unwrap();
-        session.naming = Some(rx);
+        session.naming = Some(Naming {
+            rx,
+            cancel: Arc::new(http::Cancel::new()),
+        });
         let mut screen = ui::Screen::test_screen(60, 20);
         session.poll_naming(Some(&mut screen));
         let meta = session.store.as_ref().unwrap().meta.as_ref().unwrap();
@@ -4512,13 +4561,19 @@ mod tests {
         // A thread that answered nothing ends the wait.
         let (tx, rx) = mpsc::channel();
         tx.send(None).unwrap();
-        session.naming = Some(rx);
+        session.naming = Some(Naming {
+            rx,
+            cancel: Arc::new(http::Cancel::new()),
+        });
         session.poll_naming(None);
         assert!(session.naming.is_none());
         // So does one that died.
         let (tx, rx) = mpsc::channel::<Option<(String, String)>>();
         drop(tx);
-        session.naming = Some(rx);
+        session.naming = Some(Naming {
+            rx,
+            cancel: Arc::new(http::Cancel::new()),
+        });
         session.poll_naming(None);
         assert!(session.naming.is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -4918,6 +4973,87 @@ mod tests {
             session.resume("abc123", None).unwrap();
             let left = sessions::Meta::load(&dir, "aaa111").unwrap();
             assert_eq!(left.title, "the left one");
+        });
+    }
+
+    /// A session switch stops the title request the old session left in
+    /// flight: its answer would name a session that is over. `/new` and a
+    /// resume are both that boundary.
+    #[test]
+    fn a_session_switch_cancels_the_title_request_it_leaves() {
+        crate::state::testenv::home("main-naming-cancel", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let dir = sessions::dir(&cwd).unwrap();
+            stored_session(&dir, "abc123", "the other", "earlier words");
+            let mut session = bare_session();
+            session.state.cwd = cwd.clone();
+            session.store = Some(Store::fresh(dir.clone(), "aaa111"));
+            let (_tx, rx) = mpsc::channel::<Option<(String, String)>>();
+            let cancel = Arc::new(http::Cancel::new());
+            session.naming = Some(Naming {
+                rx,
+                cancel: Arc::clone(&cancel),
+            });
+            session.new_session(None);
+            assert!(session.naming.is_none(), "the wait ended");
+            assert!(cancel.cancelled(), "the request was not stopped");
+            let (_tx, rx) = mpsc::channel::<Option<(String, String)>>();
+            let cancel = Arc::new(http::Cancel::new());
+            session.naming = Some(Naming {
+                rx,
+                cancel: Arc::clone(&cancel),
+            });
+            session.resume("abc123", None).unwrap();
+            assert!(session.naming.is_none(), "the wait ended");
+            assert!(cancel.cancelled(), "the request was not stopped");
+        });
+    }
+
+    /// A session switch kills the background tasks the old session left
+    /// running, and forgets their ids: a task dies with the session that
+    /// started it, and `/new` and a resume are both that boundary.
+    #[test]
+    fn a_session_switch_kills_the_tasks_the_old_one_left() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        crate::state::testenv::home("main-bg-boundary", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let dir = sessions::dir(&cwd).unwrap();
+            stored_session(&dir, "abc123", "the other", "earlier words");
+            let mut session = bare_session();
+            session.state.cwd = cwd.clone();
+            session.store = Some(Store::fresh(dir.clone(), "aaa111"));
+            let start = || {
+                let out = tools::execute(
+                    "bg",
+                    &json!({ "action": "start", "command": "sleep 30" }).to_string(),
+                    &http::Cancel::new(),
+                    tools::Mode::Normal,
+                );
+                out.strip_prefix("task ")
+                    .and_then(|rest| rest.split(':').next())
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .unwrap_or_else(|| panic!("{out}"))
+            };
+            let check = |id: u64| {
+                tools::execute(
+                    "bg",
+                    &json!({ "action": "check", "id": id }).to_string(),
+                    &http::Cancel::new(),
+                    tools::Mode::Normal,
+                )
+            };
+            let id = start();
+            session.new_session(None);
+            let out = check(id);
+            assert!(out.contains(&format!("no task {id}")), "{out}");
+            let id = start();
+            session.resume("abc123", None).unwrap();
+            let out = check(id);
+            assert!(out.contains(&format!("no task {id}")), "{out}");
         });
     }
 

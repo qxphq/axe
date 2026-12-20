@@ -1,6 +1,6 @@
 [package]
 name = "axe"
-version = "0.52.0"
+version = "0.53.0"
 edition = "2021"
 
 [dependencies]
@@ -15,11 +15,9 @@ unicode-width = "0.2"
 # CommonMark with GFM tables and strikethrough. Without default features it is
 # the parser alone: no HTML writer, no CLI.
 pulldown-cmark = { version = "0.13", default-features = false }
-
-# Landlock and seccomp are syscalls, and std exposes neither. Already in the
-# lock file through rustls, so this adds no download; Linux-only, because the
-# macOS side needs nothing below std.
-[target.'cfg(target_os = "linux")'.dependencies]
+# Landlock and seccomp are syscalls, and std exposes neither; a signal handler
+# and the pipe it wakes are the same kind of thing on both platforms. Already
+# in the lock file through rustls, so this adds no download.
 libc = "0.2"
 
 # axe waits on the network and the terminal, not the CPU, so the release build
