@@ -9,7 +9,7 @@ invariants a change must not break.
 1. **Dependencies are debt.** Prefer `std`; a crate must be strictly necessary and
    widely maintained. Current: `serde_json`, `rustls`, `webpki-roots`, `ratatui`
    (crossterm backend), `unicode-width`, `pulldown-cmark` (no default
-   features), and `libc` on Linux. Crypto, terminal geometry and markdown
+   features), and `libc`. Crypto, terminal geometry and markdown
    parsing are not hand-rolled; compression is the host's `gzip`, never a
    crate.
 2. **No speculative features.** Add a thing when its absence hurts. No alt-screen,
@@ -17,7 +17,7 @@ invariants a change must not break.
    insufficient. MCP servers are the one addition on that list: they are the
    only way to give the model a capability axe will never build in, and they
    are additive — no built-in tool moves behind one. One feature per change.
-3. **Small surface.** Twenty-five modules; a new module needs a separate concern,
+3. **Small surface.** Twenty-six modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
    SSE only. Express differences as config (`base_url`, `models_url`,
@@ -310,17 +310,20 @@ invariants a change must not break.
   body continues from.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
   task registry (a task is a child the turn does not wait for — `bg start`, or
-  a `bash` call still running after 3s — confined when it starts and killed
-  with the session), `about`,
+  a `bash` call still running after 3s — confined when it starts, and killed
+  with the session: at a boundary, `end_session`, and at exit, `cleanup`), `about`,
   and `Mode`: the tool set a session runs with, and the note and denial that
   announce it.
 - `web.rs` — `fetch`/`web_search`: host guard, HTML tokenizer, sanitizer,
   Brave/DuckDuckGo parsers, paging.
 - `skills.rs` — Agent Skills discovery, the frontmatter subset, the catalogue,
   and the body read on `/skill:` activation.
-- `sandbox.rs` — the only `unsafe`: seccomp, Landlock, Seatbelt, exec allowlist,
+- `sandbox.rs` — `unsafe` syscalls: seccomp, Landlock, Seatbelt, exec allowlist,
   and the two directories explore mode may write: the session's scratch and the
   project's plan. The write-only ruleset an MCP server gets is built here too.
+- `signals.rs` — the other `unsafe`: SIGINT, SIGTERM and SIGHUP write one byte
+  to a self-pipe, and the thread it wakes runs the exit chain and dies with
+  `128 + signal`, because a signal does not unwind.
 - `mcp.rs` — MCP servers: the two config files and their merge, the project
   file's approval record, both transports (a process with its reader thread, or
   streamable HTTP with session ids and SSE), the headers a remote request
@@ -422,6 +425,13 @@ invariants a change must not break.
   the newest 500, the same `0600`, and `mcp-trust.json`, the approved project
   MCP files by path and content hash. A blank, a leading space and a repeat of
   the newest are not steps.
+- A session boundary is `/new`, a resume and the process's exit alike: the
+  session's `bg` tasks are killed and forgotten (`tools::end_session`), their
+  undelivered notes dropped, and the title request in flight cancelled, so
+  nothing a session started outlives it or talks into the next one. The exit
+  chain — MCP servers, then task groups, then the scratch — is `main::reap`,
+  run once however the process ends, so a signal that lands while the session
+  is already ending does not signal a group id the system recycled.
 - The model reads the line as it was committed: `parse_command` matches the
   trimmed form, so a command is typed with spaces around it, but the message it
   hands over is the bytes the transcript echoed. A line of nothing but spaces is

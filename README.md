@@ -580,7 +580,10 @@ seconds adds progress notes in between, at most 15 minutes apart; `every` 0
 turns them off, and they end with the task. The task has no timeout, and at
 64 MiB of output it is killed. The confinement is `bash`'s, applied when the
 task starts — a later mode flip does not narrow a process — and a task still
-running when the session ends is killed with it. In the transcript a call reads
+running when the session ends is killed with it: `/new`, a resume and `/exit`
+alike, and SIGINT, SIGTERM and SIGHUP run the same cleanup, so an MCP server,
+a background task and the scratch directory go even when axe is killed rather
+than left. In the transcript a call reads
 `◷ bg check 1 ✓` and, dim on the row under it, the status the poll reported
 (`task 1: running (12s)`): the task's output is the model's, not the transcript's.
 
