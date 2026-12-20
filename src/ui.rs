@@ -2586,7 +2586,10 @@ impl Screen {
             .map(|menu| menu.collapse_on_type)
             .unwrap_or(false)
         {
+            // `clear_menu` paints the shrink, which settles the dirty flag;
+            // the character that follows is a change of its own.
             self.clear_menu(false);
+            self.dirty = true;
         }
         self.ed.insert_char(c);
     }
@@ -2612,6 +2615,7 @@ impl Screen {
             .unwrap_or(false)
         {
             self.clear_menu(false);
+            self.dirty = true;
         }
         self.ed.insert_text(&text);
     }
@@ -4672,6 +4676,26 @@ mod tests {
         screen.set_menu("Sessions", vec!["one".into()], false);
         screen.insert_text("x");
         assert!(screen.menu.is_some());
+    }
+
+    #[test]
+    fn the_first_key_that_drops_the_startup_chooser_is_painted() {
+        let mut screen = Screen::test_screen(40, 12);
+        screen.set_menu("Resume", vec!["one".into()], true);
+        screen.apply_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert_eq!(screen.ed.buf, "/");
+        assert!(
+            screen.is_dirty(),
+            "the character after the drop is a change"
+        );
+        screen.repaint();
+        let text: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("│ / "), "{text}");
     }
 
     #[test]
