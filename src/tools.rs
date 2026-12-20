@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ const BASH: Spec = Spec {
 
 const BG: Spec = Spec {
     name: "bg",
-    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it, `notify` delivers the status and new output to you every `every` seconds without blocking the turn (0 cancels; capped at 15 minutes; stops when the task exits, whose exit is delivered at once). Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. When a task ends, its exit status and the output written since the last report are delivered to you as a note on their own — no poll needed; `notify` adds progress notes every `every` seconds while it runs (0 cancels; capped at 15 minutes). Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
     parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill","notify"],"description":"start a task, check a task, kill a task, or schedule status notifications for a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill, notify)"},"every":{"type":"integer","description":"Seconds between notifications; 0 turns them off (notify)"}},"required":["action"]}"#,
 };
 
@@ -889,10 +889,13 @@ struct Task {
     /// Whether the task runs under explore mode's confinement, so a refused
     /// write is reported with the rule it broke, as `bash` does.
     explore: bool,
-    /// Seconds between `notify` deliveries; 0 is off.
-    notify: Arc<AtomicU64>,
-    /// Whether the notification thread for this task is running.
-    watching: bool,
+    /// Seconds between `notify` progress notes; 0 is off.
+    notify: u64,
+    /// When the next progress note is due.
+    notify_at: Option<Instant>,
+    /// Whether the task's exit has already been reported to the session: a
+    /// check or a kill that rendered it suppresses the watcher's own note.
+    notified: bool,
 }
 
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
@@ -918,13 +921,14 @@ pub(crate) fn take_note() -> Option<String> {
 }
 
 /// A session boundary: its pending notes are dropped and its tasks stop
-/// notifying, so nothing the old session started speaks into the new one.
-/// The tasks themselves keep running, as they did before `notify` existed.
+/// speaking, so nothing the old session started talks into the new one. The
+/// tasks themselves keep running, as they did before `notify` existed.
 pub(crate) fn forget_notes() {
     NOTES.lock().unwrap_or_else(PoisonError::into_inner).clear();
-    let tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
-    for task in tasks.iter() {
-        task.notify.store(0, Ordering::Relaxed);
+    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    for task in tasks.iter_mut() {
+        task.notify = 0;
+        task.notified = true;
     }
 }
 
@@ -1001,24 +1005,56 @@ fn register_task(
 ) -> usize {
     let too_big = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(AtomicBool::new(false));
+    let id = NEXT_TASK.fetch_add(1, Ordering::Relaxed);
     {
         let too_big = Arc::clone(&too_big);
-        let reaped = Arc::clone(&reaped);
         let pid = child.id() as i32;
         let (out_path, err_path) = (out.path.clone(), err.path.clone());
-        thread::spawn(move || {
-            while !reaped.load(Ordering::Relaxed) {
-                if file_size(&out_path) + file_size(&err_path) > BASH_OUTPUT_CAP {
-                    sandbox::kill_group("-KILL", pid);
-                    too_big.store(true, Ordering::Relaxed);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(250));
+            let (note, done) = {
+                let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
                     return;
+                };
+                reap(task);
+                if task.status.is_some() {
+                    // The child is over: one exit report, subscribed or not.
+                    // A check or a kill that already rendered it set `notified`.
+                    if task.notified {
+                        return;
+                    }
+                    task.notified = true;
+                    // A preview: a check that follows the note still gets the
+                    // whole output, so the exit is never lost to the note.
+                    (Some(report(task, false)), true)
+                } else {
+                    // A task the model never checks must still not fill the
+                    // disk: the cap is watched, not only measured on demand.
+                    if !too_big.load(Ordering::Relaxed)
+                        && file_size(&out_path) + file_size(&err_path) > BASH_OUTPUT_CAP
+                    {
+                        sandbox::kill_group("-KILL", pid);
+                        too_big.store(true, Ordering::Relaxed);
+                    }
+                    let due =
+                        task.notify > 0 && task.notify_at.is_some_and(|at| Instant::now() >= at);
+                    let note = due.then(|| {
+                        task.notify_at = Some(Instant::now() + Duration::from_secs(task.notify));
+                        bg_report(task)
+                    });
+                    (note, false)
                 }
-                thread::sleep(Duration::from_millis(250));
+            };
+            if let Some(report) = note {
+                deliver_note(id, format!("[bg] {report}"));
+            }
+            if done {
+                return;
             }
         });
     }
 
-    let id = NEXT_TASK.fetch_add(1, Ordering::Relaxed);
     TASKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1034,8 +1070,9 @@ fn register_task(
             too_big,
             reaped,
             explore,
-            notify: Arc::new(AtomicU64::new(0)),
-            watching: false,
+            notify: 0,
+            notify_at: None,
+            notified: false,
         });
     id
 }
@@ -1087,71 +1124,12 @@ fn bg_notify(args: &Value) -> String {
     if task.status.is_some() {
         return bg_report(task);
     }
-    task.notify.store(every, Ordering::Relaxed);
-    if every > 0 && !task.watching {
-        task.watching = true;
-        let watch = Arc::clone(&task.notify);
-        let task_id = task.id;
-        thread::spawn(move || watch_notifications(task_id, watch));
-    }
+    task.notify = every;
+    task.notify_at = (every > 0).then(|| Instant::now() + Duration::from_secs(every));
     if every == 0 {
         format!("task {id}: notifications off\n")
     } else {
         format!("task {id}: notifying every {every}s\n")
-    }
-}
-
-/// Deliver a note for the task every interval its `notify` says, until it is
-/// turned off, the task exits or the registry loses it. An exit is a report of
-/// its own and goes out as soon as it is seen, not at the next tick; the report
-/// is the one `check` renders, so its offsets advance and nothing is handed
-/// over twice.
-fn watch_notifications(id: usize, every: Arc<AtomicU64>) {
-    let mut armed = every.load(Ordering::Relaxed);
-    let mut next = Instant::now() + Duration::from_secs(armed.max(1));
-    loop {
-        thread::sleep(Duration::from_millis(250));
-        let secs = every.load(Ordering::Relaxed);
-        // A new interval counts from now, so changing it takes effect at once
-        // rather than after the old one's wait.
-        if secs != armed {
-            armed = secs;
-            if secs > 0 {
-                next = Instant::now() + Duration::from_secs(secs);
-            }
-        }
-        if secs == 0 {
-            let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
-            match tasks.iter_mut().find(|task| task.id == id) {
-                // Re-armed while the thread was stopping: keep watching.
-                Some(task) if task.notify.load(Ordering::Relaxed) > 0 => continue,
-                Some(task) => {
-                    task.watching = false;
-                    return;
-                }
-                None => return,
-            }
-        }
-        let due = Instant::now() >= next;
-        let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
-            return;
-        };
-        reap(task);
-        let done = task.status.is_some();
-        if !done && !due {
-            continue;
-        }
-        let report = bg_report(task);
-        if done {
-            task.watching = false;
-        }
-        drop(tasks);
-        deliver_note(id, format!("[bg] {report}"));
-        if done {
-            return;
-        }
-        next = Instant::now() + Duration::from_secs(secs);
     }
 }
 
@@ -1187,10 +1165,21 @@ fn reap(task: &mut Task) {
 }
 
 /// Reap the child if it is over, then render what the model has not seen yet.
+/// A rendered exit counts as reported: the watcher's own note is for a task
+/// nobody asked about.
 fn bg_report(task: &mut Task) -> String {
     reap(task);
-    let stdout = since(&mut task.out.file, &mut task.out_at);
-    let stderr = since(&mut task.err.file, &mut task.err_at);
+    if task.status.is_some() {
+        task.notified = true;
+    }
+    report(task, true)
+}
+
+/// The report's text; `advance` moves the offsets past what it handed over, so
+/// the next report continues where this one stopped.
+fn report(task: &mut Task, advance: bool) -> String {
+    let stdout = since(&mut task.out.file, &mut task.out_at, advance);
+    let stderr = since(&mut task.err.file, &mut task.err_at, advance);
     let refused = task.explore && denied(&stderr);
     let quiet = stdout.is_empty() && stderr.is_empty();
     let span = format!("{}s", task.started.elapsed().as_secs());
@@ -1226,7 +1215,7 @@ fn bg_report(task: &mut Task) -> String {
 
 /// The capture's bytes past `at`, at most one read's worth; `at` moves to the
 /// end of what was handed over, so a check never repeats the check before it.
-fn since(file: &mut File, at: &mut u64) -> String {
+fn since(file: &mut File, at: &mut u64, advance: bool) -> String {
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     if len <= *at {
         return String::new();
@@ -1237,7 +1226,9 @@ fn since(file: &mut File, at: &mut u64) -> String {
         return String::new();
     }
     let read = file.take(want).read_to_end(&mut bytes).unwrap_or(0) as u64;
-    *at += read;
+    if advance {
+        *at += read;
+    }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -1960,8 +1951,9 @@ mod tests {
         let mut all = String::new();
         while Instant::now() < deadline && !all.contains("exit 0") {
             if let Some(note) = take_note() {
-                assert!(note.starts_with("[bg] "), "{note}");
-                all.push_str(&note);
+                if note.starts_with(&format!("[bg] task {id}:")) {
+                    all.push_str(&note);
+                }
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -2015,6 +2007,51 @@ mod tests {
             Mode::Normal,
         );
         assert!(out.contains("missing \"every\""), "{out}");
+    }
+
+    /// A task's exit kicks the model on its own: no `notify` has to be armed.
+    #[test]
+    fn a_task_kicks_the_model_when_it_ends_without_notify() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("printf one; sleep 1; printf two");
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(5);
+        let mut note = None;
+        while Instant::now() < deadline {
+            if let Some(found) = take_note() {
+                if found.starts_with(&format!("[bg] task {id}:")) {
+                    note = Some(found);
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let note = note.expect("the exit note");
+        assert!(note.contains("exit 0"), "{note}");
+        assert!(note.contains("two"), "{note}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A check that already rendered the exit is the report: the watcher does
+    /// not send a second one.
+    #[test]
+    fn a_check_that_reports_the_exit_suppresses_the_watchers_note() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("printf done");
+        let out = bg_until(id);
+        assert!(out.contains("exit 0"), "{out}");
+        thread::sleep(Duration::from_millis(1000));
+        let stray: Vec<String> = std::iter::from_fn(take_note).collect();
+        assert!(
+            !stray
+                .iter()
+                .any(|note| note.starts_with(&format!("[bg] task {id}:"))),
+            "{stray:?}"
+        );
     }
 
     /// A task that returns is reported as soon as its exit is seen, not at the
