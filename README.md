@@ -572,7 +572,9 @@ where a build failed, and re-running the command that wrote it may not be safe.
 the task's status and the output written since the last report are delivered
 to the session as a note the model reads as a user message (`[bg] …`) —
 starting a turn when the prompt is idle, waiting for the turn to end when one
-runs — and the notes stop when the task exits or `every` is 0. A note is
+runs — and the notes stop when the task exits or `every` is 0. `every` is
+capped at 15 minutes, and the task's exit is reported as soon as it is seen,
+not at the next interval. A note is
 recorded in the session like the user message it is; the task it reports on
 dies with the session. The task
 has no timeout, and at 64 MiB

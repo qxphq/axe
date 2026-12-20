@@ -57,7 +57,7 @@ const BASH: Spec = Spec {
 
 const BG: Spec = Spec {
     name: "bg",
-    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it, `notify` delivers the status and new output to you every `every` seconds without blocking the turn (0 cancels; stops when the task exits). Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it, `notify` delivers the status and new output to you every `every` seconds without blocking the turn (0 cancels; capped at 15 minutes; stops when the task exits, whose exit is delivered at once). Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
     parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill","notify"],"description":"start a task, check a task, kill a task, or schedule status notifications for a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill, notify)"},"every":{"type":"integer","description":"Seconds between notifications; 0 turns them off (notify)"}},"required":["action"]}"#,
 };
 
@@ -1074,9 +1074,9 @@ fn bg_notify(args: &Value) -> String {
         Err(e) => return e,
     };
     let every = match integer(args, "every") {
-        // A day is already longer than any task lives; a larger interval is
-        // clamped rather than overflowing the timer.
-        Ok(Some(every)) => every.min(86_400),
+        // A progress note more than a quarter hour apart is a stalled watch,
+        // and a huge interval would overflow the timer: clamp both ends.
+        Ok(Some(every)) => every.min(900),
         Ok(None) => return "error: missing \"every\"".to_string(),
         Err(e) => return e,
     };
@@ -2023,12 +2023,13 @@ mod tests {
     fn a_task_exit_is_delivered_at_once_even_with_a_long_interval() {
         let _guard = NOTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("sleep 1");
-        execute(
+        let out = execute(
             "bg",
             &json!({ "action": "notify", "id": id, "every": 3600 }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
+        assert!(out.contains("notifying every 900s"), "{out}");
         let start = Instant::now();
         let deadline = start + Duration::from_secs(5);
         let mut note = None;
