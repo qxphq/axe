@@ -25,6 +25,8 @@ pub(crate) enum Input {
     Menu(usize),
     /// Esc on a chooser.
     Cancel,
+    /// A `bg notify` note the prompt found waiting: a turn starts from it.
+    Note(String),
 }
 
 /// Events from the two producers that never draw: keys, and the turn.
@@ -394,6 +396,9 @@ pub(crate) fn readline(
 ) -> Option<Input> {
     screen.repaint();
     loop {
+        if let Some(note) = crate::tools::take_note() {
+            return Some(Input::Note(note));
+        }
         let event = match rx.recv_timeout(IDLE) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -508,6 +513,10 @@ pub(crate) fn choose(
             }
             Some(Input::Line(line)) => query = line.trim().to_string(),
             Some(Input::Explore) => continue,
+            Some(Input::Note(note)) => {
+                crate::tools::restore_note(note);
+                continue;
+            }
         }
     }
 }
