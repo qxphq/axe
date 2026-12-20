@@ -413,6 +413,7 @@ path with a space in it is not completed.
 | `/new` | start a new session, naming the one it left, clearing the screen, and turning explore mode back on |
 | `/sessions [query]` | browse or search this directory's sessions |
 | `/compact` | summarize the session and continue from the summary |
+| `/compact --at N` | compact on its own once the request passes N tokens (`0` clears it); kept on the session, window or no window |
 | `/skills` | list loaded skills, where they came from, and what the model sees |
 | `/mcp [name]` | the MCP servers: list them, one server's tools, `load`, `add`, `remove`, `forget` |
 | `/provider` | add a provider, or edit or remove one in the config; checked before it is saved; needs a terminal |
@@ -639,8 +640,11 @@ axe: two instances in one directory share the selection last-write-wins, and an
 archive pass skips a body another instance has touched since it was listed.
 
 `/compact` replaces the history with a summary of it, and so does axe on its
-own when the request comes within 16384 tokens of the window: the summary is
-made before the request rather than after the provider refused it. The newest
+own when the request comes within 16384 tokens of the window — or at the token
+count `/compact --at N` set on this session, which replaces the window
+arithmetic and is kept on the session's sidecar until cleared with `--at 0`:
+the summary is made before the request rather than after the provider refused
+it. The newest
 conversation — up to 20000 tokens, cut at a user or assistant message so a tool
 result never loses the call it answers — stays verbatim beside the summary, and
 a history that fits inside that tail is summarized whole. The body is not

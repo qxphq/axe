@@ -407,13 +407,13 @@ invariants a change must not break.
   the body left open — the call was not run, and it says so — and drops a
   result whose call is not there, in memory only: the body stays append-only
   and reading it again gives the same repair, with one warning naming it.
-  Compaction is manual (`/compact`) and
-  automatic when the request comes within `config::COMPACT_RESERVE` of the
-  window; the tail is `config::COMPACT_KEEP` tokens cut at a user or assistant
-  message so a tool result never loses its call, and a history inside the tail
-  is summarized whole. The summary
-  reaches the transcript once, as its own block under the notice that records
-  it; a resume starts from it without printing it again. The system prompt and
+  Compaction is manual (`/compact`) and automatic when the request comes
+  within `config::COMPACT_RESERVE` of the window, or at the token count
+  `/compact --at N` keeps on the session's sidecar (`0` clears it); the tail is
+  `config::COMPACT_KEEP` tokens cut at a user or assistant message so a tool
+  result never loses its call, and a history inside the tail is summarized
+  whole. The summary reaches the transcript once, as its own block under the
+  notice that records it; a resume starts from it without printing it again. The system prompt and
   mode notes are never logged; resume rebuilds them. A title and summary are
   generated once, after the first answer; failing that, the first request
   stands in. The project directory also holds `plan/`, the one writable path

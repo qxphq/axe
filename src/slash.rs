@@ -70,6 +70,7 @@ pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
         "/mcp" => mcp_words(base, snap),
         "/model" => scope_words(base, &snap.models),
         "/thinking" => scope_words(base, &snap.thinking),
+        "/compact" => compact_words(base),
         _ => Vec::new(),
     };
     let head = if base.is_empty() {
@@ -95,6 +96,14 @@ fn scope_words(base: &[&str], values: &[String]) -> Vec<String> {
         values.to_vec()
     } else {
         Vec::new()
+    }
+}
+
+/// `/compact --at N`: the flag comes first; the number is typed, not listed.
+fn compact_words(base: &[&str]) -> Vec<String> {
+    match base {
+        [] => vec!["--at".to_string()],
+        _ => Vec::new(),
     }
 }
 
@@ -250,6 +259,14 @@ mod tests {
         );
         assert_eq!(at("/thinking -g h"), vec!["/thinking -g high"]);
         assert!(at("/thinking high ").is_empty());
+    }
+
+    #[test]
+    fn compact_offers_the_flag_and_then_nothing() {
+        assert_eq!(at("/compact "), vec!["/compact --at"]);
+        assert_eq!(at("/compact --"), vec!["/compact --at"]);
+        assert!(at("/compact --at ").is_empty());
+        assert!(at("/compact --at 3").is_empty());
     }
 
     #[test]

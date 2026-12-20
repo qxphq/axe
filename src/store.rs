@@ -121,6 +121,10 @@ pub(crate) struct Store {
     id: String,
     log: Option<sessions::Log>,
     pub(crate) meta: Option<sessions::Meta>,
+    /// The compaction threshold `/compact --at` set before the session had a
+    /// sidecar to keep it in: it reaches the sidecar with the first message,
+    /// so a session that never gets one leaves no file behind.
+    compact_at: Option<u64>,
     pub(crate) naming_tried: bool,
     warned: bool,
     warning: Option<String>,
@@ -133,6 +137,7 @@ impl Store {
             id: id.to_string(),
             log: None,
             meta: None,
+            compact_at: None,
             naming_tried: false,
             warned: false,
             warning: None,
@@ -141,11 +146,13 @@ impl Store {
 
     pub(crate) fn resumed(dir: std::path::PathBuf, meta: sessions::Meta) -> Result<Store, String> {
         let log = sessions::Log::open(&dir, &meta.id)?;
+        let compact_at = meta.compact_at;
         Ok(Store {
             dir,
             id: meta.id.clone(),
             log: Some(log),
             meta: Some(meta),
+            compact_at,
             naming_tried: false,
             warned: false,
             warning: None,
@@ -184,6 +191,7 @@ impl Store {
         // which file is missing; a crash may leave the second, never the first.
         if self.meta.is_none() {
             let mut meta = sessions::Meta::new(&self.id);
+            meta.compact_at = self.compact_at;
             if let Some(summary) = user_summary(message) {
                 meta.summary = summary;
             }
@@ -221,6 +229,27 @@ impl Store {
                 self.warn(format!("session meta: {e}"));
             }
         }
+    }
+
+    /// The session's own compaction threshold, when `/compact --at` set one.
+    pub(crate) fn compact_at(&self) -> Option<u64> {
+        match &self.meta {
+            Some(meta) => meta.compact_at,
+            None => self.compact_at,
+        }
+    }
+
+    /// Set (or clear) it. Before the first message there is no sidecar, and
+    /// this does not make one — a session that never gets a message has
+    /// nothing to compact — so the number waits here and `try_record` writes
+    /// it out with the sidecar the first message creates.
+    pub(crate) fn set_compact_at(&mut self, at: Option<u64>) -> Result<(), String> {
+        self.compact_at = at;
+        let Some(meta) = self.meta.as_mut() else {
+            return Ok(());
+        };
+        meta.compact_at = at;
+        meta.save(&self.dir)
     }
 
     pub(crate) fn set_title(&mut self, title: &str, summary: &str) {
