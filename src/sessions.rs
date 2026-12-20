@@ -38,6 +38,9 @@ pub struct Meta {
     pub summary: String,
     pub messages: u64,
     pub archived: bool,
+    /// The token count at which this session compacts on its own (`/compact
+    /// --at`); `None` follows the model's window.
+    pub compact_at: Option<u64>,
 }
 
 /// `<state>/projects/<key>/sessions`; `None` when there is no state directory.
@@ -80,6 +83,7 @@ impl Meta {
             summary: String::new(),
             messages: 0,
             archived: false,
+            compact_at: None,
         }
     }
 
@@ -104,6 +108,7 @@ impl Meta {
             summary: text("summary"),
             messages: v["messages"].as_u64().unwrap_or(0),
             archived: v["archived"].as_bool().unwrap_or(false),
+            compact_at: v["compact_at"].as_u64(),
         })
     }
 
@@ -120,6 +125,7 @@ impl Meta {
             "summary": self.summary,
             "messages": self.messages,
             "archived": self.archived,
+            "compact_at": self.compact_at,
         });
         let text = serde_json::to_string_pretty(&value)
             .map_err(|e| format!("encode {}: {e}", file.display()))?;

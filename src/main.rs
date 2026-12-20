@@ -429,8 +429,9 @@ enum Command {
     Provider,
     /// A chooser in the interactive run, a numbered list when piped.
     Sessions(Option<String>),
-    /// Replace the history with a summary of itself.
-    Compact,
+    /// Replace the history with a summary of itself; `Some` sets the token
+    /// count the session compacts at instead (0 clears it).
+    Compact(Option<u64>),
     Skills,
     /// `/skill:name request`: the body becomes the user turn.
     Skill(String, String),
@@ -486,7 +487,7 @@ fn parse_command(line: &str) -> Command {
         "/exit" | "/quit" => return Command::Exit,
         "/help" => return Command::Help,
         "/new" => return Command::New,
-        "/compact" => return Command::Compact,
+        "/compact" => return Command::Compact(None),
         "/model" => return Command::Model(None, Scope::Dir),
         "/thinking" => return Command::Thinking(None, Scope::Dir),
         "/thoughts" => return Command::Thoughts,
@@ -496,6 +497,15 @@ fn parse_command(line: &str) -> Command {
         "/sessions" => return Command::Sessions(None),
         "/skills" => return Command::Skills,
         _ => {}
+    }
+    if let Some(rest) = input.strip_prefix("/compact ") {
+        let rest = rest.trim();
+        if let Some(value) = rest.strip_prefix("--at ") {
+            if let Ok(at) = value.trim().parse::<u64>() {
+                return Command::Compact(Some(at));
+            }
+        }
+        return Command::Unknown(input.to_string());
     }
     if let Some(rest) = input.strip_prefix("/model ") {
         let (scope, spec) = scope_arg(rest);
@@ -554,6 +564,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /thoughts          show or hide the model's reasoning\n\
                     /sessions [query]  list, search and resume sessions\n\
                     /compact           replace the history with a summary of itself\n\
+                    /compact --at N    compact on its own at N tokens (0 clears it)\n\
                     /skills            list the skills and where they came from\n\
                     /mcp [name]        list MCP servers or show one; /mcp load <name> starts one\n\
                     /provider          add, edit or remove a provider in the config\n\
@@ -1603,13 +1614,34 @@ impl Session {
     /// is the request about to be sent: it is not in the history yet, so it is
     /// not summarized, but it travels with the request and counts.
     fn over_threshold(&self, line: &str) -> bool {
+        if !self.messages.answered() {
+            return false;
+        }
+        let line = weight(&json!({ "role": "user", "content": line })) / 4;
+        // A threshold the session was given replaces the window arithmetic,
+        // window or no window: the user said where.
+        if let Some(at) = self.compact_at() {
+            return self.used_tokens() + line > at;
+        }
         let Some(window) = self.context() else {
             return false;
         };
         let ceiling = self.providers[self.provider].cfg.max_tokens.unwrap_or(0);
         let reserve = config::COMPACT_RESERVE.max(ceiling).min(window / 2);
-        let line = weight(&json!({ "role": "user", "content": line })) / 4;
-        self.messages.answered() && self.used_tokens() + line + reserve > window
+        self.used_tokens() + line + reserve > window
+    }
+
+    /// The session's own compaction threshold, when `/compact --at` set one.
+    fn compact_at(&self) -> Option<u64> {
+        self.store.as_ref().and_then(|store| store.compact_at())
+    }
+
+    /// Set (or clear) it on the session's sidecar.
+    fn set_compact_at(&mut self, at: Option<u64>) -> Result<(), String> {
+        let Some(store) = self.store.as_mut() else {
+            return Err("no session state to keep the threshold in".to_string());
+        };
+        store.set_compact_at(at)
     }
 
     fn context(&self) -> Option<u64> {
@@ -2362,7 +2394,17 @@ impl Session {
                 }
                 Cmd::Continue
             }
-            Command::Compact => Cmd::Compact,
+            Command::Compact(Some(at)) => {
+                match self.set_compact_at((at > 0).then_some(at)) {
+                    Ok(()) => console.output(&match at {
+                        0 => "◦ compaction threshold cleared\n".to_string(),
+                        at => format!("◦ compaction at {at} tokens\n"),
+                    }),
+                    Err(e) => console.error(&e),
+                }
+                Cmd::Continue
+            }
+            Command::Compact(None) => Cmd::Compact,
             Command::Skills => {
                 console.output(&self.skill_listing());
                 Cmd::Continue
@@ -2953,7 +2995,16 @@ mod tests {
             parse_command("/sessions q"),
             Command::Sessions(Some("q".into()))
         );
-        assert_eq!(parse_command("/compact"), Command::Compact);
+        assert_eq!(parse_command("/compact"), Command::Compact(None));
+        assert_eq!(
+            parse_command("/compact --at 300000"),
+            Command::Compact(Some(300000))
+        );
+        assert_eq!(parse_command("/compact --at 0"), Command::Compact(Some(0)));
+        assert!(matches!(
+            parse_command("/compact --at nope"),
+            Command::Unknown(_)
+        ));
         assert!(slash::COMMANDS.contains(&"/compact"));
         assert_eq!(parse_command("! ls"), Command::Shell("ls".into()));
         assert_eq!(parse_command("!"), Command::Empty);
@@ -3408,6 +3459,7 @@ mod tests {
             summary: String::new(),
             messages: 3,
             archived: true,
+            compact_at: None,
         };
         assert_eq!(session_title(&meta), "Title");
         assert!(session_row(&meta).contains("Title"));
@@ -4272,6 +4324,52 @@ mod tests {
         session.used_bytes = session.messages.bytes();
         assert!(!session.over_threshold("short"));
         assert!(session.over_threshold(&"x".repeat(20_000)));
+    }
+
+    /// `/compact --at N` puts the trigger where the user said, window or not,
+    /// and the number lives on the session's sidecar so a resume reads it.
+    #[test]
+    fn a_session_compacts_at_the_threshold_it_was_given() {
+        let dir = crate::state::testenv::dir("main-compact-at");
+        let server = Server::new(vec![sse(&[
+            r#"{"choices":[{"delta":{"content":"x"}}]}"#,
+            "[DONE]",
+        ])]);
+        let mut session = session_at(&server);
+        session.store = Some(Store::fresh(dir.clone(), "abc123"));
+        session.providers[0].models[0].context = None;
+        // Before any message there is no sidecar to write: the threshold
+        // waits in memory, and a session that never gets a message leaves no
+        // phantom entry behind.
+        session.set_compact_at(Some(300_000)).unwrap();
+        assert!(
+            !dir.join("abc123.json").exists(),
+            "no sidecar before the first message"
+        );
+        assert_eq!(session.compact_at(), Some(300_000));
+        // The first message writes the sidecar, threshold and all.
+        session.record(json!({ "role": "assistant", "content": "an answer" }));
+        let meta = sessions::Meta::load(&dir, "abc123").unwrap();
+        assert_eq!(meta.compact_at, Some(300_000), "the sidecar keeps it");
+        assert!(!session.over_threshold(""), "no window, the line is small");
+        // A window that would trigger the window's own rule does not fire:
+        // the threshold replaces the arithmetic, above it or below it.
+        session.providers[0].models[0].context = Some(100_000);
+        session.used = Some(95_000);
+        session.used_bytes = session.messages.bytes();
+        assert!(
+            !session.over_threshold(""),
+            "--at 300000 is above the window"
+        );
+        session.providers[0].models[0].context = None;
+        session.used = Some(299_999);
+        session.used_bytes = session.messages.bytes();
+        assert!(session.over_threshold(""), "the line crosses 300000");
+        session.set_compact_at(None).unwrap();
+        assert!(!session.over_threshold(""), "back to the window's rule");
+        let meta = sessions::Meta::load(&dir, "abc123").unwrap();
+        assert_eq!(meta.compact_at, None, "the clear is written out too");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `/new`, a resume and a model switch drop the count and the cache hit
