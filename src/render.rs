@@ -20,7 +20,7 @@ pub struct Detail {
 
 /// A style this binary uses for transcript text. Two renderers read it: the
 /// screen's cells, and ANSI escapes when there is no screen.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Paint {
     Plain,
     Dim,
@@ -44,15 +44,10 @@ impl Paint {
         }
     }
 
-    /// The span as ANSI, for the paths that have no screen. `text::ansi` owns
-    /// the codes: this says what the text is, the terminal's names say how it
+    /// The span as ANSI, for a line written to stderr: styled and stripped
+    /// when stderr is a terminal, whatever stdout is. `text::ansi` owns the
+    /// codes: this says what the text is, the terminal's names say how it
     /// looks.
-    pub fn ansi(self, text: &str) -> String {
-        crate::text::ansi(text, self.style())
-    }
-
-    /// The same, for a line written to stderr: styled and stripped when stderr
-    /// is a terminal, whatever stdout is.
     pub fn ansi_err(self, text: &str) -> String {
         crate::text::ansi_err(text, self.style())
     }

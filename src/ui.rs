@@ -1277,6 +1277,14 @@ impl Screen {
         }
     }
 
+    /// What a start said before this screen was up: the logo and its notices,
+    /// the providers as they answered, the first start's own answers. They are
+    /// the transcript's first block, so the words written before the screen
+    /// existed are no longer the alternate screen's to hide.
+    pub fn splash(&mut self, lines: Vec<Line<'static>>) {
+        self.write(lines, Block::Text);
+    }
+
     /// Text this binary produced, not the model's: written as it is, one
     /// transcript line per line. Markdown belongs to the model and the user.
     pub fn output(&mut self, text: &str) {
