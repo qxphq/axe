@@ -7,7 +7,7 @@
 </div>
 
 <p align="center">
-  <strong>A tiny coding agent in Rust: one binary, one line REPL, any OpenAI-compatible server</strong>
+  <strong>A tiny coding agent in Rust: one binary, one terminal REPL, any OpenAI-compatible server</strong>
 </p>
 
 <p align="center">
@@ -38,20 +38,13 @@ compete in features with your shell, your tools or your OS.
 ## Features
 
 - 🪶 **One binary, seven dependencies** — no runtime, no daemon, no Node.
-- 💬 **A scrolling REPL** that draws its own transcript: the wheel scrolls it, a
-  drag selects and copies, and a click opens a call's whole text under its row.
-- 🔌 **Provider-agnostic** — DeepSeek, OpenCode Go, Fireworks or any endpoint
-  you describe, by config only, never by code path.
 - 🧰 **Nine tools** — `read`, `write`, `edit`, `bash`, `bg`, `agent`, `about`,
-  `fetch`, `web_search` — plus whatever [MCP](https://modelcontextprotocol.io)
-  servers you add.
+  `fetch`, `web_search`.
 - 🔒 **Explore mode**, the default: the writing tools are gone, `bash` runs an
   allowlist and is write-confined by Landlock (Linux) or Seatbelt (macOS).
-- 📚 **Instructions and skills** — `AGENTS.md`, `SKILL.md` skills, and a
-  built-in prompt that keeps a stable, cacheable prefix.
+- 📚 **Context** — `AGENTS.md`, skills and MCP, global and project-scoped.
 - 🗂️ **Sessions** — append-only JSONL per directory, searchable, compactive,
   resumable, `0600`.
-- 🔔 **Notifications** — bell or OSC when a long turn ends, inside tmux too.
 
 ## Install
 
@@ -101,8 +94,8 @@ the model and its reasoning level, Shift+Tab flips the mode.
 
 ## Modes
 
-Sessions start in **explore mode** (`read-only`): `write` and `edit` are
-unavailable, `bash` runs only an allowlist of commands and writes only to a
+Sessions start in sandboxed **explore mode** (`read-only`): `write` and `edit` 
+are unavailable, `bash` runs only an allowlist of commands and writes only to a
 scratch directory and the project's `plan/`, and `fetch` / `web_search` are the
 way to read the web. With explore mode off, the writing tools and a full `bash`
 are back and the web tools are refused. `--unsafe` starts off-side, `/new`
@@ -116,14 +109,21 @@ turns it back on.
 
 ## Design
 
-- **The prompt is structure** — cwd, what each mode allows, a short list of
-  rules; tool schemas travel in `tools`, so the prefix stays cacheable.
-- **Tools are dumb** — no `glob`, `grep` or `list`; `bash` with `rg`/`fd` is
-  the answer.
-- **The kernel confines `bash`** — Landlock plus seccomp, or Seatbelt, never a
-  leading-word check.
-- **Dependencies are debt** — `std` first; crypto, terminal geometry and
-  markdown are the only things borrowed, and compression is the host's `gzip`.
+Seven dependencies, no runtime: `serde_json`, `rustls` + `webpki-roots`,
+`ratatui` + `unicode-width`, `pulldown-cmark` and `libc`. Crypto, terminal
+drawing, markdown and syscalls are not hand-rolled; compression is the host's
+`gzip`.
+
+The system prompt states the current working directory, what the current mode
+allows, and a short list of rules. Tool descriptions live in the API's `tools`
+array, so the prefix stays byte-identical between requests and the provider can
+cache it.
+
+The model gets nine tools: `read`, `write`, `edit`, `bash`, `bg`, `agent`,
+`about`, `fetch` and `web_search`, plus MCP servers' own. There is no `glob`,
+`grep` or `list`; `bash` with `rg` and `fd` covers those. Confinement is in the
+kernel, never a leading-word check: Landlock plus seccomp on Linux, Seatbelt on
+macOS.
 
 ## Documentation
 
