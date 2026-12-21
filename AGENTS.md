@@ -82,9 +82,10 @@ invariants a change must not break.
     owner-only, and never from what it parsed: the per-directory state and
     sessions live under
     `~/.local/state/axe/projects/<escaped cwd>/` (respects `XDG_STATE_HOME`).
-    Both input files are parsed strictly: a key they do not define, or a known
-    key of the wrong type, is an error — a typo must never change what a
-    session does in silence. A provider entry shapes its requests from config,
+    Both input files are parsed strictly where it matters: a known key of the
+    wrong type is an error, and so is a literal `api_key`. A key a file does
+    not define is ignored and named by one startup warning, never silently and
+    never fatal — a typo must not change what a session does without a word. A provider entry shapes its requests from config,
     never from a code path: the answer ceiling and the field it travels in
     (`max_tokens`, `max_tokens_field`), the body field a cache-routing session
     id rides in (`session_field`), and retention (`store`).

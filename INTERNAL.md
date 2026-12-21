@@ -62,9 +62,10 @@ stays reachable. An MCP server's tools join the same array as
 
 ## Config
 
-`~/.config/axe/config.json` (`$XDG_CONFIG_HOME/axe/config.json`), read strictly:
-an undefined key, or a known key of the wrong type, is an error naming the file
-and the key. `providers` and a top-level `base_url` are alternatives, not both.
+`~/.config/axe/config.json` (`$XDG_CONFIG_HOME/axe/config.json`), read strictly
+where it matters: a known key of the wrong type is an error naming the file and
+the key, while a key axe does not define is ignored and named once at startup.
+`providers` and a top-level `base_url` are alternatives, not both.
 A provider name cannot be empty or hold `/` or whitespace (it is the first half
 of `provider/id`). Secrets only through `api_key_env`; a literal `api_key` is
 rejected, and a provider whose variable is unset is skipped. axe writes this

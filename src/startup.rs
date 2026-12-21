@@ -43,6 +43,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         first_run()?;
     }
     let cfg = config::load()?;
+    // A key the file carries that axe does not define is ignored, and said out
+    // loud once: a typo that silently changed nothing would read as working.
+    for line in &cfg.unknown {
+        crate::text::warn(&format!("config: {line}"));
+    }
     // `web_search` holds its token rather than the config: read once, like the
     // providers, and never re-read mid-session.
     web::set_brave_key(cfg.search.brave_key.clone());
