@@ -62,13 +62,13 @@ const BG: Spec = Spec {
     parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill","notify"],"description":"start a task, check a task, kill a task, or schedule status notifications for a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill, notify)"},"every":{"type":"integer","description":"Seconds between notifications; 0 turns them off (notify)"}},"required":["action"]}"#,
 };
 
-/// axe's own README, compiled in: the binary describes itself without a
-/// checkout, a cwd, or a file to go stale on the user's disk.
-const README_TEXT: &str = include_str!("../README.md");
+/// axe's manual (`INTERNAL.md`), compiled in: the binary describes itself
+/// without a checkout, a cwd, or a file to go stale on the user's disk.
+const MANUAL_TEXT: &str = include_str!("../INTERNAL.md");
 
 const ABOUT: Spec = Spec {
     name: "about",
-    description: "Return axe's README: tools, modes, keys and commands, config keys, paths, limits, how `bash` is confined. Call it when the user asks anything about axe itself — capabilities, keys, commands, config, paths — instead of guessing.",
+    description: "Return axe's manual: tools, modes, keys and commands, config keys, paths, limits, how `bash` is confined. Call it when the user asks anything about axe itself — capabilities, keys, commands, config, paths — instead of guessing.",
     parameters: r#"{"type":"object","properties":{}}"#,
 };
 
@@ -316,7 +316,7 @@ pub fn execute(name: &str, args: &str, cancel: &Cancel, mode: Mode) -> String {
         "agent" => agent(&args, cancel, mode),
         "bg" => bg(&args, mode),
         // Documentation, no I/O: the same answer in both modes.
-        "about" => README_TEXT.to_string(),
+        "about" => MANUAL_TEXT.to_string(),
         // The catalogue is mode-independent, so a toggle leaves the cached
         // prefix byte-identical; refusing here is what makes it a no-op.
         "write" | "edit" if mode.explore() => {
@@ -1868,9 +1868,9 @@ mod tests {
     }
 
     #[test]
-    fn about_returns_readme_and_unknown_tool_errors() {
+    fn about_returns_the_manual_and_unknown_tool_errors() {
         let cancel = Cancel::new();
-        assert!(execute("about", "{}", &cancel, Mode::Normal).starts_with("# axe"));
+        assert_eq!(execute("about", "{}", &cancel, Mode::Normal), MANUAL_TEXT);
         assert!(execute("nope", "{}", &cancel, Mode::Normal).starts_with("error: unknown tool"));
     }
 

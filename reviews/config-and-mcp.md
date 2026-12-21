@@ -5,7 +5,7 @@ never silently guessed, and an MCP server runs only what the files authorize,
 over the transport the entry named.**
 
 Read first: `AGENTS.md` principles 4, 9–10 and the MCP bullet in Conventions;
-README "Config" and "MCP servers" in full, plus "Trust and security" for the
+INTERNAL.md "Config" and "MCP servers" in full, plus "Trust and security" for the
 `.mcp.json` approval. Then `src/config.rs` in full, `src/mcp.rs` (paths, parse,
 merge, trust, both transports, `definitions`, `call`, `restart`, `/mcp`
 add/remove/forget), `src/startup.rs` (config load and server start), and

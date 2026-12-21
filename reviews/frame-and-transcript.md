@@ -5,7 +5,7 @@ it shows, never touches the transcript or the bottom edge, and after any
 sequence of writes, resizes, chooser entries and mode changes the cursor is
 where the next block belongs.**
 
-Read first: `AGENTS.md` principles 12–14; README "REPL" (the box, the frame,
+Read first: `AGENTS.md` principles 12–14; INTERNAL.md "REPL" (the box, the frame,
 the status row, the chooser, the startup list) and "REPL" keys. Then `ui.rs`
 (`Frame`, `Frame::layout`, `Shown`, `Screen::draw`, `bottom`, `settle`,
 `write`, `flush`, `invalidate`, `repaint`, `clear_menu`, `reset`,

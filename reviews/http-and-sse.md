@@ -5,7 +5,7 @@ and SSE for any OpenAI-compatible provider, never hard-codes a provider, and
 every refusal or truncation is reported instead of being mistaken for a
 reply.**
 
-Read first: `AGENTS.md` principles 4 and 11, README "Config" (both tables),
+Read first: `AGENTS.md` principles 4 and 11, INTERNAL.md "Config" (both tables),
 "Run" (piped), and the provider notes at the end of `AGENTS.md`. Then
 `src/http.rs` in full, `src/api.rs` in full, `src/config.rs` (`ProviderConfig`,
 `parse_provider`), and `mock.py` (which behaviors the fixtures do and do not

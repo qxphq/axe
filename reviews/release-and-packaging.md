@@ -4,7 +4,7 @@ Axe review prompt — one concern: **one version lives in one place, every
 artifact the installer, flake and CI name actually exists, and a clean checkout
 can be built and released on each supported platform.**
 
-Read first: `AGENTS.md` principles 1 and 16; README "Install", "Build", "Run";
+Read first: `AGENTS.md` principles 1 and 16; README.md "Install"; INTERNAL.md "Install", "Run";
 `Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock`, `install.sh`, and
 `.github/workflows/ci.yml` in full.
 
@@ -26,7 +26,7 @@ Verify with depth — follow a release from commit to installed binary:
   nothing irrelevant, platform claims versus the CI matrix (including the
   comment about a nixpkgs platform that errors), and `nix build` from a clean
   checkout. Check a missing `flake.lock`, a `nix flake update`-only change,
-  and a dev shell or check that the README promises but the flake lacks.
+  and a dev shell or check that the INTERNAL.md promises but the flake lacks.
 - CI: `fmt --check`, clippy `-D warnings`, `test --locked`, release build on
   the matrix, the interactive harness job with tmux, and the coverage job with
   `--fail-under-lines 55`. Check the release job needs `test`, its permissions,
@@ -41,9 +41,9 @@ Verify with depth — follow a release from commit to installed binary:
   macOS and Linux; release profile and binary size; no `unsafe` outside
   `sandbox.rs`; a `Cargo.lock` that matches the manifest. Check a clean `cargo
   build --locked` and `cargo install --git ... --locked`.
-- Docs and release agreement: README install URL, repo name, `latest` tag
-  claim, supported platforms and glibc note; the version in `about`/banner;
-  a license or third-party notice the README claims (do not invent one if
+- Docs and release agreement: the install URL and repo name README.md and
+  INTERNAL.md state, the `latest` tag claim, supported platforms and glibc note; the version in `about`/banner;
+  a license or third-party notice either doc claims (do not invent one if
   absent; report a claim without a file as a finding). Check `install.sh`'s
   documented override and the release asset names against what CI uploads.
 - Reproducibility: a build from the same commit does not fetch a floating
@@ -57,6 +57,6 @@ outcome: an install that fails on a supported machine, a release that publishes
 the wrong version, a binary that cannot find a shell tool, or a consumer whose
 lock cannot resolve.
 
-Out of scope: runtime behavior (each concern's brief), the README's product
+Out of scope: runtime behavior (each concern's brief), the INTERNAL.md's product
 claims beyond packaging (see `llm-ergonomics.md`), and dependency choice as
 such unless it breaks a build or a platform.

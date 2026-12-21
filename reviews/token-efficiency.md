@@ -5,7 +5,7 @@ the session needs, keeps the prefix cacheable, and knows what its context holds
 instead of estimating from bytes.**
 
 Read first: `AGENTS.md` principles 4–7 (provider-agnostic, stable prefix, tools
-are dumb), README "Config", "Instructions", "State and sessions", "Tools", "MCP
+are dumb), INTERNAL.md "Config", "Instructions", "State and sessions", "Tools", "MCP
 servers", "REPL"; then `src/prompt.rs`, `src/tools.rs` (`BEHAVIOR`, `SPECS`,
 `definitions`, the truncation constants), `src/skills.rs` (catalogue and caps),
 `src/api.rs` (`chat`, `stream_chat`, `Usage`), `src/turn.rs`
@@ -75,9 +75,9 @@ Verify with depth — measure the bytes and tokens, do not only read:
 - Always-paid sections: the built-in rules and mode paragraph, config
   instructions, the 48 KB `AGENTS.md` cap, the 16 KB skills catalogue (200
   skills), the seven tool schemas plus MCP's 128 tools / 256 KiB schema per
-  server, and the full README returned by `about`. Measure a fresh session in
+  server, and the full INTERNAL.md returned by `about`. Measure a fresh session in
   this repo and one with a configured MCP server. Identify duplication (the
-  README and AGENTS.md restating each other, descriptions repeated in the
+  INTERNAL.md and AGENTS.md restating each other, descriptions repeated in the
   prompt) and any always-paid section that earns no per-turn value.
 - Idiomatic request fields: `stream_options.include_usage`, the `tools` shape,
   tool-call ids, reasoning fields, `max_completion_tokens` versus `max_tokens`,

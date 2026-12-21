@@ -4,7 +4,7 @@ Axe review prompt — one concern: **startup reaches the prompt quickly, a
 keystroke and a streamed chunk cost only what that interaction needs, and
 nothing scales with transcript length or file size without a reason.**
 
-Read first: `AGENTS.md` principles 12–13; README "REPL" (turns in the
+Read first: `AGENTS.md` principles 12–13; INTERNAL.md "REPL" (turns in the
 background, the frame and status); then `src/ui.rs` (`draw`, `paint_above`,
 `settle`, `wrap`, `Screen::write`, `repaint`, `invalidate`), `src/repl.rs` (the
 input thread, `readline`, `pump`, the 100 ms/50 ms waits), `src/markdown.rs`

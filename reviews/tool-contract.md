@@ -4,7 +4,7 @@ Axe review prompt — one concern: **the seven tools' names, descriptions and
 schemas promise exactly what `execute` does, and every refusal, cap and error
 is a result the model can act on.**
 
-Read first: `AGENTS.md` principles 7–8 and 15, README "Tools"; `src/tools.rs`
+Read first: `AGENTS.md` principles 7–8 and 15, INTERNAL.md "Tools"; `src/tools.rs`
 in full (the `Spec` table, `execute`, `read`, `write`, `edit`, `bash`, the
 truncation constants, `Mode`), `src/api.rs` (how the array and tool messages
 are sent), `src/render.rs` (how a call is shown), `src/mcp.rs` (`definitions`,
@@ -31,8 +31,8 @@ Verify with depth — call each tool with the hard arguments:
   ignores SIGTERM, a cancelled command, and a denied command versus a missing
   binary. Check the 30 000-char model cap and the temp file holding the full
   output; check that the marker says how to read the rest.
-- `about`: returns the compiled README byte-for-byte, works with no checkout,
-  and is not silently truncated. Check that the README's claims about tools,
+- `about`: returns the compiled INTERNAL.md byte-for-byte, works with no checkout,
+  and is not silently truncated. Check that the INTERNAL.md's claims about tools,
   limits and paths match the code (the contract itself lives in
   `llm-ergonomics.md`; here verify the tool's result).
 - `fetch` and `web_search`: argument validation, `start`/`chars` bounds,

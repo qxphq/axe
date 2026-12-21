@@ -5,7 +5,7 @@ model asked for, and the messages in a request are the messages the session
 file holds, in the same order, including after a compaction or a resume.**
 
 Read first: `AGENTS.md` principles 6 and 13, and the paragraph "A line typed
-during a turn joins it at the next round boundary" in Conventions; README
+during a turn joins it at the next round boundary" in Conventions; INTERNAL.md
 "State and sessions" (the `/compact` paragraph), "REPL" (turns run in the
 background), "Run" (piped output). Then `src/turn.rs` in full, `src/store.rs`,
 `src/summary.rs` (`tail_start`, `compaction_prompt`, `naming_excerpt`),

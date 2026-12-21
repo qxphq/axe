@@ -148,7 +148,7 @@ impl Cli {
 }
 
 /// `--help`: what the binary does with and without a terminal, and where the
-/// config lives. The manual is `README.md`, which `about` hands the model.
+/// config lives. The manual is `INTERNAL.md`, which `about` hands the model.
 fn usage() -> String {
     format!(
         "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--prompt TEXT] [--no-session] [--version | --help]
@@ -165,7 +165,7 @@ fn usage() -> String {
   --help         print this and exit
 
 config: {}
-commands: /help inside a session; the model reads the README with `about`
+commands: /help inside a session; the model reads the manual with `about`
 ",
         config::path().display()
     )
@@ -682,11 +682,11 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
 
 /// `/help`: the command list, then where the two input files are read from.
 /// The paths are resolved rather than written out, because `XDG_CONFIG_HOME`
-/// moves them; the keys are the README's to describe, not a list here.
+/// moves them; the keys are the manual's to describe, not a list here.
 fn help_text() -> String {
     format!(
         "{HELP}\nconfig: {}\n  \
-         every key is described in the README; the model reads it with `about`\n\
+         every key is described in the manual; the model reads it with `about`\n\
          MCP servers: {} for every directory, <repo>/.mcp.json for one project",
         config::path().display(),
         mcp::global_path().display(),
@@ -3305,13 +3305,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The README ships through `about`, so it is the contract the model reads;
+    /// INTERNAL.md ships through `about`, so it is the contract the model reads;
     /// `/help` is the same list for the session. A command, a config key or a
     /// tool missing from either is a stale contract, not a doc nit — and the two
     /// reviews before this one found exactly that drift with nothing failing.
     #[test]
     fn the_contract_lists_every_command_key_and_tool() {
-        let readme = include_str!("../README.md");
+        let manual = include_str!("../INTERNAL.md");
         let help = help_text();
         // Read under the environment lock: a test that moves HOME could change
         // the path between `help_text` and this line.
@@ -3320,21 +3320,21 @@ mod tests {
         });
         for name in slash::COMMANDS {
             assert!(HELP.contains(name), "{name} is missing from HELP");
-            assert!(readme.contains(name), "{name} is missing from README");
+            assert!(manual.contains(name), "{name} is missing from the manual");
         }
         assert!(help.contains("mcp.json"), "{help}");
         for key in config::TOP_KEYS.iter().chain(config::PROVIDER_KEYS) {
-            assert!(readme.contains(key), "{key} is missing from README");
+            assert!(manual.contains(key), "{key} is missing from the manual");
         }
-        // The seven are the README's tools table: `read(path, …)` and so on.
+        // The nine are the manual's tools table: `read(path, …)` and so on.
         for tool in tools::definitions().as_array().expect("the array") {
             let name = tool["function"]["name"].as_str().expect("a name");
             if name.starts_with("mcp__") {
                 continue;
             }
             assert!(
-                readme.contains(&format!("`{name}(")),
-                "{name} is missing from README"
+                manual.contains(&format!("`{name}(")),
+                "{name} is missing from the manual"
             );
         }
     }
@@ -3484,7 +3484,7 @@ mod tests {
 
     #[test]
     fn help_names_the_keys_and_a_new_directory_is_told_where_to_start() {
-        // The prompt is the only place a user learns these without the README.
+        // The prompt is the only place a user learns these without the manual.
         for needle in ["Tab", "Ctrl+R", "Shift+Tab", "keys"] {
             assert!(HELP.contains(needle), "{needle} missing from HELP");
         }

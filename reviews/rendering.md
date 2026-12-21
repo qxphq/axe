@@ -6,7 +6,7 @@ content, and a streamed answer produces the same transcript as the same text
 delivered at once.**
 
 Read first: `AGENTS.md` principles 5, 7, 13, 14 and the Conventions on
-transcript output, markdown, style and colors; README "REPL" (the box, status,
+transcript output, markdown, style and colors; INTERNAL.md "REPL" (the box, status,
 glyphs and colors) and "Trust and security" (sanitizer). Then `src/markdown.rs`
 in full, `src/render.rs`, `src/text.rs`, and `ui.rs` (`text`, `streamed`,
 `output`, `thought`, `notes`, `error`, `insert`, `wrap`, the `Paint` use).

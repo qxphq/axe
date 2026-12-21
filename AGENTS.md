@@ -50,7 +50,8 @@ invariants a change must not break.
    `mcp__<server>__<tool>`. No `glob`, `grep`, or `list`; `bash` + `rg`/`fd`
    covers them. The built-in nine never become a server: their confinement,
    caps and schemas are axe's.
-   `about` returns the compiled-in `README.md`: documentation, not a code path.
+   `about` returns the compiled-in `INTERNAL.md`, the manual: documentation,
+   not a code path.
    `fetch`/`web_search` are HTTP(S) GET with the body reduced to text and
    labelled untrusted; both are refused outside explore mode. `curl` is on
    explore's allowlist because a command sends what `fetch` cannot. Tool errors
@@ -205,7 +206,7 @@ invariants a change must not break.
     and `--version`; `flake.nix` reads the same file. The `ship` skill bumps it
     per semver (pre-1.0: patch for a fix, minor for a capability, a breaking
     change bumps minor until `1.0.0`), and only when the binary changes: `src/`,
-    `Cargo.toml`/`Cargo.lock`, or `README.md`, which `about` compiles in. A
+    `Cargo.toml`/`Cargo.lock`, or `INTERNAL.md`, which `about` compiles in. A
     harness, CI or doc-only change keeps the version, so it releases nothing.
     No second copy and no generated file — except `src/catalog.txt`, the
     models.dev reasoning snapshot `catalog.py` writes and `catalog.rs` embeds.
@@ -367,8 +368,10 @@ invariants a change must not break.
   shell's colors wherever it runs. A new color is a new `Paint` variant, and it
   has to mean something.
 - Tool names and descriptions are part of the prompt. Change them deliberately.
-- `README.md` is the user-facing contract and the GitHub page. It ships through
-  `about`, so keep it factual and in the same commit as the behavior it describes.
+- `INTERNAL.md` is the contract the model reads: `about` returns it byte for
+  byte, and a test refuses one missing a command, config key or tool. `README.md`
+  is the human page — the GitHub front door, short and pointing at the manual.
+  Both stay factual and in the same commit as the behavior they describe.
 - MCP: a server's tools are read once, when it starts, because tool schemas are
   the cached prefix — a restart is the boundary, and `/mcp` says when a file
   changed. A server starts with the session unless its entry says

@@ -5,7 +5,7 @@ one owns the terminal, and every cross-thread path either queues work or drops
 it deliberately — never races, deadlocks, or paints from the wrong thread.**
 
 Read first: `AGENTS.md` principles 12–13 and the mid-turn queue paragraph in
-Conventions; README "REPL" (turns in the background, queued lines, two-press
+Conventions; INTERNAL.md "REPL" (turns in the background, queued lines, two-press
 interrupt) and "Modes". Then `main.rs` (the two producers, `event`, `key`,
 `send`, `run_interactive`, `run_piped`, the turn spawn), `repl.rs` (`Event`,
 `spawn_input`, the cursor-report filter, `pump`, `readline`, `choose`),

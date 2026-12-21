@@ -4,7 +4,7 @@ Axe review prompt — one concern: **the tests pin the invariants the docs
 promise, the harness covers what unit tests cannot, and the gaps are known
 rather than accidental.**
 
-Read first: `AGENTS.md` "Build and test" and the invariants it protects; README
+Read first: `AGENTS.md` "Build and test" and the invariants it protects; INTERNAL.md
 claims that a test could pin; `.github/workflows/ci.yml`; `harness.py` and
 `mock.py` in full. Then read the tests in each module; if you need a live
 test list, ask the user to run `!cargo test -- --list`, since the build writes
