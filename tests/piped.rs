@@ -158,12 +158,17 @@ fn run(dir: &Path, args: &[&str], input: Option<&str>, envs: &[(&str, PathBuf)])
     }
     let mut child = command.spawn().expect("spawn axe");
     if let Some(input) = input {
-        child
+        // A child that failed before reading (a `-C` directory that is not
+        // there, an argument it refused) has closed its stdin already; the
+        // exit status and stderr carry that failure, not the pipe to it.
+        if let Err(e) = child
             .stdin
             .as_mut()
             .expect("stdin")
             .write_all(input.as_bytes())
-            .expect("write stdin");
+        {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+        }
     }
     drop(child.stdin.take());
     let start = Instant::now();
