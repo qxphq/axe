@@ -395,9 +395,6 @@ struct Session {
     /// (`/explore`). Starts from `cfg.explore_by_default`; the history carries
     /// the note.
     mode: tools::Mode,
-    /// The config's `mouse`: axe takes the mouse and a drag over the
-    /// transcript selects and copies.
-    mouse: bool,
     /// The last round's token count, from the provider. `None` until a turn
     /// reports one: the fill is then estimated from the history.
     used: Option<u64>,
@@ -676,7 +673,10 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     Ctrl+R             search that history\n\
                     Alt+Q              quote the selection into the prompt\n\
                     Shift+Tab          switch explore mode\n\
-                    Esc                close a list; press twice to stop the model\n\
+                    PageUp, PageDown   scroll the transcript a page\n\
+                    Alt+↑ ↓            scroll the transcript a row\n\
+                    Esc                close a list or a row opened in place; \n\
+                                       press twice to stop the model\n\
                     Ctrl+J, Alt+Enter  new line\n\
                     Ctrl+D             end input\n";
 
@@ -723,8 +723,7 @@ impl Session {
     /// One line at a time from a terminal we own. Keys arrive on the channel, so
     /// a turn in flight never blocks the prompt.
     fn run_interactive(mut self) -> Result<(), String> {
-        let mut screen =
-            ui::Screen::new(self.mouse).map_err(|e| format!("cannot take the terminal: {e}"))?;
+        let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
         screen.set_explore(self.mode.explore());
         let menu = Rc::new(RefCell::new(self.snapshot()));
         screen.set_slash_completer({
@@ -2737,7 +2736,7 @@ impl Held {
         queue: &Queue,
         cancel: &http::Cancel,
     ) -> bool {
-        if key.code == KeyCode::Esc && !screen.modal_open() {
+        if key.code == KeyCode::Esc && !screen.detail_open() {
             if self.armed {
                 self.interrupted = true;
                 cancel.cancel();
@@ -3817,7 +3816,6 @@ mod tests {
             shape: None,
             conflicts: Vec::new(),
             mode: tools::Mode::Explore,
-            mouse: false,
             used: None,
             cached: 0,
             used_bytes: 0,
@@ -4815,6 +4813,7 @@ mod tests {
         let subagents = vec![run.record("c1")];
         let mut screen = ui::Screen::test_screen(60, 30);
         session.replay(&mut screen, &subagents);
+        screen.repaint();
         let rows = screen.transcript();
         assert!(
             rows.iter()
@@ -4825,7 +4824,7 @@ mod tests {
             rows.iter().any(|row| row.contains("→ the answer")),
             "{rows:?}"
         );
-        // A click on the row opens the modal, with the trace under its rule.
+        // A click on the row opens it in place, with the trace under its rule.
         // The row is found on the screen the buffer holds, which is where a
         // click lands.
         let width = 60usize;
@@ -4851,12 +4850,12 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             });
         }
-        // What the modal holds — the answer and the trace under a rule — is
+        // What the open row holds — the answer and the trace under a rule — is
         // `render::agent_opens`'s own test; here the record is what reaches
         // the screen, and the click is what opens it.
-        assert!(screen.modal_open(), "the click opened the modal");
+        assert!(screen.detail_open(), "the click opened the row in place");
         let _ = screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(!screen.modal_open());
+        assert!(!screen.detail_open());
     }
 
     #[test]

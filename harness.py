@@ -347,15 +347,13 @@ def parse_size(raw):
         raise SystemExit(f"harness: bad --size {raw!r}, want COLSxROWS")
 
 
-def write_config(root, port, notify=None, mouse=False):
+def write_config(root, port, notify=None):
     cfg = Path(root) / "config" / "axe"
     cfg.mkdir(parents=True, exist_ok=True)
     extra = {}
     if notify:
         # No wait: every turn the harness runs is a long one.
         extra["notify"] = {"via": notify, "after": 0}
-    if mouse:
-        extra["mouse"] = True
     (cfg / "config.json").write_text(
         json.dumps(
             {
@@ -405,14 +403,16 @@ def main():
         description="Run axe against mock.py in a pty and print the screen.",
         epilog=(
             "An argument starting with ! is sent as tmux keys, not as a turn; "
-            "@resize:COLSxROWS resizes the pane like a terminal does."
+            "@resize:COLSxROWS resizes the pane like a terminal does; "
+            "@wheel:up|down:COL:ROW is a wheel notch over that cell."
         ),
     )
     ap.add_argument("turns", nargs="*", metavar="ARG")
     ap.add_argument("--bin", default=str(DEFAULT_BIN), help="axe binary")
     ap.add_argument("--size", default="80x24", metavar="COLSxROWS")
     ap.add_argument("--scroll", type=int, default=200, metavar="N",
-                    help="capture N lines of history above the screen")
+                    help="capture N lines of history above the screen; axe "
+                         "owns the whole screen, so there is none to capture")
     ap.add_argument("--wait", type=float, default=0.4, metavar="SEC",
                     help="quiet time that means idle")
     ap.add_argument("--timeout", type=float, default=30.0, metavar="SEC",
@@ -432,9 +432,6 @@ def main():
                     help="do not allow fetch to reach the fixture server")
     ap.add_argument("--notify", choices=("bell", "osc9", "osc777"),
                     help="set the config's notify.via, with after 0")
-    ap.add_argument("--mouse", action="store_true",
-                    help="set the config's mouse: axe takes the mouse, so a "
-                         "drag over the transcript selects")
     ap.add_argument("--expect-raw", action="append", default=[],
                     metavar="TEXT",
                     help="fail unless the bytes axe wrote contain TEXT "
@@ -486,7 +483,7 @@ def main():
     tmux = Tmux(socket, conf) if args.term == "tmux" else Pyte()
     ok = False
     try:
-        config_home = write_config(work, port, args.notify, args.mouse)
+        config_home = write_config(work, port, args.notify)
         if args.no_config:
             (config_home / "axe" / "config.json").unlink()
         env = {
@@ -521,6 +518,14 @@ def main():
                 extra, mark = buttons[kind]
                 bytes_ = f"\x1b[<{extra};{int(column) + 1};{int(row) + 1}{mark}"
                 tmux.send_bytes(bytes_)
+            elif arg.startswith("@wheel:"):
+                # A wheel notch: buttons 64 and 65 in the SGR encoding, which
+                # carry the cell the pointer was over.
+                kind, column, row = arg[len("@wheel:"):].split(":")
+                button = {"up": 64, "down": 65}[kind]
+                tmux.send_bytes(
+                    f"\x1b[<{button};{int(column) + 1};{int(row) + 1}M"
+                )
             elif arg.startswith("@resize:"):
                 tmux.resize(*parse_size(arg[len("@resize:") :]))
             elif arg.startswith("@buffer:"):

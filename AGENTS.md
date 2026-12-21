@@ -99,8 +99,8 @@ invariants a change must not break.
     `osc777`) — there is no standard, so axe never sends two and never guesses
     the terminal; inside tmux an OSC rides a DCS passthrough, and it goes out
     through `Screen::repaint`, after the frame it reports on.
-    `mouse` is off unless the config turns it on: the reporting that carries a
-    drag also takes the wheel, and the scrollback is the terminal's to scroll.
+    There is no `mouse` key: axe owns the whole screen, so the reporting that
+    carries a drag carries the wheel too, and axe draws the scrolling itself.
     Config `model` is the seed: the selection a directory starts on is its own
     `state.json`, then `<state tree>/default.json` (what `/model -g` and
     `/thinking -g` write), then the config. A thinking level is remembered the
@@ -108,69 +108,54 @@ invariants a change must not break.
     does not configure it.
 11. **Verify against reality.** Test against `mock.py` (chunked SSE, keep-alive,
     session headers). No speculative fixes; reproduce first.
-12. **A scrolling REPL, not a TUI.** No alt-screen: the transcript is
-    scrollback. The only owned region is an inline live frame at the bottom
-    (a blank row, the candidate list or a chooser's header and entries, a blank
-    row, the queued lines and the row that hints at `↑`, a blank row, the
-    wrapped prompt, a blank row, status, a blank row), and it is as tall as
-    what it shows and no taller — `ui::Frame::layout` takes the rows the prompt
-    wrapped to (as many as the terminal can spare, and no more), the queued
-    lines, and the candidates. Its first row is blank whatever it draws, so
-    nothing in the frame touches the transcript; the blank row above an idle
-    prompt is that same row, not a special case.
-    Nothing is written against the bottom edge, and no part of it shares a row
-    with another: one row above the frame is always the transcript's (a frame
-    with nothing above it would scroll itself into scrollback), and a frame
-    too tall for the rest gives up the list and the
-    queue first, then crops the prompt's box, and drops the status only when
-    the blank first row, a prompt row and the status cannot all stand. A chooser is the one part the
+12. **axe owns the screen; the transcript is its own.** The terminal is held
+    in the alternate screen (`Viewport::Fullscreen`) and the mouse reports
+    always: the transcript is a list of rows `ui` keeps, wraps to the width and
+    paints into a viewport above the live frame, and the wheel and PageUp /
+    PageDown / Alt+↑↓ scroll it. The terminal's scrollback is not this
+    session's history — it is given back on exit — and nothing is written
+    above the frame.
+    The frame is the live region at the bottom: a blank row, the candidate
+    list or a chooser's header and entries, a blank row, the queued lines and
+    the row that hints at `↑`, a blank row, the wrapped prompt, a blank row,
+    status, a blank row. It is as tall as what it shows and no taller —
+    `ui::Frame::layout` takes the rows the prompt wrapped to (as many as the
+    terminal can spare, and no more), the queued lines and the candidates —
+    and it gives up the list and the queue first, then crops the prompt's box,
+    and drops the status only when the blank first row, a prompt row and the
+    status cannot all stand. Its first row is blank whatever it draws, so
+    nothing in the frame touches the transcript. A chooser is the one part the
     terminal sizes: its header and entries take the rows, and when it closes
-    without resuming its rows are committed to
-    scrollback — except startup's chooser, whose list vanishes on the first
-    typed key: typing is the choice of a new session. A terminal appends rows
-    at the bottom and cannot take them back, so a frame that shrinks leaves
-    blank rows above it; `slack` counts them and the next block fills them
-    from the top. Everything above is appended, never repainted — except
-    `/new`, which wipes the screen and its scrollback and starts the next
-    session read-only: a session boundary — and, when the config's `mouse` is
-    on, the rows a mouse drag selects, which are repainted reversed and put
-    back plain when the selection goes, and the rows behind a modal, which are
-    dimmed and put back at full strength when it closes.
-    That repaint never changes a row's text and happens inside a paint, before
-    anything that would move the row: a selection lives only while the
-    geometry it was made at does, and a modal only while the rows it dimmed
-    are where it left them.
+    without resuming its rows join the transcript — except startup's chooser,
+    whose list vanishes on the first typed key: typing is the choice of a new
+    session.
+    A transcript row that carries more than it shows opens in place: a click
+    puts its whole text under the row it came from, as rows of the transcript
+    (so it scrolls, selects and reflows with everything else), and a second
+    click or Esc puts it away. There is no modal and no dimmed screen.
+    Everything painted is the transcript, the frame, and the reversed cells of
+    a drag: `/new` clears the transcript and starts the next session read-only.
 13. **One writer, and it paints what is dirty.** While `ui::Screen` owns the
     terminal, only it draws. Every setter and transcript writer marks the screen
     dirty; `Screen::repaint()` paints only then, and the loops call it —
     `readline` on entry, on every key and on its idle tick, the turn and shell
-    loops once per drained batch; a resize invalidates first, so the area under
-    us is repainted even when no state changed. It also settles the frame back
-    on the bottom — a reflow moves the text, and the inline area comes from the
-    cursor it moved — and drops `slack`, because no row above the frame is
-    known blank any more. The exception is a narrowing the cursor proves the
-    terminal rewrapped: the old frame's rows are measured from where the cursor
-    went, blanked, and become `slack`, so the next block still lands under the
-    last. A terminal is trusted with a narrowing that also changed the height
-    only after a width-only one confirmed it rewraps. No caller draws for a state change, so work that
-    finishes off the UI thread cannot strand the row.
-    A paint leaves as one write inside a synchronized update (`ui::Held`
-    holds ratatui's flushes until it closes, and `Term::reshape` hands the
-    open paint to the backend it builds): a terminal must never get the
-    chance to show a frame that is erased but not yet redrawn.
+    loops once per drained batch; a resize invalidates first, so the screen is
+    laid out again at the new width even when no state changed. No caller draws
+    for a state change, so work that finishes off the UI thread cannot strand
+    the row.
+    A paint leaves as one write inside a synchronized update (`ui::Held` holds
+    ratatui's flushes until it closes): a terminal must never get the chance to
+    show a frame that is erased but not yet redrawn.
     Startup banner and piped output run before/without a `Screen`, and only
     through `text::out`/`err`/`warn`: `clippy.toml` refuses `print!`,
     `io::stdout()` and `io::stdin()` everywhere but their owners, and a debug
-    build asserts no `Screen` is up when one of them writes. A piped run has no prompt,
-    splash or notice — stdout is the model's text (and what a line asked for),
-    and the harness's own lines, tool calls included, go to stderr. Only `Screen::write`, `Screen::settle`
-    and the rows a selection or a modal repaints write above the frame — the
-    selection reversed while it stands and plain when it drops, a modal's rows
-    dimmed while it is up and plain when it closes, all inside the same paint
-    and before anything moves — and a block goes where the
-    transcript *ends* — `slack` counts the blank rows a frame that changed left
-    above it, and `write` fills them from the top — so a block is always under
-    the block before it, never under a gap.
+    build asserts no `Screen` is up when one of them writes. A piped run has no
+    prompt, splash or notice — stdout is the model's text (and what a line asked
+    for), and the harness's own lines, tool calls included, go to stderr. The
+    transcript is bottom-aligned in its viewport: a transcript shorter than the
+    screen sits just above the frame and grows up, so the newest row is always
+    the one nearest the prompt, and a block is always under the block before
+    it, never under a gap.
 14. **The prompt is a box.** The line being typed is bordered rather than
     glyph-prefixed: an outline one cell in from each side, a row of it above the
     text and a row below, one cell of padding between the text and the line, so
@@ -251,24 +236,21 @@ invariants a change must not break.
   `Messages`, the request's parts by name (the prompt, the starting notes, the
   conversation), and `Live`, whose one `push` appends to both. The bytes the
   info row's fill is estimated from are counted there.
-- `ui.rs` — the screen: the live frame (`Frame`, a layout from what the frame
-  shows — the prompt's rows, the queued lines, the candidates — and from the
-  mode
-  for a chooser, put in place by `settle`), key mapping, the caller's slash and
-  path completers, the chooser,
-  `write` for transcript blocks (wrapped here, since a clipped line would be
-  lost) and the `slack` it places them by. The mouse is axe's while the screen
-  is up and the config's `mouse` is set: `mouse` reads a drag over the
-  transcript against the last rows `write` kept, paints them reversed in the
-  same paint as the frame, copies the text on release and keeps it for `Alt+Q`
-  until the selection goes. A click opens what the row carries — a clipped
-  `bash` command, a failed call's whole result — in a box over rows the same
-  paint dimmed, scrolled by the arrows and closed by Esc, owning every key
-  while it is up. The info row is
-  pieces (`Info`), each
-  with its own ANSI color: the caller says what a piece is, the screen how it
-  looks. `Block` and `separated` are the one rule for the blank row between two
-  blocks, which both writers use.
+- `ui.rs` — the screen: the alternate-screen viewport, the transcript axe holds
+  (`log` of items, `rows` of them wrapped at the current width), and the live
+  frame below it (`Frame`, a layout from what the frame shows — the prompt's
+  rows, the queued lines, the candidates — and from the mode for a chooser).
+  Key mapping, the caller's slash and path completers, the chooser, `write` for
+  transcript blocks, and the wheel and scroll keys over a `view` counted back
+  from the tail. The mouse is always axe's: `mouse` reads a drag over the
+  transcript against the rows it keeps, paints them reversed in the same paint
+  as the frame, copies the text on release and keeps it for `Alt+Q` until the
+  selection goes. A click opens what the row carries — a clipped `bash`
+  command, a failed call's whole result — in place, under the row, and a second
+  click or Esc puts it away. The info row is pieces (`Info`), each with its own
+  ANSI color: the caller says what a piece is, the screen how it looks. `Block`
+  and `separated` are the one rule for the blank row between two blocks, which
+  both writers use.
 - `editor.rs` — the prompt's buffer and motions: a char cursor, the kill ring's
   one slot, and the keys readline taught everyone. No screen, no menu, no turn.
 - `complete.rs` — path completion: the token at the cursor, listed against the
@@ -491,8 +473,9 @@ each other.
 python3 and tmux (pyte for `--term pyte`). CI runs the journeys below, so a
 regression in the screen, the confinement or the MCP approval fails a build rather than waiting for a person:
 the deny and the allow, the mid-turn queue, a resize, fetch paging with the host
-guard, `/compact`, a child session's row that opens its answer and trace in a
-box, a mouse drag that selects the transcript and quotes it, a
+guard, `/compact`, a click that opens a failed call's whole text in place, the
+wheel that scrolls the transcript, a mouse drag that selects the transcript and
+quotes it, a
 project MCP file that asks once, and the
 notification a finished turn sends (`--notify VIA` sets it with no wait;
 `--expect-raw`/`--refute-raw` read the bytes the pane received, escapes
@@ -502,16 +485,16 @@ the dump, and `--expect`/`--refute` make it an assertion. See `harness.py --help
 and `mock.py` for fixtures and replies.
 
 `@resize:COLSxROWS` resizes the pane between steps, which is what a terminal
-split does; it is how the frame's re-anchoring is checked. `@mouse:KIND:COL:ROW`
-sends a mouse event as the SGR bytes a terminal would (`down`, `drag` or `up`,
-0-based column and row), which is how a drag over the transcript is checked.
+split does; it is how the frame's re-anchoring and the transcript's rewrap are
+checked. `@mouse:KIND:COL:ROW` sends a mouse event as the SGR bytes a terminal
+would (`down`, `drag` or `up`, 0-based column and row), which is how a drag and
+a click are checked; `@wheel:up|down:COL:ROW` is one wheel notch.
 `@buffer:TEXT` sets
-the tmux buffer, which is the selection `Alt+Q` asks the multiplexer for. tmux
-rewraps on a narrowing, so it only ever takes the measured branch of
-`ui::reflowed`;
-`--term pyte` (`python3-pyte`) drives axe through a pty read by pyte, which
-truncates instead, and so checks the fallback: the reply above a narrowed frame
-must survive it.
+the tmux buffer, which is the selection `Alt+Q` asks the multiplexer for. The
+screen is axe's own, so tmux's scrollback is not the transcript: axe holds the
+oldest row and `--scroll` has none to capture. `--term pyte` (`python3-pyte`)
+drives axe through a pty read by pyte as well as tmux does: both are a terminal
+axe draws into.
 
 ```sh
 ./harness.py --term pyte --size 60x30 --wait 1 'text:aaa' '@resize:40x30' 'text:bbb' --expect $' aaa\n'
@@ -560,7 +543,7 @@ with `!` as tmux keys, so prefix it with a space: `' !make'`.
 and the child answers what its own prompt asks the mock for.
 
 ```sh
-./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+./harness.py --size 80x24 --scroll 0 --wait 1 \
   'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
   '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' --expect 'child answer'
 ```

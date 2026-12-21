@@ -24,6 +24,11 @@ calls included) go to stderr; nothing that needs a screen exists there. The
 cwd is what the prompt shows, what `AGENTS.md` is looked up from, and the key
 the session and its history are remembered under.
 
+In a terminal axe owns the screen: the transcript is its own, so the wheel and
+PageUp/PageDown/Alt+↑↓ scroll it, a drag selects and copies, Alt+Q quotes the
+selection, and a click on a call's row opens its whole text under that row
+(Esc closes it). The terminal's own scrollback is not the session's history.
+
 ## Modes
 
 Explore mode (`read-only`) is on by default (`explore_by_default`) and is a
@@ -79,7 +84,6 @@ listing its models; MCP is a second input, `mcp.json` beside it.
 | `system` | text appended to the built-in prompt (uncapped) |
 | `agents` | extra instructions file; `~/` expands, relative to the config |
 | `skills` | extra skill directories or `SKILL.md` files |
-| `mouse` | axe takes the mouse, so a drag selects and copies; default `false` (the same reporting takes the wheel) |
 | `notify` | `{"via": "bell" \| "osc9" \| "osc777", "after": seconds}`: ping the terminal when a turn that long ends; nothing is sent without the key |
 
 | provider key | meaning |

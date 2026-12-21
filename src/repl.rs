@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEventKind};
 
 use crate::http;
 use crate::render::{Detail, Row};
@@ -65,96 +65,9 @@ pub(crate) enum Event {
     Eof,
 }
 
-/// How long a held `[` waits for the rest of a cursor report: a terminal
-/// answers in one burst, a person does not type that fast.
-const REPORT_WINDOW: Duration = Duration::from_millis(50);
-
-/// A report is short (`[24;80R`); a longer run is typing that happens to look
-/// like one at its start.
-const REPORT_MAX: usize = 12;
-
-/// A cursor-position report whose escape was read as a key: ratatui's inline
-/// viewport asks the terminal where the cursor is (at startup, and on every
-/// resize), and the answer — `ESC [ row ; col R` — arrives on stdin. When it
-/// splits, the escape is a key press and the rest reads as typing. A run that
-/// starts with `[` and reads as `[0-9;]*R`, in one burst, is a report and is
-/// dropped; anything else is handed on unchanged.
-#[derive(Default)]
-struct CursorReport {
-    held: Vec<KeyEvent>,
-    started: Option<Instant>,
-}
-
-impl CursorReport {
-    /// The keys to forward. Empty while a report is being swallowed.
-    fn feed(&mut self, key: KeyEvent) -> Vec<KeyEvent> {
-        if self.held.is_empty() {
-            if plain(key, '[') {
-                self.hold(key);
-                return Vec::new();
-            }
-            return vec![key];
-        }
-        if self.expired() {
-            return self.flush(Some(key));
-        }
-        match key.code {
-            KeyCode::Char('R') if plain(key, 'R') => {
-                self.held.clear();
-                self.started = None;
-                Vec::new()
-            }
-            KeyCode::Char(c)
-                if plain(key, c)
-                    && (c.is_ascii_digit() || c == ';')
-                    && self.held.len() < REPORT_MAX =>
-            {
-                self.hold(key);
-                Vec::new()
-            }
-            _ => self.flush(Some(key)),
-        }
-    }
-
-    /// A held `[` that never became a report was typing: hand it over.
-    fn flush_expired(&mut self) -> Vec<KeyEvent> {
-        if self.expired() {
-            return self.flush(None);
-        }
-        Vec::new()
-    }
-
-    fn hold(&mut self, key: KeyEvent) {
-        if self.held.is_empty() {
-            self.started = Some(Instant::now());
-        }
-        self.held.push(key);
-    }
-
-    fn flush(&mut self, key: Option<KeyEvent>) -> Vec<KeyEvent> {
-        self.started = None;
-        let mut keys = std::mem::take(&mut self.held);
-        keys.extend(key);
-        keys
-    }
-
-    fn expired(&self) -> bool {
-        self.started.is_some_and(|at| at.elapsed() > REPORT_WINDOW)
-    }
-}
-
-/// Whether the key types `c` with no control or alt chord. Shift is not a
-/// chord: the report's `R` is uppercase, and a terminal reports it as shifted.
-fn plain(key: KeyEvent, c: char) -> bool {
-    key.code == KeyCode::Char(c)
-        && !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-}
-
-/// How long the input thread waits for a key before it lets go of crossterm's
-/// event-reader lock. A key ends the wait at once; this only bounds how long a
-/// cursor query can wait for the lock, and how often an idle axe wakes.
+/// How long the input thread waits for a key before it looks at the flag that
+/// stops it. A key ends the wait at once; this only bounds how often an idle
+/// axe wakes.
 const INPUT_POLL: Duration = Duration::from_millis(20);
 
 /// Whether the input thread has ended. The `Eof` event says so once, but a
@@ -178,22 +91,12 @@ pub(crate) fn spawn_keys(
     let flag = ended.clone();
     let handle = thread::spawn(move || {
         use ratatui::crossterm::event::{poll, read, Event as TermEvent};
-        let mut report = CursorReport::default();
         loop {
             if stop.load(Ordering::SeqCst) {
                 return;
             }
-            for key in report.flush_expired() {
-                if tx.send(Event::Key(key)).is_err() {
-                    return;
-                }
-            }
-            // A bounded poll, not `read`: waiting for a key holds crossterm's
-            // event-reader lock, and the screen needs it to ask the terminal
-            // where the cursor is on a reshape. A key still wakes the poll at
-            // once; with none, the lock is released every 20 ms, inside the
-            // screen's retry budget for that question. A zero timeout and a
-            // short sleep woke an idle axe 200 times a second.
+            // A bounded poll, not a bare `read`: the flag above is only read
+            // between events, so an idle input thread has to wake to see it.
             match poll(INPUT_POLL) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -202,10 +105,8 @@ pub(crate) fn spawn_keys(
             match read() {
                 // Key releases (kitty protocol) are not new input.
                 Ok(TermEvent::Key(key)) if key.kind == KeyEventKind::Press => {
-                    for key in report.feed(key) {
-                        if tx.send(Event::Key(key)).is_err() {
-                            return;
-                        }
+                    if tx.send(Event::Key(key)).is_err() {
+                        return;
                     }
                 }
                 Ok(TermEvent::Paste(text)) if !text.is_empty() => {
@@ -313,7 +214,7 @@ pub(crate) fn pump<T>(
     let mut armed = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Event::Key(key)) if key.code == KeyCode::Esc && !screen.modal_open() => {
+            Ok(Event::Key(key)) if key.code == KeyCode::Esc && !screen.detail_open() => {
                 armed = !armed;
                 if armed {
                     screen.set_alert(Some("× press ESC again to interrupt"));
@@ -541,7 +442,7 @@ pub(crate) fn field(
             Err(mpsc::RecvTimeoutError::Disconnected) => break None,
         };
         match event {
-            Event::Key(key) if key.code == KeyCode::Esc && !screen.modal_open() => break None,
+            Event::Key(key) if key.code == KeyCode::Esc && !screen.detail_open() => break None,
             Event::Key(key) => match screen.apply_key(key) {
                 ui::Action::Submit => break Some(screen.take().trim().to_string()),
                 ui::Action::Eof => break None,
@@ -572,8 +473,6 @@ mod tests {
 
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
-
-    use ratatui::crossterm::event::KeyModifiers;
 
     use crate::turn::Queue;
     use crate::ui;
@@ -607,44 +506,6 @@ mod tests {
         // The context window is drawn, not searched.
         assert!(keys("ctx").is_empty());
         assert!(keys("open/code").is_empty());
-    }
-
-    /// The keys a screen would receive for `text`, as characters.
-    fn report_through(report: &mut CursorReport, text: &str) -> String {
-        let mut out = String::new();
-        for c in text.chars() {
-            let modifiers = if c.is_uppercase() {
-                KeyModifiers::SHIFT
-            } else {
-                KeyModifiers::NONE
-            };
-            for key in report.feed(KeyEvent::new(KeyCode::Char(c), modifiers)) {
-                if let KeyCode::Char(c) = key.code {
-                    out.push(c);
-                }
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn a_split_cursor_report_is_not_typing() {
-        let mut report = CursorReport::default();
-        // The escape was read as a key press; the rest is the report.
-        assert_eq!(report_through(&mut report, "[18;1R"), "");
-        // The next keys are typing again.
-        assert_eq!(report_through(&mut report, "hi"), "hi");
-    }
-
-    #[test]
-    fn typing_that_starts_like_a_report_is_kept() {
-        let mut report = CursorReport::default();
-        assert_eq!(report_through(&mut report, "[x"), "[x");
-        assert_eq!(report_through(&mut report, "[1]"), "[1]");
-        // A run that stops matching comes through whole, in order.
-        assert_eq!(report_through(&mut report, "[18;1x"), "[18;1x");
-        // Plain text never waits.
-        assert_eq!(report_through(&mut report, "hello"), "hello");
     }
 
     #[test]
