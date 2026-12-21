@@ -1,9 +1,9 @@
 # Prompt editing and completion
 
-Axe review prompt — one concern: **every key does what the README says in every
+Axe review prompt — one concern: **every key does what the INTERNAL.md says in every
 state, and the line the model receives is exactly the line the screen shows.**
 
-Read first: README "REPL" in full — the box, the candidate rules, the command
+Read first: INTERNAL.md "REPL" in full — the box, the candidate rules, the command
 table, the key table, completion, history search, and the mid-turn queue.
 `editor.rs` in full, `complete.rs` in full, `ui.rs` (`apply_key`, `Action`,
 the menu and chooser methods, `commit`, `echo_user`), `repl.rs` (`readline`,
@@ -41,7 +41,7 @@ Verify with depth — press every key in context, do not skim:
   completion is deliberately off.
 - Choosers: bare `/model`, `/model -g`, `/thinking`, `/sessions` and the
   startup list. Typing narrows by spec/id, not by displayed row; the arrows
-  stop at the ends, as the README says; Enter applies; Esc closes; a list that
+  stop at the ends, as the INTERNAL.md says; Enter applies; Esc closes; a list that
   starts above the prompt; an empty filter; and a session switch while the list
   is open. Check `/model dee` opening narrowed and `/model provider/id` setting
   directly.
@@ -51,7 +51,7 @@ Verify with depth — press every key in context, do not skim:
   lines (they must stay in the transcript and not come back).
 - Explore and mode keys: Shift+Tab toggles; the outline turns yellow; `/new`
   resets explore on; the command list and completion do not change with the
-  mode beyond what the README says (the tool array never does). Check that a
+  mode beyond what the INTERNAL.md says (the tool array never does). Check that a
   key pressed during a turn is queued or applied as the docs say, not dropped.
 - Alt+Q: the selection from the first tool that reports one, in the order
   the environment puts them, laid on the prompt as a blockquote at the cursor.
@@ -66,7 +66,7 @@ Verify with depth — press every key in context, do not skim:
 For each finding give the screen state, the key sequence, and the wrong result:
 a cursor one char off, a line submitted different from the one shown, a
 candidate that cannot be reached, a history step that loses the typed line, or
-a key that does nothing where the README promises an action.
+a key that does nothing where the INTERNAL.md promises an action.
 
 Out of scope: frame geometry and resize (see `frame-and-transcript.md`),
 completion's filesystem errors as such (report only user-visible candidates),

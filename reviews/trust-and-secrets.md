@@ -1,10 +1,10 @@
 # Trust boundaries and secret hygiene
 
-Axe review prompt — one concern: **every trust claim in the README matches what
+Axe review prompt — one concern: **every trust claim in the INTERNAL.md matches what
 the binary enforces, and no secret reaches disk, a child process, a log, or a
 request it was not meant for.**
 
-Read first: README "Trust and security" in full, "Modes", "Config", "MCP
+Read first: INTERNAL.md "Trust and security" in full, "Modes", "Config", "MCP
 servers"; `AGENTS.md` principles 8–10 and 15. Then `src/config.rs` (key
 resolution, literal-key rejection), `src/tools.rs` (`read`'s `/proc` refusal,
 the child environment, `bash`), `src/state.rs` and `src/sessions.rs` (modes),
@@ -70,7 +70,7 @@ Verify with depth — follow the secret and the untrusted text:
 For each finding give the input or configuration, the boundary crossed, and the
 concrete outcome: a token visible in a file or child, an untrusted string
 treated as authority, a write that escapes explore mode by a
-documented-but-wrong path, or a README sentence that would mislead a user into
+documented-but-wrong path, or a INTERNAL.md sentence that would mislead a user into
 trusting it.
 
 Out of scope: kernel confinement mechanics (see `sandbox.md`), HTML/parser

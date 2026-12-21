@@ -4,18 +4,18 @@ Axe review prompt — one concern: **the repository lets an agent find, trust an
 change the right thing without holding the whole codebase in context, and
 every doc claim matches the code it describes.**
 
-Read first: `README.md`, `AGENTS.md`, every module's `//!` header, the skills
+Read first: `INTERNAL.md`, `AGENTS.md`, every module's `//!` header, the skills
 under `.agents/skills/`, and the harness's own `--help`. This review is about
 the docs-to-code contract and the shape of the code for a reader, not runtime
 behavior.
 
 Verify with depth — sample every layer and every doc claim, do not skim:
 
-- README as the user contract: every table (tools, config, state files, MCP,
+- INTERNAL.md as the user contract: every table (tools, config, state files, MCP,
   modes, keys, commands), every limit (50 000, 30 000, 48 KB, 1 MiB, 120 s,
   16 KB, 200 skills, 128 tools, 256 KiB, 4 MiB) and every path must match the
   code. Check the install/build/run instructions, the version sentence, and
-  the `about` path: the binary returns README byte-for-byte, so a stale line is
+  the `about` path: the binary returns INTERNAL.md byte-for-byte, so a stale line is
   shipped in the product.
 - `AGENTS.md`: every numbered principle must be true today; the architecture
   list must name every module and no removed one (and principle 3's module
@@ -32,7 +32,7 @@ Verify with depth — sample every layer and every doc claim, do not skim:
   `unsafe` blocks. A comment must say why, not what; a comment that contradicts
   the code is a finding, and so is a subtle rule with no comment where it is
   enforced.
-- Cross-references: README → AGENTS.md → module headers → tests. Every
+- Cross-references: INTERNAL.md → AGENTS.md → module headers → tests. Every
   mirrored fact (a limit, a path, a mode rule) should have one authoritative
   home. List each duplicated behavioral fact and say which copy is canonical;
   a doc that points instead of duplicating is the preferred fix.
@@ -64,7 +64,7 @@ sides), say which side is wrong, and the concrete cost: an agent edits the
 wrong module, a user trusts a limit that is not enforced, a stale command
 fails, or two docs disagree and neither can be trusted.
 
-Out of scope: runtime correctness itself (each concern's own brief), README
+Out of scope: runtime correctness itself (each concern's own brief), INTERNAL.md
 claims about sandbox enforcement (see `sandbox.md`) and MCP trust (see
 `config-and-mcp.md`; here only the doc/code mismatch), and test coverage (see
 `test-coverage.md`).

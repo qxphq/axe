@@ -9,10 +9,10 @@ Run from the repo root, in order. Stop at the first failure and report it;
 do not fix speculatively.
 
 1. Bump `version` in `Cargo.toml` only if the change reaches the binary:
-   `src/`, `Cargo.toml`/`Cargo.lock`, or `README.md` (`about` compiles it
+   `src/`, `Cargo.toml`/`Cargo.lock`, or `INTERNAL.md` (`about` compiles it
    in). A change to the harness, `mock.py`, CI, `AGENTS.md`, reviews or
    skills keeps the version, so its push releases nothing. Pre-1.0 semver:
-   patch for a fix, refactor, README or internal change; minor for a new
+   patch for a fix, refactor, doc or internal change; minor for a new
    user-facing capability; a breaking change bumps minor too, until
    `1.0.0` is declared. That file is the only place the number lives.
    The build refreshes `Cargo.lock`, so both are staged. Do not tag: a push
@@ -27,8 +27,8 @@ do not fix speculatively.
    update` during a wrap-up. Stage `flake.lock` only if it changed. A
    flake with `inputs` and no committed `flake.lock` is broken for every
    consumer pinned to a rev (`cannot write modified lock file of flake`).
-5. Update `README.md` if user-facing behavior changed and `AGENTS.md` if an
-   invariant changed. Same commit; they are part of the change.
+5. Update `INTERNAL.md` and `README.md` if user-facing behavior changed and
+   `AGENTS.md` if an invariant changed. Same commit; they are part of the change.
 6. `git status --short`. Stage only files the change named; never `target/`
    or `references/`.
 7. Commit on the change's own day at midnight UTC, never the wall clock —

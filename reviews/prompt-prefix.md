@@ -4,7 +4,7 @@ Axe review prompt — one concern: **the prefix is byte-stable for a session, it
 instructions say exactly what axe does, in the documented order, and the skills
 catalogue gives the model the smallest true picture of what is installed.**
 
-Read first: `AGENTS.md` principles 5–6 and 10; README "Instructions", "Skills",
+Read first: `AGENTS.md` principles 5–6 and 10; INTERNAL.md "Instructions", "Skills",
 "Modes"; `src/prompt.rs` in full, `src/tools.rs` (`BEHAVIOR`,
 `system_prompt`, `Mode::note`), `src/config.rs` (`read_agents`, `find_agents`,
 `parse_skills`), `src/skills.rs` in full, `src/startup.rs` (prompt assembly),
@@ -24,7 +24,7 @@ Verify with depth — compare the rendered prompt and the code it describes:
   `<project_instructions path="...">`, path escaping (`"` and control bytes),
   a file containing the closing tag, the 48 KB cap (bytes versus chars,
   truncation marker or silent cut), and a missing/unreadable file. Check
-  `find_agents` stops where the README says (repository root, `.git`, home,
+  `find_agents` stops where the INTERNAL.md says (repository root, `.git`, home,
   root, symlinks) and finds the nearest, not the highest.
 - Stability: the prefix is built once at startup and never rewritten; mode
   travels as a `user` note, not in the prefix; skills and MCP catalogues sit
@@ -37,7 +37,7 @@ Verify with depth — compare the rendered prompt and the code it describes:
   (`mcp::generation`), the one prefix break and the user's choice; a mode
   flip leaves the array unchanged (and the note explains the tool set); an
   MCP restart does not rebuild it. Check the order (built-ins first), the
-  descriptions, and whether the README's seven-tool table matches the array.
+  descriptions, and whether the INTERNAL.md's nine-tool table matches the array.
 - Skills discovery: locations and precedence (project at or above cwd up to
   the repository root, global config dir, `~/.agents/skills`, config paths);
   recursive scan, stop at a directory holding `SKILL.md`, skip `.git`,
@@ -63,7 +63,7 @@ Verify with depth — compare the rendered prompt and the code it describes:
   write.
 - Size: measure the prefix for a fresh directory, this repo, a directory with a
   48 KB `AGENTS.md`, 200 skills, and one MCP server. Identify sections that are
-  paid every round without per-turn value and any duplication with the README
+  paid every round without per-turn value and any duplication with the INTERNAL.md
   or the tool descriptions; hand the measurement to `token-efficiency.md`
   rather than fixing it here.
 

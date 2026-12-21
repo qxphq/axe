@@ -47,7 +47,7 @@ table, or an ordering within a severity, but the report structure below —
 severity sections, checks, Summary, verdict line — is fixed and wins over any
 brief. Defaults for every review:
 
-- You have the whole repo. `README.md` ships through `about` and is the
+- You have the whole repo. `INTERNAL.md` ships through `about` and is the
   user-facing contract; `AGENTS.md` records the invariants a change must not
   break. Treat both as the map, but verify the code; a doc/code mismatch is
   itself a finding, so say which side is wrong.

@@ -4,7 +4,7 @@ Axe review prompt — one concern: **`fetch` and `web_search` reach only the
 hosts they intend, return the page as safe labelled text within the caps, and
 never make a failure look like content.**
 
-Read first: `AGENTS.md` principles 7, README "Tools" and "Trust and security";
+Read first: `AGENTS.md` principles 7, INTERNAL.md "Tools" and "Trust and security";
 then `src/web.rs` in full, `src/http.rs` (URL parse, redirects, body caps),
 `src/text.rs` (control stripping and truncation), and the `fetch:` fixtures in
 `mock.py`/`harness.py` (`plain`, `inject`, `big`, `image`, `redirect`,

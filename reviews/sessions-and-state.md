@@ -5,7 +5,7 @@ once, privately, atomically, and a crash, a gzip-less host, or a resume can
 never make the session list and the session body disagree.**
 
 Read first: `AGENTS.md` principles 6 and 10, and the Conventions paragraph on
-sessions; README "State and sessions" (both tables and the paragraphs on
+sessions; INTERNAL.md "State and sessions" (both tables and the paragraphs on
 archiving, search and defaults), "Config", "Run". Then `src/state.rs` in full,
 `src/sessions.rs` in full, `src/store.rs` (`fresh`, `resumed`, `record`,
 `finalize`, `compacted`), `main.rs` (`resume`, `replay`, `new_session`,

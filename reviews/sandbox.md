@@ -1,10 +1,10 @@
 # Sandbox and confinement
 
 Axe review prompt — one concern: **explore mode's guarantees are enforced by
-the kernel, and every claim the mode note and README make about them is true on
+the kernel, and every claim the mode note and INTERNAL.md make about them is true on
 each platform axe supports.**
 
-Read first: `AGENTS.md` principles 15 (and 8), README "Modes", "Sandbox",
+Read first: `AGENTS.md` principles 15 (and 8), INTERNAL.md "Modes", "Sandbox",
 "Trust and security"; then `src/sandbox.rs` in full, `src/tools.rs` (`execute`,
 `bash`, the mode gating and denial text), `src/mcp.rs` (spawn and the mode-flip
 restart), and the harness scenarios that assert denials.
@@ -43,7 +43,7 @@ Verify with depth — deny first, allow second:
   process behind.
 - Escape hatches: `!cmd` is the user's shell in both modes; `fetch` and
   `web_search` are refused outside explore. Name every path writable or
-  executable that the design says is not, and every claim in README "Sandbox"
+  executable that the design says is not, and every claim in INTERNAL.md "Sandbox"
   that is stronger than the kernel rule.
 - Evidence: the deny scenarios (`echo x > /tmp/p`, an unlisted command), the
   allow scenarios (`head`, `git ls-remote`), and a `!cmd` escape, each named
