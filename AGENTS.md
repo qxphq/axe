@@ -147,10 +147,15 @@ invariants a change must not break.
     A paint leaves as one write inside a synchronized update (`ui::Held` holds
     ratatui's flushes until it closes): a terminal must never get the chance to
     show a frame that is erased but not yet redrawn.
-    Startup banner and piped output run before/without a `Screen`, and only
+    Piped output, and what a start says while no `Screen` is up, runs only
     through `text::out`/`err`/`warn`: `clippy.toml` refuses `print!`,
     `io::stdout()` and `io::stdin()` everywhere but their owners, and a debug
-    build asserts no `Screen` is up when one of them writes. A piped run has no
+    build asserts no `Screen` is up when one of them writes. A terminal's
+    start cannot have its screen up yet — the first start's questions and an
+    MCP file's approval read stdin — so what it says waits in `StartLog` and
+    becomes the transcript's first block: the logo and its notices, the
+    providers as they answer, the MCP row, and the first start's own answers,
+    none of which the alternate screen is allowed to strand. A piped run has no
     prompt, splash or notice — stdout is the model's text (and what a line asked
     for), and the harness's own lines, tool calls included, go to stderr. The
     transcript is bottom-aligned in its viewport: a transcript shorter than the
@@ -216,7 +221,8 @@ invariants a change must not break.
   filter, `readline`, the chooser's keys, `pump` for work behind a live prompt,
   and the queue the frame draws while a turn runs.
 - `startup.rs` — the process bootstrap: config, providers, instructions,
-  skills, the MCP start, the splash, and the session the first line runs.
+  skills, the MCP start, the splash (`StartLog`, the lines the transcript
+  opens with), and the session the first line runs.
   Provider setup too — the first start's and `/provider`'s — because a
   provider is checked the way the start asks it. The
   model-selection strings the info row and the choosers report are here too,

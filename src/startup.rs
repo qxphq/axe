@@ -36,17 +36,21 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // attached: stdout is the answer, so nothing of the session's own — the
     // splash, the notices, the first start's questions — may reach it.
     let interactive = ui::is_interactive() && options.prompt.is_none();
+    // What a terminal's start says is kept for the session's transcript: the
+    // screen can come up only once nothing is left to ask on stdin, and lines
+    // written before it would go with the alternate screen.
+    let mut log = interactive.then(StartLog::default);
     // No file yet: a terminal asks which providers to write; a pipe gets the
     // example file and the line that says to edit it.
     let setup = !config::path().exists() && interactive;
     if setup {
-        first_run()?;
+        first_run(log.as_mut().expect("a first start is interactive"))?;
     }
     let cfg = config::load()?;
     // A key the file carries that axe does not define is ignored, and said out
     // loud once: a typo that silently changed nothing would read as working.
     for line in &cfg.unknown {
-        crate::text::warn(&format!("config: {line}"));
+        warn(&mut log, &format!("config: {line}"));
     }
     // `web_search` holds its token rather than the config: read once, like the
     // providers, and never re-read mid-session.
@@ -57,11 +61,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     sandbox::set_commands(cfg.explore_commands.clone());
     let sandbox_note = sandbox::init();
     if let Some(note) = &sandbox_note {
-        crate::text::warn(note);
+        warn(&mut log, note);
     }
     super::note_sandbox(sandbox_note.clone());
     if let Some(line) = state::unkept() {
-        crate::text::warn(line);
+        warn(&mut log, line);
     }
     // Instructions are read once at startup, before any request: the system
     // prompt is a stable prefix and must not change mid-session.
@@ -92,12 +96,12 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
             let plan = project.join("plan");
             match state::private_dir(&plan) {
                 Ok(()) => sandbox::set_plan(&plan),
-                Err(e) => crate::text::warn(&format!("plan directory: {e}")),
+                Err(e) => warn(&mut log, &format!("plan directory: {e}")),
             }
         }
     }
     for warning in &loaded_skills.warnings {
-        crate::text::warn(warning);
+        warn(&mut log, warning);
     }
     let project_skills = loaded_skills
         .skills
@@ -147,8 +151,8 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // leave the terminal blank. A piped run prints neither the splash, the
     // selection nor these notices: stdout is the transcript, and nobody asked
     // who is answering.
-    if interactive {
-        banner(&notices);
+    if let Some(log) = log.as_mut() {
+        banner(log, &notices);
     }
     let sid = session_id();
     let asks = asking(&cfg.providers, &sid)?;
@@ -162,11 +166,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         global.model.as_deref(),
         cfg.model.as_deref(),
     ];
-    let (providers, joining) = gather(asks, &sid, picks);
+    let (providers, joining) = gather(asks, &sid, picks, &mut log);
     if providers.is_empty() {
         return Err("no models available".into());
     }
-    let (provider, model) = resolve(&providers, picks);
+    let (provider, model) = resolve(&providers, picks, &mut log);
     // Thinking level follows the model: it is remembered per `provider/id`,
     // first for this directory, then for the state root's default, then for the
     // config. A provider with no `thinking` table of its own falls back to the
@@ -195,6 +199,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         &providers[provider].cfg,
         shape.as_ref(),
         thinking.as_deref(),
+        &mut log,
     );
 
     // Built once. The mode lives in the history, not here, so a toggle leaves
@@ -212,16 +217,15 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // A project's file is code the repository shipped, so it runs only after
     // one approval; the prompt here is the only question a start asks.
     let notices = mcp::start(cwd.as_deref(), interactive, mode.explore());
-    if interactive {
+    if let Some(log) = log.as_mut() {
         if let Some(row) = mcp_row(&mcp::standing()) {
-            crate::text::out(&format!(" {row}\n"));
+            log.spans(row);
         }
     }
     for line in notices {
-        if interactive {
-            crate::text::out(&format!(" {}\n", strip_control(&line)));
-        } else {
-            crate::text::warn(&line);
+        match log.as_mut() {
+            Some(log) => log.say(Paint::Plain, &strip_control(&line)),
+            None => crate::text::warn(&line),
         }
     }
     let messages = Messages::new(
@@ -273,7 +277,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // terminal either. It is what an `agent` call hands its child, and what a
     // user can ask of a pipe.
     if interactive {
-        session.run_interactive()
+        session.run_interactive(log.unwrap_or_default())
     } else {
         session.run_piped()
     }
@@ -386,6 +390,7 @@ pub(crate) fn validate_level(
     provider: &config::ProviderConfig,
     shape: Option<&crate::catalog::Shape>,
     level: Option<&str>,
+    log: &mut Option<StartLog>,
 ) {
     let Some(level) = level else { return };
     if shape.is_some() && provider.thinking.is_empty() {
@@ -395,10 +400,13 @@ pub(crate) fn validate_level(
         .iter()
         .any(|name| name == level)
     {
-        crate::text::warn(&format!(
-            "{}: thinking level \"{level}\" is not configured, using default",
-            provider.name
-        ));
+        warn(
+            log,
+            &format!(
+                "{}: thinking level \"{level}\" is not configured, using default",
+                provider.name
+            ),
+        );
     }
 }
 
@@ -481,9 +489,59 @@ pub(crate) fn first_run_note(mode: tools::Mode) -> &'static str {
     }
 }
 
-pub(crate) fn banner(notes: &[String]) {
-    // One leading blank: the same margin `ui::Screen` keeps on both edges.
-    crate::text::out("\n");
+/// What a start says before the session's screen is up: the logo and its
+/// notices, the providers as they answer, the MCP servers, and the first
+/// start's own answers. The screen cannot be up while the start is still
+/// asking on stdin — the first start's questions, an MCP file's approval — so
+/// these lines wait here and become the transcript's first block. A pipe has
+/// no screen to hold them: its warnings go to stderr as they happen, and a
+/// pipe is told nothing else.
+#[derive(Default)]
+pub(crate) struct StartLog(Vec<Vec<(Paint, String)>>);
+
+impl StartLog {
+    /// One line of styled spans.
+    fn spans(&mut self, spans: Vec<(Paint, String)>) {
+        self.0.push(spans);
+    }
+
+    /// `text` in one paint, one line per line: the newline that ends it ends
+    /// the last line rather than a blank one after it.
+    fn say(&mut self, paint: Paint, text: &str) {
+        for line in ui::split(text) {
+            self.spans(vec![(paint, line.to_string())]);
+        }
+    }
+
+    /// A blank row: the logo and the notes under it are one block, not two.
+    fn blank(&mut self) {
+        self.0.push(Vec::new());
+    }
+
+    /// The lines as the screen takes them.
+    pub(crate) fn lines(self) -> Vec<ratatui::text::Line<'static>> {
+        self.0
+            .iter()
+            .map(|spans| crate::render::line_of(spans))
+            .collect()
+    }
+}
+
+/// A warning the start raises: into the transcript when a terminal is there to
+/// hold it, and on stderr for a pipe.
+fn warn(log: &mut Option<StartLog>, text: &str) {
+    match log {
+        Some(log) => log.say(
+            Paint::Red,
+            &format!("axe: {}", crate::text::terminal_safe(text)),
+        ),
+        None => crate::text::warn(text),
+    }
+}
+
+/// The splash, as the transcript's first block: the logo with the release on
+/// its second row, and the notices the start came up with under it.
+pub(crate) fn banner(log: &mut StartLog, notes: &[String]) {
     let width = terminal::size().map(|(width, _)| width).unwrap_or(0);
     let logo_width = LOGO
         .iter()
@@ -501,38 +559,39 @@ pub(crate) fn banner(notes: &[String]) {
     // second row, so it takes the one it has.
     let version_row = (logo.len() - 1).min(1);
     for (i, line) in logo.iter().enumerate() {
-        let mut out = Paint::Cyan.ansi(line);
+        let mut spans = vec![(Paint::Cyan, line.to_string())];
         if i == version_row {
-            out.push_str("   ");
-            out.push_str(&Paint::Dim.ansi(env!("CARGO_PKG_VERSION")));
+            spans.push((Paint::Dim, format!("   {}", env!("CARGO_PKG_VERSION"))));
         }
-        crate::text::out(&format!(" {}\n", out));
+        log.spans(spans);
     }
     if !notes.is_empty() {
-        crate::text::out("\n");
+        log.blank();
         for note in notes {
-            crate::text::out(&format!(" {}\n", Paint::Dim.ansi(note)));
+            log.say(Paint::Dim, note);
         }
     }
-    crate::text::out("\n");
 }
 
 /// The servers as one row under the providers': a loaded one with its tool
 /// count, one waiting for `/mcp load` dimmed, one that failed red (its reason
 /// is a notice of its own). `None` when nothing is configured.
-fn mcp_row(servers: &[(String, mcp::Standing)]) -> Option<String> {
+fn mcp_row(servers: &[(String, mcp::Standing)]) -> Option<Vec<(Paint, String)>> {
     if servers.is_empty() {
         return None;
     }
-    let names: Vec<String> = servers
-        .iter()
-        .map(|(name, standing)| match standing {
-            mcp::Standing::Loaded(tools) => Paint::Plain.ansi(&format!("{name} {tools}")),
-            mcp::Standing::NotLoaded => Paint::Dim.ansi(name),
-            mcp::Standing::Failed => Paint::Red.ansi(name),
-        })
-        .collect();
-    Some(format!("{}{}", Paint::Dim.ansi("mcp: "), names.join("  ")))
+    let mut spans = vec![(Paint::Dim, "mcp: ".to_string())];
+    for (at, (name, standing)) in servers.iter().enumerate() {
+        if at > 0 {
+            spans.push((Paint::Plain, "  ".to_string()));
+        }
+        spans.push(match standing {
+            mcp::Standing::Loaded(tools) => (Paint::Plain, format!("{name} {tools}")),
+            mcp::Standing::NotLoaded => (Paint::Dim, name.clone()),
+            mcp::Standing::Failed => (Paint::Red, name.clone()),
+        });
+    }
+    Some(spans)
 }
 
 pub(crate) fn session_id() -> String {
@@ -688,21 +747,22 @@ type Landed = (usize, String, Result<Provider, String>);
 /// The start waits for the first that answers, then for the one the choice
 /// names, at most `CHOICE_WAIT` longer; whoever is still being asked joins the
 /// session later through `Joining`. The providers come back in config order.
-fn gather(asks: Vec<Ask>, sid: &str, picks: [Option<&str>; 3]) -> (Vec<Provider>, Joining) {
-    let interactive = ui::is_interactive();
+fn gather(
+    asks: Vec<Ask>,
+    sid: &str,
+    picks: [Option<&str>; 3],
+    log: &mut Option<StartLog>,
+) -> (Vec<Provider>, Joining) {
     let asked: Vec<&str> = asks
         .iter()
         .filter(|ask| ask.skipped.is_none())
         .map(|ask| ask.cfg.name.as_str())
         .collect();
-    if interactive && !asked.is_empty() {
-        crate::text::out(&format!(
-            " {}\n",
-            Paint::Dim.ansi(&format!(
-                "Connecting to {}…",
-                strip_control(&asked.join(", "))
-            ))
-        ));
+    if let Some(log) = log.as_mut().filter(|_| !asked.is_empty()) {
+        log.say(
+            Paint::Dim,
+            &format!("Connecting to {}…", strip_control(&asked.join(", "))),
+        );
     }
     let mut waiting: Vec<(usize, String)> = Vec::new();
     let (tx, rx) = mpsc::channel();
@@ -737,30 +797,32 @@ fn gather(asks: Vec<Ask>, sid: &str, picks: [Option<&str>; 3]) -> (Vec<Provider>
         joining.waiting.retain(|(i, _)| *i != at);
         match result {
             Ok(provider) => {
-                if interactive {
-                    crate::text::out(&format!(" {}\n", Paint::Dim.ansi(&count_line(&provider))));
+                if let Some(log) = log.as_mut() {
+                    log.say(Paint::Dim, &count_line(&provider));
                 }
                 let i = order.partition_point(|&o| o < at);
                 order.insert(i, at);
                 providers.insert(i, provider);
                 deadline.get_or_insert_with(|| Instant::now() + CHOICE_WAIT);
             }
-            Err(why) => crate::text::err(&format!(
-                "{}: {}\n",
-                strip_control(&name),
-                strip_control(&why)
-            )),
+            Err(why) => {
+                let line = format!("{}: {}\n", strip_control(&name), strip_control(&why));
+                match log.as_mut() {
+                    Some(log) => log.say(Paint::Red, &line),
+                    None => crate::text::err(&line),
+                }
+            }
         }
     }
     let late: Vec<&str> = joining.waiting.iter().map(|(_, n)| n.as_str()).collect();
-    if interactive && !late.is_empty() && !providers.is_empty() {
-        crate::text::out(&format!(
-            " {}\n",
-            Paint::Dim.ansi(&format!(
-                "Still connecting to {}",
-                strip_control(&late.join(", "))
-            ))
-        ));
+    if let Some(log) = log
+        .as_mut()
+        .filter(|_| !late.is_empty() && !providers.is_empty())
+    {
+        log.say(
+            Paint::Dim,
+            &format!("Still connecting to {}", strip_control(&late.join(", "))),
+        );
     }
     (providers, joining)
 }
@@ -854,27 +916,48 @@ enum Draft {
     Typed(config::Endpoint),
 }
 
+/// A line the first start says: on the screen it is asking on, and kept for
+/// the transcript that screen cannot outlive.
+fn keep(log: &mut StartLog, screen: &mut ui::Screen, text: &str, err: bool) {
+    log.say(if err { Paint::Red } else { Paint::Plain }, text);
+    if err {
+        screen.error(text);
+    } else {
+        screen.output(text);
+    }
+}
+
 /// The first start: no file, and a terminal to ask on. The chooser comes back
 /// after every provider, and Esc ends it; nothing added writes nothing, so the
 /// next start asks again. The keys are the screen's only while it asks: the
 /// MCP approval later in the start reads stdin itself.
-fn first_run() -> Result<(), String> {
+fn first_run(log: &mut StartLog) -> Result<(), String> {
     let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let (_, keys) = repl::spawn_keys(tx, stop.clone());
     let file = config::path();
-    screen.output(&format!(
-        "No config at {}. Add the providers axe should use: a key is read from the \
-         environment, never written to the file.\n",
-        file.display()
-    ));
+    keep(
+        log,
+        &mut screen,
+        &format!(
+            "No config at {}. Add the providers axe should use: a key is read from the \
+             environment, never written to the file.\n",
+            file.display()
+        ),
+        false,
+    );
     let sid = session_id();
     let mut added = 0;
-    while let Some(change) = add(&mut screen, &rx, &sid) {
+    while let Some(change) = add(&mut screen, &rx, &sid, log) {
         if change.is_some() {
             added += 1;
-            screen.output("Add another provider, or Esc to finish\n");
+            keep(
+                log,
+                &mut screen,
+                "Add another provider, or Esc to finish\n",
+                false,
+            );
         }
     }
     screen.close();
@@ -895,6 +978,7 @@ pub(crate) fn add(
     screen: &mut ui::Screen,
     rx: &mpsc::Receiver<Event>,
     sid: &str,
+    log: &mut StartLog,
 ) -> Option<Option<Change>> {
     let items: Vec<(String, String)> = config::PRESETS
         .iter()
@@ -912,7 +996,7 @@ pub(crate) fn add(
             models_url: String::new(),
         }),
     };
-    Some(settle(screen, rx, sid, None, draft).map(Change::Added))
+    Some(settle(screen, rx, sid, None, draft, log).map(Change::Added))
 }
 
 /// `/provider`: add one, or edit or remove a configured one. The provider the
@@ -942,8 +1026,11 @@ pub(crate) fn manage(
     let picked = choose(screen, rx, "Providers", "narrow", "", None, |query| {
         narrow(&items, query)
     })?;
+    // An answer here is in the transcript it was said on; there is nothing to
+    // keep for a screen that is still up.
+    let mut said = StartLog::default();
     if picked == "add" {
-        return add(screen, rx, sid).flatten();
+        return add(screen, rx, sid, &mut said).flatten();
     }
     let (action, name) = picked.split_once(':')?;
     if name == in_use {
@@ -956,7 +1043,7 @@ pub(crate) fn manage(
     match action {
         "edit" => {
             let draft = Draft::Typed(config::Endpoint::of(name, &entry));
-            settle(screen, rx, sid, Some(name), draft).map(|provider| Change::Edited {
+            settle(screen, rx, sid, Some(name), draft, &mut said).map(|provider| Change::Edited {
                 old: name.to_string(),
                 provider,
             })
@@ -1002,13 +1089,14 @@ fn settle(
     sid: &str,
     old: Option<&str>,
     mut draft: Draft,
+    log: &mut StartLog,
 ) -> Option<Option<Provider>> {
     let mut ask = matches!(draft, Draft::Typed(_));
     loop {
         let mut doc = match config::document() {
             Ok(doc) => doc,
             Err(e) => {
-                screen.error(&format!("axe: {e}\n"));
+                keep(log, screen, &format!("axe: {e}\n"), true);
                 return None;
             }
         };
@@ -1025,7 +1113,7 @@ fn settle(
         let pc = match config::put(&mut doc, old, &name, entry) {
             Ok(pc) => pc,
             Err(e) => {
-                screen.error(&format!("axe: {e}\n"));
+                keep(log, screen, &format!("axe: {e}\n"), true);
                 match draft {
                     Draft::Typed(_) => {
                         ask = true;
@@ -1041,15 +1129,25 @@ fn settle(
         screen.set_status("");
         let provider = match checked {
             Ok(provider) => {
-                screen.output(&format!(
-                    "✓ {name}: {} model{}\n",
-                    provider.models.len(),
-                    plural(provider.models.len())
-                ));
+                keep(
+                    log,
+                    screen,
+                    &format!(
+                        "✓ {name}: {} model{}\n",
+                        provider.models.len(),
+                        plural(provider.models.len())
+                    ),
+                    false,
+                );
                 Some(provider)
             }
             Err(e) => {
-                screen.error(&format!("axe: {name}: {}\n", strip_control(&e)));
+                keep(
+                    log,
+                    screen,
+                    &format!("axe: {name}: {}\n", strip_control(&e)),
+                    true,
+                );
                 let mut options = vec![("retry".to_string(), "Retry".to_string())];
                 if matches!(draft, Draft::Typed(_)) {
                     options.push(("edit".to_string(), "Edit".to_string()));
@@ -1081,11 +1179,16 @@ fn settle(
         };
         return match config::save(&doc) {
             Ok(()) => {
-                screen.output(&format!("◦ Saved {name} to {}\n", config::path().display()));
+                keep(
+                    log,
+                    screen,
+                    &format!("◦ Saved {name} to {}\n", config::path().display()),
+                    false,
+                );
                 Some(provider)
             }
             Err(e) => {
-                screen.error(&format!("axe: {e}\n"));
+                keep(log, screen, &format!("axe: {e}\n"), true);
                 None
             }
         };
@@ -1131,21 +1234,28 @@ fn request_fields(cfg: &config::ProviderConfig, sid: &str) -> Value {
     Value::Object(fields)
 }
 
-pub(crate) fn resolve(providers: &[Provider], picks: [Option<&str>; 3]) -> (usize, String) {
+pub(crate) fn resolve(
+    providers: &[Provider],
+    picks: [Option<&str>; 3],
+    log: &mut Option<StartLog>,
+) -> (usize, String) {
     let mut any = false;
     for spec in picks.iter().flatten().copied() {
         any = true;
         if let Some(hit) = find(providers, spec) {
             return hit;
         }
-        crate::text::warn(&format!("model {spec:?} not available"));
+        warn(log, &format!("model {spec:?} not available"));
     }
     let first = (0, providers[0].models[0].id.clone());
     if any {
-        crate::text::warn(&format!(
-            "no configured model is available, using {}",
-            place(providers, first.0, &first.1)
-        ));
+        warn(
+            log,
+            &format!(
+                "no configured model is available, using {}",
+                place(providers, first.0, &first.1)
+            ),
+        );
     }
     first
 }
@@ -1205,8 +1315,11 @@ mod tests {
             ("mail".into(), Standing::Failed),
         ])
         .unwrap();
-        // Tests run without a terminal, so the row is its text alone.
-        assert_eq!(row, "mcp: github 26  ha  mail");
+        let text: Vec<&str> = row.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(text.concat(), "mcp: github 26  ha  mail");
+        // A server that failed is red, one waiting for `/mcp load` is dim.
+        assert_eq!(row[5].0, Paint::Red);
+        assert_eq!(row[3].0, Paint::Dim);
     }
 
     fn provider(name: &str, models: &[&str]) -> Provider {
@@ -1284,27 +1397,31 @@ mod tests {
         ];
         // The directory's pin, when a provider still offers it.
         assert_eq!(
-            resolve(&providers, [Some("q/one"), None, None]),
+            resolve(&providers, [Some("q/one"), None, None], &mut None),
             (1, "q/one".to_string())
         );
         // A pin for a model that went away is passed over for the default,
         // not for the first model the first provider happens to list.
         assert_eq!(
-            resolve(&providers, [Some("gone/x"), Some("p/two"), None]),
+            resolve(&providers, [Some("gone/x"), Some("p/two"), None], &mut None),
             (0, "p/two".to_string())
         );
         // The default is passed over too, for the config's seed.
         assert_eq!(
-            resolve(&providers, [None, Some("gone/x"), Some("q/one")]),
+            resolve(&providers, [None, Some("gone/x"), Some("q/one")], &mut None),
             (1, "q/one".to_string())
         );
         // Nothing resolves: the first model of the first provider.
         assert_eq!(
-            resolve(&providers, [Some("gone/x"), None, Some("gone/y")]),
+            resolve(
+                &providers,
+                [Some("gone/x"), None, Some("gone/y")],
+                &mut None
+            ),
             (0, "p/one".to_string())
         );
         assert_eq!(
-            resolve(&providers, [None, None, None]),
+            resolve(&providers, [None, None, None], &mut None),
             (0, "p/one".to_string())
         );
     }

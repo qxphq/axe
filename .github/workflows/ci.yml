@@ -163,7 +163,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y tmux python3-pyte
-      - run: ./harness.py --expect "mock/mock-1" --expect "ok" "text:ok"
+      # The splash is the transcript's first block: the logo and the release.
+      - run: ./harness.py --expect "mock/mock-1" --expect "ok" --expect "▄▄▄" "text:ok"
 
       # The screen and the kernel are what unit tests cannot see, so the
       # journeys AGENTS.md documents are the gate. Explore mode's confinement
@@ -258,9 +259,12 @@ jobs:
           ./harness.py --wait 1 --scroll 80 '/model' '!Escape' '/sessions' '!Escape' '/skills' '/mcp' \
             '/help' ' !echo hi' '/thinking' '!Escape' '/new' --refute 'panicked'
           # No config: first-run setup adds an endpoint, checks it, saves it,
-          # and the session runs on it.
-          ./harness.py --no-config --wait 1 --scroll 200 '!Enter' 'local' '$MOCK' '!Enter' '!Enter' \
-            '!Escape' '!Enter' 'text:hello' --expect '✓ local: 1 model' --expect 'local/mock-1' \
+          # and the session runs on it. A taller pane: the setup's own lines
+          # are the transcript's first block now, and the frame under them
+          # leaves the first of them above a 24-row screen.
+          ./harness.py --no-config --size 100x40 --wait 1 --scroll 200 '!Enter' 'local' '$MOCK' \
+            '!Enter' '!Enter' '!Escape' '!Enter' 'text:hello' \
+            --expect 'No config at' --expect '✓ local: 1 model' --expect 'local/mock-1' \
             --refute 'panicked'
 
       # A project MCP file is code a repository shipped: one approval, then no

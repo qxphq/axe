@@ -722,8 +722,9 @@ fn done(pending: &VecDeque<String>, input_ended: bool) -> bool {
 impl Session {
     /// One line at a time from a terminal we own. Keys arrive on the channel, so
     /// a turn in flight never blocks the prompt.
-    fn run_interactive(mut self) -> Result<(), String> {
+    fn run_interactive(mut self, start: startup::StartLog) -> Result<(), String> {
         let mut screen = ui::Screen::new().map_err(|e| format!("cannot take the terminal: {e}"))?;
+        screen.splash(start.lines());
         screen.set_explore(self.mode.explore());
         let menu = Rc::new(RefCell::new(self.snapshot()));
         screen.set_slash_completer({
@@ -3557,13 +3558,18 @@ mod tests {
             Some((0, "m".into()))
         );
         assert_eq!(
-            startup::resolve(std::slice::from_ref(&provider), [Some("p/m"), None, None]),
+            startup::resolve(
+                std::slice::from_ref(&provider),
+                [Some("p/m"), None, None],
+                &mut None
+            ),
             (0, "m".into())
         );
         assert_eq!(
             startup::resolve(
                 std::slice::from_ref(&provider),
-                [Some("missing"), Some("p/m"), None]
+                [Some("missing"), Some("p/m"), None],
+                &mut None
             ),
             (0, "m".into())
         );
@@ -4890,9 +4896,28 @@ mod tests {
     #[test]
     fn the_banner_prints_a_plain_mark_when_the_terminal_is_narrow() {
         // No terminal in the test: the width is unknown and the block logo is
-        // the fallback, and the notes follow it.
-        startup::banner(&["a note".to_string()]);
-        startup::banner(&[]);
+        // the fallback, and the notes follow it, one blank row under it.
+        let mut log = startup::StartLog::default();
+        startup::banner(&mut log, &["a note".to_string()]);
+        let rows: Vec<String> = log
+            .lines()
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(rows[0].starts_with(" ▄▄▄"), "{rows:?}");
+        assert!(rows[1].contains(env!("CARGO_PKG_VERSION")), "{rows:?}");
+        assert_eq!(rows[3], "", "{rows:?}");
+        assert_eq!(rows[4], "a note", "{rows:?}");
+        // No notes is the logo alone.
+        let mut log = startup::StartLog::default();
+        startup::banner(&mut log, &[]);
+        assert_eq!(log.lines().len(), 3);
     }
 
     fn down(code: KeyCode) -> Event {
