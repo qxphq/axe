@@ -118,6 +118,9 @@ pub struct Config {
     pub skills: Vec<PathBuf>,
     /// The terminal notification a long turn ends with; `None` is silence.
     pub notify: Option<Notify>,
+    /// Keys the file carried that axe does not define: ignored, and named by
+    /// the startup line so a typo is never silent.
+    pub unknown: Vec<String>,
 }
 
 pub fn path() -> PathBuf {
@@ -380,8 +383,9 @@ fn resolve_path(raw: &str) -> PathBuf {
     p
 }
 
-/// The keys a file defines. A typo would otherwise change what a session does
-/// with no sign that it did, so anything else is refused.
+/// The keys a file defines. A key not listed here is ignored, not refused: a
+/// typo changes nothing, and the line startup prints naming it is what stops
+/// that from being silent.
 pub(crate) const TOP_KEYS: &[&str] = &[
     "providers",
     "base_url",
@@ -408,7 +412,20 @@ pub(crate) const PROVIDER_KEYS: &[&str] = &[
     "thinking",
 ];
 
-/// A section of the file: an object, and only the keys it defines.
+std::thread_local! {
+    /// Keys the file carries that axe does not define, as they were read:
+    /// ignored, and handed to `Config::unknown` for the startup line. A typo
+    /// changes nothing, and it must not be silent either.
+    static UNKNOWN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The unknown keys read so far, in the order they were met.
+fn take_unknown() -> Vec<String> {
+    UNKNOWN.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
+}
+
+/// A section of the file: an object, and its keys. Anything the file does not
+/// define is recorded for the warning and left alone.
 fn section<'a>(
     value: &'a Value,
     keys: &[&str],
@@ -419,10 +436,12 @@ fn section<'a>(
     };
     for key in map.keys() {
         if !keys.contains(&key.as_str()) {
-            return Err(format!(
-                "{context}unknown key \"{key}\" (axe takes {})",
-                keys.join(", ")
-            ));
+            UNKNOWN.with(|seen| {
+                seen.borrow_mut().push(format!(
+                    "{context}unknown key \"{key}\" (axe takes {})",
+                    keys.join(", ")
+                ))
+            });
         }
     }
     Ok(map)
@@ -644,6 +663,7 @@ fn parse_notify(v: &Value) -> Result<Option<Notify>, String> {
 }
 
 fn parse_value(v: &Value) -> Result<Config, String> {
+    let _ = take_unknown();
     no_literal_key(v, "")?;
     section(v, TOP_KEYS, "")?;
     let top_url = string_field(v.get("base_url"), "base_url", "")?;
@@ -721,6 +741,7 @@ fn parse_value(v: &Value) -> Result<Config, String> {
         agents: string_field(v.get("agents"), "agents", "")?.map(|raw| resolve_path(&raw)),
         skills: parse_skills(v)?,
         notify: parse_notify(v)?,
+        unknown: take_unknown(),
     })
 }
 
@@ -909,8 +930,6 @@ mod tests {
         .is_err());
     }
 
-    /// A typo must not change what a session does in silence: the key list is
-    /// the file's contract, at the top level and in a provider.
     /// The request-shaping keys pi sends as compat flags are config here: a
     /// ceiling and the field it travels in, the cache-routing session field,
     /// and retention.
@@ -960,32 +979,66 @@ mod tests {
         .is_err());
     }
 
+    /// A key the file does not define changes nothing, and is named for the
+    /// startup line: a typo is never silent and never fatal.
     #[test]
-    fn a_key_the_file_does_not_define_is_an_error() {
-        let err = parse_value(&serde_json::json!({
+    fn a_key_the_file_does_not_define_is_ignored_and_named() {
+        let cfg = parse_value(&serde_json::json!({
             "base_url": "http://p",
             "agent": "~/AGENTS.md"
         }))
-        .err()
         .unwrap();
-        assert!(err.contains("unknown key \"agent\""), "{err}");
-        assert!(err.contains("agents"), "the message names the keys: {err}");
+        assert_eq!(cfg.unknown.len(), 1, "{:?}", cfg.unknown);
+        assert!(
+            cfg.unknown[0].contains("unknown key \"agent\""),
+            "{:?}",
+            cfg.unknown
+        );
+        assert!(
+            cfg.unknown[0].contains("agents"),
+            "the message names the keys: {:?}",
+            cfg.unknown
+        );
+        // The known key beside it still parses, and the typo left nothing set.
+        assert!(cfg.agents.is_none());
 
-        let err = parse_value(&serde_json::json!({
+        let cfg = parse_value(&serde_json::json!({
             "providers": {"p": {"base_url": "http://p", "api_key_envr": "K"}}
         }))
-        .err()
         .unwrap();
-        assert!(err.contains("provider \"p\""), "{err}");
-        assert!(err.contains("unknown key \"api_key_envr\""), "{err}");
+        assert_eq!(cfg.unknown.len(), 1);
+        assert!(
+            cfg.unknown[0].contains("provider \"p\""),
+            "{:?}",
+            cfg.unknown
+        );
+        assert!(
+            cfg.unknown[0].contains("unknown key \"api_key_envr\""),
+            "{:?}",
+            cfg.unknown
+        );
+        assert!(cfg.providers[0].api_key_env.is_none());
 
+        // Nested sections say it the same way, and the parse still lands.
         for nested in [
             serde_json::json!({"base_url": "http://p", "search": {"brave": {}, "googel": {}}}),
             serde_json::json!({"base_url": "http://p", "search": {"brave": {"token": "x"}}}),
+            serde_json::json!({"base_url": "http://p", "notify": {"via": "bell", "when": 1}}),
         ] {
-            let err = parse_value(&nested).err().unwrap();
-            assert!(err.contains("unknown key"), "{err}");
+            let cfg = parse_value(&nested).unwrap();
+            assert!(
+                cfg.unknown.iter().any(|line| line.contains("unknown key")),
+                "{:?}",
+                cfg.unknown
+            );
         }
+
+        // A file with nothing unknown in it reports nothing.
+        let cfg = parse_value(&serde_json::json!({
+            "providers": {"p": {"base_url": "http://p", "max_tokens": 5}}
+        }))
+        .unwrap();
+        assert!(cfg.unknown.is_empty(), "{:?}", cfg.unknown);
 
         // `providers` and the top-level shorthand are one thing said twice.
         assert!(parse_value(&serde_json::json!({
@@ -1062,10 +1115,24 @@ mod tests {
             serde_json::json!({"via": "osc9", "after": -1}),
             serde_json::json!({"via": "osc9", "after": 1.5}),
             serde_json::json!({"via": "osc9", "after": "15"}),
-            serde_json::json!({"via": "osc9", "afer": 15}),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");
         }
+        // A misspelt key is ignored and named, not refused: the entry still
+        // keeps what it got right, at the default delay.
+        let cfg = parse(serde_json::json!({"via": "osc9", "afer": 15})).unwrap();
+        assert_eq!(
+            cfg.notify,
+            Some(Notify {
+                via: Via::Osc9,
+                after: Duration::from_secs(NOTIFY_AFTER)
+            })
+        );
+        assert!(
+            cfg.unknown.iter().any(|line| line.contains("\"afer\"")),
+            "{:?}",
+            cfg.unknown
+        );
     }
 
     #[test]
