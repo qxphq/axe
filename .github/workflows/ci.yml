@@ -192,49 +192,50 @@ jobs:
             '!Space' '!Space' '!Space' '!Space' '!Space' '!Space' '!Escape' '!Escape' \
             --expect 'Explore: off' --expect 'a full bash are available'
 
-      - name: a click opens a failure's whole text in a box
+      - name: a click opens a failure's whole text in place
         run: |
-          # A click on a failed call's red line opens the whole result in a
-          # box over a dimmed screen; Esc closes it.
-          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+          # A click on a failed call's row opens the whole result under it, in
+          # the transcript, and Esc puts it away again.
+          ./harness.py --size 80x24 --scroll 0 --wait 1 --timeout 15 \
             'tool:bash:{"command":"ls /no/such/path"}' '!Escape' '!Escape' \
-            '@mouse:down:6:14' '@mouse:up:6:14' --expect '┌ ✗ bash' \
-            --expect 'No such file or directory'
+            '@mouse:down:6:14' '@mouse:up:6:14' --expect '✗ bash' \
+            --expect 'exit: 2'
 
-      - name: a child session's row opens its answer in a box
+      - name: a child session's row opens its answer
         run: |
           # An `agent` call runs a sessionless child whose answer the parent
           # reads; the transcript keeps one row per call, and a click on it
-          # opens the child's answer whole.
-          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+          # opens the child's answer and trace in place.
+          ./harness.py --size 80x24 --scroll 0 --wait 1 \
             'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
             '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' \
             --expect 'child answer'
 
       - name: a mouse drag selects, copies and quotes
         run: |
-          # `mouse` is opt-in: with it a drag over the transcript reverses the
-          # cells it crosses, copies them, and Alt+Q quotes that same text;
-          # without it the same drag is not axe's to see. The row is counted
-          # from the frame up, which nothing above the frame can move: six
-          # rows above the frame's top is `alpha`'s row at this size.
-          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 'text:hi' \
+          # The mouse is always axe's: a drag over the transcript reverses the
+          # cells it crosses, copies them, and Alt+Q quotes that same text. The
+          # row is counted from the frame up, which nothing above the frame can
+          # move: six rows above the frame's top is `alpha`'s row at this size.
+          ./harness.py --size 80x24 --scroll 0 --wait 1 'text:hi' \
             ' !echo alpha' ' !echo beta' \
             '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' --expect '> alpha'
-          ./harness.py --size 80x24 --scroll 0 --wait 1 'text:hi' ' !echo alpha' \
-            '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' \
-            --refute '> alpha' --expect 'nothing selected'
+
+      - name: the wheel scrolls the transcript axe holds
+        run: |
+          ./harness.py --size 80x24 --wait 1 --timeout 15 \
+            'text:one' 'text:two' 'text:three' 'text:four' 'text:five' \
+            '@wheel:up:10:5' --expect '↑ 3'
 
       - name: a resize, fetch paging, the host guard and /compact
         run: |
           set -ex
           ./harness.py --wait 1 --scroll 60 'text:hello' '@resize:60x20' 'text:again' --expect 'again'
-          # Narrowing rewraps the frame's long rows; the next block still sits
-          # one blank row under the last one, not under the rewrapped rows.
+          # Narrowing rewraps what axe drew; the next block still sits one
+          # blank row under the last one, not under the rewrapped rows.
           ./harness.py --size 60x30 --wait 1 --scroll 60 'text:aaa' '@resize:40x30' 'text:bbb' \
             --expect $' aaa\n\n █ text:bbb'
-          # A terminal that truncates instead leaves the measurement nothing to
-          # confirm: no row is claimed, so the reply above the frame survives.
+          # The same through a pty read by pyte, which is not tmux.
           ./harness.py --term pyte --size 60x30 --wait 1 --scroll 60 'text:aaa' '@resize:40x30' 'text:bbb' \
             --expect $' █ text:aaa\n\n aaa\n' --expect $' bbb\n'
           # A terminal too short for the whole frame keeps a row above it, so

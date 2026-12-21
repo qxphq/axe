@@ -38,8 +38,8 @@ compete in features with your shell, your tools or your OS.
 ## Features
 
 - 🪶 **One binary, seven dependencies** — no runtime, no daemon, no Node.
-- 💬 **A scrolling REPL**, not a TUI: the transcript is your scrollback, and
-  markdown, syntax-free code blocks and tool calls land in it.
+- 💬 **A scrolling REPL** that draws its own transcript: the wheel scrolls it, a
+  drag selects and copies, and a click opens a call's whole text under its row.
 - 🔌 **Provider-agnostic** — DeepSeek, OpenCode Go, Fireworks or any endpoint
   you describe, by config only, never by code path.
 - 🧰 **Nine tools** — `read`, `write`, `edit`, `bash`, `bg`, `agent`, `about`,
