@@ -25,7 +25,7 @@ pub(crate) enum Input {
     Menu(usize),
     /// Esc on a chooser.
     Cancel,
-    /// A `bg notify` note the prompt found waiting: a turn starts from it.
+    /// A `[bg]` note the prompt found waiting: a turn starts from it.
     Note(String),
 }
 

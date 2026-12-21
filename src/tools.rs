@@ -52,14 +52,14 @@ const EDIT: Spec = Spec {
 
 const BASH: Spec = Spec {
     name: "bash",
-    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr. A command still running after 3s is handed to `bg`: the call returns its task id, and `bg check` polls it. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
-    parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"}},"required":["command"]}"#,
+    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr. Waits for the command up to `timeout` seconds (default 10, max 120); a command still running then is handed to `bg`, and the call returns its task id. Its exit and output arrive as a `[bg]` note by themselves — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
+    parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"},"timeout":{"type":"integer","description":"Seconds to wait for the command before handing it to `bg` (default 10, max 120)"}},"required":["command"]}"#,
 };
 
 const BG: Spec = Spec {
     name: "bg",
-    description: "Run a command in the background so the turn keeps moving: `start` returns an id at once, `check` returns the status and whatever the task wrote since your last check, `kill` stops it. When a task ends, its exit status and the output written since the last report are delivered to you as a note on their own — no poll needed; `notify` adds progress notes every `every` seconds while it runs (0 cancels; capped at 15 minutes). Use it to start something long-running — builds, installs, test suites, servers — without waiting for the handoff. When a task is running, tell the user in one brief line what you are waiting for. No timeout; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
-    parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","check","kill","notify"],"description":"start a task, check a task, kill a task, or schedule status notifications for a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (check, kill, notify)"},"every":{"type":"integer","description":"Seconds between notifications; 0 turns them off (notify)"}},"required":["action"]}"#,
+    description: "Run a command off the turn: `start` returns an id at once; `wait` blocks until the task ends, or `timeout` seconds pass (default 60, max 300), and returns its report; `check` returns the status and whatever the task wrote since the last report; `kill` stops its process group. A task that ends reports by itself as a `[bg]` note — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Use it for what outlives a turn — a server, an install, a suite — or to run several at once. When a task is running, tell the user in one brief line what you are waiting for. A task runs until it ends or the session does; killed at 64 MiB of output. Confinement is `bash`'s, taken when the task starts, so a mode flip leaves it where it is.",
+    parameters: r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","wait","check","kill"],"description":"start a task, wait for a task, check a task, or kill a task"},"command":{"type":"string","description":"Command passed to sh -c (start)"},"id":{"type":"integer","description":"Task id that start returned (wait, check, kill)"},"timeout":{"type":"integer","description":"Seconds `wait` blocks before reporting (default 60, max 300)"}},"required":["action"]}"#,
 };
 
 /// axe's manual (`INTERNAL.md`), compiled in: the binary describes itself
@@ -74,7 +74,7 @@ const ABOUT: Spec = Spec {
 
 const AGENT: Spec = Spec {
     name: "agent",
-    description: "Run a prompt in a fresh axe session — its own history and working directory — and return that session's final text. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model unless `model` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, and a click on it opens the child's answer and its tool-call trace — the trace is never in a request, though a failed child's result carries its exit status and the last words of its trace. Foreground (default) blocks the turn until the child finishes; ESC kills it. `background: true` returns a task id at once — `bg check` polls it, the answer arrives as a bg note, and the child is killed with this session like any bg task. Tool calls run one at a time, so parallel children need `background`. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
+    description: "Run a prompt in a fresh axe session — its own history and working directory — and return that session's final text. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model unless `model` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, and a click on it opens the child's answer and its tool-call trace — the trace is never in a request, though a failed child's result carries its exit status and the last words of its trace. Foreground (default) blocks the turn until the child finishes; ESC kills it. `background: true` returns a task id at once — `bg wait` blocks for it, or its answer arrives as a `[bg]` note, and the child is killed with this session like any bg task. Tool calls run one at a time, so parallel children need `background`. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
     parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"background":{"type":"boolean","description":"Return a bg task id at once; the answer arrives as a bg note"}},"required":["prompt"]}"#,
 };
 
@@ -90,9 +90,11 @@ const READ_CHARS: usize = 50_000;
 /// this keeps one call from loading a huge scratch file into memory.
 const BASH_BYTES: u64 = 1 << 20;
 
-/// A `bash` call that is still running after this is handed to `bg`, so a
-/// build, install or server never blocks the turn.
-const DETACH_AFTER: Duration = Duration::from_secs(3);
+/// Seconds `bash` waits for its command unless `timeout` says otherwise, and
+/// the most it will wait: past it the command is handed to `bg`, so an
+/// install or a server never holds the turn for good.
+const BASH_WAIT: u64 = 10;
+const BASH_WAIT_MAX: u64 = 120;
 
 /// Characters of a command's result the model sees. Past it the capture files
 /// are kept and named: the middle of a long log is how a build failed, and
@@ -314,7 +316,7 @@ pub fn execute(name: &str, args: &str, cancel: &Cancel, mode: Mode) -> String {
         "read" => read(&args),
         "bash" => bash(&args, cancel, mode),
         "agent" => agent(&args, cancel, mode),
-        "bg" => bg(&args, mode),
+        "bg" => bg(&args, cancel, mode),
         // Documentation, no I/O: the same answer in both modes.
         "about" => MANUAL_TEXT.to_string(),
         // The catalogue is mode-independent, so a toggle leaves the cached
@@ -671,6 +673,10 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Ok(command) => command,
         Err(e) => return e,
     };
+    let wait = match integer(args, "timeout") {
+        Ok(wait) => wait.unwrap_or(BASH_WAIT).min(BASH_WAIT_MAX),
+        Err(e) => return e,
+    };
 
     // Output goes to capture files, not pipes: a command that leaves a
     // background process behind must not be able to keep this call waiting on
@@ -715,14 +721,13 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
                         Err(e) => return format!("error: wait: {e}"),
                     }
                 }
-                if start.elapsed() > DETACH_AFTER {
-                    // The model asked for a shell command, not for a block: a
-                    // command still running is a task now, and the turn keeps
-                    // moving while it runs. The child is not touched.
+                if start.elapsed() >= Duration::from_secs(wait) {
+                    // The model waited as long as it asked to: the command is
+                    // a task now, and the turn ends so its report can wake the
+                    // session. The child is not touched.
                     let id = register_task(child, out_file, err_file, start, mode.explore(), false);
                     return format!(
-                        "task {id}: still running after {}s; poll with bg check\n",
-                        DETACH_AFTER.as_secs()
+                        "task {id}: still running after {wait}s; bg wait {id} waits for it, or its exit arrives as a [bg] note\n",
                     );
                 }
                 if !too_big {
@@ -1201,22 +1206,22 @@ struct Task {
     /// Whether the task is an `agent` child: its stderr is the child's trace,
     /// which a report keeps out of the model's way unless the child failed.
     agent: bool,
-    /// Seconds between `notify` progress notes; 0 is off.
-    notify: u64,
-    /// When the next progress note is due.
-    notify_at: Option<Instant>,
+    /// Whether a `bg wait` is inside the turn asking for the exit: the
+    /// watcher's note is for a task nobody is waiting on.
+    waiting: bool,
     /// Whether the task's exit has already been reported to the session: a
-    /// check or a kill that rendered it suppresses the watcher's own note.
+    /// check, a wait or a kill that rendered it suppresses the watcher's own
+    /// note.
     notified: bool,
 }
 
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
 static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
 
-/// Notifications `bg notify` produced and the session has not read yet: the
-/// prompt takes one when it is idle. A note for a task whose earlier note is
-/// still waiting is folded into it, so a long turn costs one delivery, not a
-/// backlog.
+/// `[bg]` notes the session has not read yet: the prompt takes them when it
+/// is idle. A note for a task whose earlier note is still waiting is folded
+/// into it, and the prompt takes the whole queue at once, so tasks ending
+/// together cost one turn, not one each.
 static NOTES: Mutex<VecDeque<(usize, String)>> = Mutex::new(VecDeque::new());
 
 /// Serializes the tests that touch the shared task registry or notes queue:
@@ -1225,13 +1230,13 @@ static NOTES: Mutex<VecDeque<(usize, String)>> = Mutex::new(VecDeque::new());
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// The oldest notification waiting, for the prompt to turn into a turn.
+/// Every note waiting, joined, for the prompt to turn into one turn.
 pub(crate) fn take_note() -> Option<String> {
-    NOTES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop_front()
-        .map(|(_, text)| text)
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    if notes.is_empty() {
+        return None;
+    }
+    Some(notes.drain(..).map(|(_, text)| text).collect())
 }
 
 /// A session boundary: the old session's tasks are killed and forgotten, and
@@ -1243,7 +1248,6 @@ pub(crate) fn end_session() {
     NOTES.lock().unwrap_or_else(PoisonError::into_inner).clear();
     let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
     for task in tasks.iter_mut() {
-        task.notify = 0;
         task.notified = true;
         if task.status.is_none() {
             let pid = task.child.id() as i32;
@@ -1272,14 +1276,14 @@ fn deliver_note(id: usize, text: String) {
     }
 }
 
-fn bg(args: &Value, mode: Mode) -> String {
+fn bg(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     match string(args, "action") {
         Ok("start") => bg_start(args, mode),
+        Ok("wait") => bg_wait(args, cancel),
         Ok("check") => bg_check(args),
         Ok("kill") => bg_kill(args),
-        Ok("notify") => bg_notify(args),
         Ok(other) => {
-            format!("error: bg: \"action\" must be start, check, kill or notify, got {other:?}")
+            format!("error: bg: \"action\" must be start, wait, check or kill, got {other:?}")
         }
         Err(e) => e,
     }
@@ -1344,14 +1348,19 @@ fn register_task(
                 reap(task);
                 if task.status.is_some() {
                     // The child is over: one exit report, subscribed or not.
-                    // A check or a kill that already rendered it set `notified`.
+                    // A check, a wait or a kill that already rendered it set
+                    // `notified`, and a `wait` in flight asks for it itself.
                     if task.notified {
                         return;
                     }
-                    task.notified = true;
-                    // A preview: a check that follows the note still gets the
-                    // whole output, so the exit is never lost to the note.
-                    (Some(report(task, false)), true)
+                    if task.waiting {
+                        (None, false)
+                    } else {
+                        task.notified = true;
+                        // A preview: a check that follows the note still gets
+                        // the whole output, so the exit is never lost to it.
+                        (Some(report(task, false)), true)
+                    }
                 } else {
                     // A task the model never checks must still not fill the
                     // disk: the cap is watched, not only measured on demand.
@@ -1361,13 +1370,9 @@ fn register_task(
                         sandbox::kill_group("-KILL", pid);
                         too_big.store(true, Ordering::Relaxed);
                     }
-                    let due =
-                        task.notify > 0 && task.notify_at.is_some_and(|at| Instant::now() >= at);
-                    let note = due.then(|| {
-                        task.notify_at = Some(Instant::now() + Duration::from_secs(task.notify));
-                        bg_report(task)
-                    });
-                    (note, false)
+                    // Still running: the exit is the one report, and the
+                    // watcher stays for the output cap alone.
+                    (None, false)
                 }
             };
             if let Some(report) = note {
@@ -1395,8 +1400,7 @@ fn register_task(
             reaped,
             explore,
             agent,
-            notify: 0,
-            notify_at: None,
+            waiting: false,
             notified: false,
         });
     id
@@ -1426,35 +1430,52 @@ fn bg_check(args: &Value) -> String {
     bg_report(&mut tasks[index])
 }
 
-/// `notify` arms a timer that delivers the task's report every `every` seconds
-/// as a note the session reads when it is idle: the model schedules its own
-/// status pings and nothing blocks to wait for them. 0 turns them off.
-fn bg_notify(args: &Value) -> String {
+/// Block inside the turn until the task ends, or `timeout` seconds pass, and
+/// report as a check does. The model waits here instead of polling; ESC stops
+/// the waiting, not the task.
+fn bg_wait(args: &Value, cancel: &Cancel) -> String {
     let id = match integer(args, "id") {
         Ok(Some(id)) => id,
         Ok(None) => return "error: missing \"id\"".to_string(),
         Err(e) => return e,
     };
-    let every = match integer(args, "every") {
-        // A progress note more than a quarter hour apart is a stalled watch,
-        // and a huge interval would overflow the timer: clamp both ends.
-        Ok(Some(every)) => every.min(900),
-        Ok(None) => return "error: missing \"every\"".to_string(),
+    let timeout = match integer(args, "timeout") {
+        Ok(timeout) => timeout.unwrap_or(60).min(300),
         Err(e) => return e,
     };
-    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(task) = tasks.iter_mut().find(|task| task.id as u64 == id) else {
-        return format!("error: bg: no task {id}");
-    };
-    if task.status.is_some() {
-        return bg_report(task);
+    {
+        let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(task) = tasks.iter_mut().find(|task| task.id as u64 == id) else {
+            return format!("error: bg: no task {id}");
+        };
+        // Claim the exit: the watcher must not deliver a note the wait is
+        // about to hand over itself.
+        task.waiting = true;
     }
-    task.notify = every;
-    task.notify_at = (every > 0).then(|| Instant::now() + Duration::from_secs(every));
-    if every == 0 {
-        format!("task {id}: notifications off\n")
-    } else {
-        format!("task {id}: notifying every {every}s\n")
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    loop {
+        let report = {
+            // Not held across the sleep: the watcher needs the registry too.
+            let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(task) = tasks.iter_mut().find(|task| task.id as u64 == id) else {
+                return format!("error: bg: no task {id}");
+            };
+            reap(task);
+            if task.status.is_some() || cancel.cancelled() || Instant::now() >= deadline {
+                task.waiting = false;
+                let interrupted = task.status.is_none() && cancel.cancelled();
+                Some((bg_report(task), interrupted))
+            } else {
+                None
+            }
+        };
+        match report {
+            Some((text, true)) => {
+                return format!("{text}interrupted by user (ESC); the task keeps running\n")
+            }
+            Some((text, false)) => return text,
+            None => thread::sleep(Duration::from_millis(20)),
+        }
     }
 }
 
@@ -2241,20 +2262,35 @@ mod tests {
         assert!(third.contains("no output"), "{third}");
     }
 
-    /// `bash` does not block the turn on a long command: past 3s the child is
-    /// a task, the call returns its id, and `check` picks the log up from the
-    /// start without repeating a byte the call already showed.
+    /// `bash` waits for its command up to `timeout` seconds: one that finishes
+    /// inside it is the plain result.
+    #[test]
+    fn bash_waits_for_a_command_within_its_timeout() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = execute(
+            "bash",
+            &json!({ "command": "printf one", "timeout": 5 }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.starts_with("exit: 0"), "{out}");
+        assert!(out.contains("one"), "{out}");
+    }
+
+    /// Past `timeout` the child is a task, the call returns its id, and the
+    /// report picks the log up from the start without repeating a byte the
+    /// call already showed.
     #[test]
     fn a_long_bash_call_is_handed_to_bg() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let out = execute(
             "bash",
-            &json!({ "command": "printf one; sleep 4; printf two" }).to_string(),
+            &json!({ "command": "printf one; sleep 4; printf two", "timeout": 1 }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
         assert!(out.starts_with("task "), "{out}");
-        assert!(out.contains("still running after 3s"), "{out}");
+        assert!(out.contains("still running after 1s"), "{out}");
         let id: u64 = out
             .strip_prefix("task ")
             .and_then(|rest| rest.split(':').next())
@@ -2325,84 +2361,151 @@ mod tests {
         }
     }
 
-    /// `notify` delivers the report on its own timer, without the call
-    /// blocking, and the notes stop when the task exits or `every` is 0.
+    /// `wait` blocks inside the turn until the task ends, and hands over the
+    /// whole log, exactly as the checks before it would have.
     #[test]
-    fn notify_delivers_status_notes_until_the_task_ends_or_is_cancelled() {
+    fn wait_blocks_for_the_task_and_reports_it() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let id = bg_start("printf one; sleep 2; printf two");
-        let out = execute(
-            "bg",
-            &json!({ "action": "notify", "id": id, "every": 1 }).to_string(),
-            &Cancel::new(),
-            Mode::Normal,
-        );
-        assert!(out.contains("notifying every 1s"), "{out}");
-        let deadline = Instant::now() + Duration::from_secs(8);
-        let mut all = String::new();
-        while Instant::now() < deadline && !all.contains("exit 0") {
-            if let Some(note) = take_note() {
-                if note.starts_with(&format!("[bg] task {id}:")) {
-                    all.push_str(&note);
-                }
-            }
+        let id = bg_start("printf one; sleep 3; printf two");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first = String::new();
+        while !first.contains("one") && Instant::now() < deadline {
+            first = bg_check(id);
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(all.contains("running"), "{all}");
-        assert!(all.contains("exit 0"), "{all}");
-        assert!(all.contains("two"), "{all}");
-        // The exit is the last note: the watcher stops with the task.
-        thread::sleep(Duration::from_millis(1500));
-        assert!(take_note().is_none(), "a note outlived the task");
-
-        // `every: 0` turns a live task's notifications off.
-        let id = bg_start("sleep 30");
-        execute(
-            "bg",
-            &json!({ "action": "notify", "id": id, "every": 1 }).to_string(),
-            &Cancel::new(),
-            Mode::Normal,
-        );
+        assert!(first.starts_with(&format!("task {id}: running")), "{first}");
+        let start = Instant::now();
         let out = execute(
             "bg",
-            &json!({ "action": "notify", "id": id, "every": 0 }).to_string(),
+            &json!({ "action": "wait", "id": id, "timeout": 10 }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
-        assert!(out.contains("notifications off"), "{out}");
-        // A note the first tick already queued is the only one there will be.
-        thread::sleep(Duration::from_millis(200));
-        while take_note().is_some() {}
-        thread::sleep(Duration::from_millis(1500));
-        assert!(take_note().is_none(), "a cancelled notify still fired");
+        assert!(out.contains("exit 0"), "{out}");
+        assert!(out.contains("two"), "{out}");
+        assert!(
+            !out.contains("one"),
+            "the check already handed over one: {out}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        // Waited on a task already over: the report, at once.
+        let quick = execute(
+            "bg",
+            &json!({ "action": "wait", "id": id, "timeout": 5 }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(quick.contains("exit 0"), "{quick}");
+        assert!(quick.contains("no output"), "{quick}");
+    }
+
+    /// A `wait` that runs out reports like a check: still running, with what
+    /// the task wrote so far. Arguments the action needs are errors.
+    #[test]
+    fn wait_times_out_and_reports_what_it_has() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("printf one; sleep 30");
+        let start = Instant::now();
+        let out = execute(
+            "bg",
+            &json!({ "action": "wait", "id": id, "timeout": 1 }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.starts_with(&format!("task {id}: running")), "{out}");
+        assert!(out.contains("one"), "{out}");
+        assert!(
+            !out.contains("interrupted"),
+            "a timeout is not an ESC: {out}"
+        );
+        assert!(
+            start.elapsed() >= Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
         execute(
             "bg",
             &json!({ "action": "kill", "id": id }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
-        while take_note().is_some() {}
-
-        // Arguments the action needs are errors the model can act on.
         let out = execute(
             "bg",
-            &json!({ "action": "notify", "id": 9999, "every": 1 }).to_string(),
+            &json!({ "action": "wait", "id": 9999 }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
         assert!(out.contains("no task 9999"), "{out}");
         let out = execute(
             "bg",
-            &json!({ "action": "notify", "id": id }).to_string(),
+            &json!({ "action": "wait" }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
-        assert!(out.contains("missing \"every\""), "{out}");
+        assert!(out.contains("missing \"id\""), "{out}");
     }
 
-    /// A task's exit kicks the model on its own: no `notify` has to be armed.
+    /// ESC stops the waiting, not the task: `wait` says the user interrupted
+    /// it, and the task is still there for a check or a kill.
     #[test]
-    fn a_task_kicks_the_model_when_it_ends_without_notify() {
+    fn wait_is_interrupted_by_cancel_and_leaves_the_task_running() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("sleep 30");
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let start = Instant::now();
+        let out = execute(
+            "bg",
+            &json!({ "action": "wait", "id": id, "timeout": 30 }).to_string(),
+            &cancel,
+            Mode::Normal,
+        );
+        assert!(out.contains("interrupted by user (ESC)"), "{out}");
+        assert!(out.contains("running"), "{out}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        let out = bg_check(id);
+        assert!(out.starts_with(&format!("task {id}: running")), "{out}");
+        execute(
+            "bg",
+            &json!({ "action": "kill", "id": id }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+    }
+
+    /// A task ending while a `wait` is in flight is the wait's result alone:
+    /// the watcher does not also send its `[bg]` note.
+    #[test]
+    fn a_wait_in_flight_suppresses_the_watchers_note() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = bg_start("printf one; sleep 1; printf two");
+        while take_note().is_some() {}
+        let out = execute(
+            "bg",
+            &json!({ "action": "wait", "id": id, "timeout": 10 }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.contains("exit 0"), "{out}");
+        thread::sleep(Duration::from_millis(600));
+        let stray = std::iter::from_fn(take_note).collect::<String>();
+        assert!(
+            stray.is_empty(),
+            "a note doubled the wait's report: {stray:?}"
+        );
+    }
+
+    /// A task's exit kicks the model on its own; nothing has to ask for it.
+    #[test]
+    fn a_task_kicks_the_model_when_it_ends() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let id = bg_start("printf one; sleep 1; printf two");
         let start = Instant::now();
@@ -2436,45 +2539,22 @@ mod tests {
         let out = bg_until(id);
         assert!(out.contains("exit 0"), "{out}");
         thread::sleep(Duration::from_millis(1000));
-        let stray: Vec<String> = std::iter::from_fn(take_note).collect();
-        assert!(
-            !stray
-                .iter()
-                .any(|note| note.starts_with(&format!("[bg] task {id}:"))),
-            "{stray:?}"
-        );
+        let stray = std::iter::from_fn(take_note).collect::<String>();
+        assert!(!stray.contains(&format!("[bg] task {id}:")), "{stray:?}");
     }
 
-    /// A task that returns is reported as soon as its exit is seen, not at the
-    /// next tick: an hour-long interval still kicks the model when it ends.
+    /// Tasks ending together are one note, so the prompt turns them into one
+    /// turn rather than one each: one take drains the whole queue.
     #[test]
-    fn a_task_exit_is_delivered_at_once_even_with_a_long_interval() {
+    fn notes_from_tasks_ending_together_arrive_as_one() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let id = bg_start("sleep 1");
-        let out = execute(
-            "bg",
-            &json!({ "action": "notify", "id": id, "every": 3600 }).to_string(),
-            &Cancel::new(),
-            Mode::Normal,
-        );
-        assert!(out.contains("notifying every 900s"), "{out}");
-        let start = Instant::now();
-        let deadline = start + Duration::from_secs(5);
-        let mut note = None;
-        while Instant::now() < deadline {
-            if let Some(found) = take_note() {
-                note = Some(found);
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let note = note.expect("the exit note");
-        assert!(note.contains("exit 0"), "{note}");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
+        while take_note().is_some() {}
+        deliver_note(1, "[bg] task 1: exit 0 (0s)\n".to_string());
+        deliver_note(2, "[bg] task 2: exit 0 (0s)\n".to_string());
+        let note = take_note().expect("the notes");
+        assert!(note.contains("[bg] task 1:"), "{note}");
+        assert!(note.contains("[bg] task 2:"), "{note}");
+        assert!(take_note().is_none(), "the drain left a note behind");
     }
 
     /// A task is `bash`'s child in every way that matters: explore mode's
@@ -2508,7 +2588,7 @@ mod tests {
             &cancel,
             Mode::Normal
         )
-        .contains("start, check, kill or notify"));
+        .contains("start, wait, check or kill"));
         assert!(execute(
             "bg",
             &json!({ "action": "start" }).to_string(),

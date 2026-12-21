@@ -58,7 +58,7 @@ invariants a change must not break.
    are results for the model, not harness failures, and an argument its schema
    typed is never silently defaulted: absent is the default, a wrong type is an
    error the model can act on. Truncate output, hand a `bash` call still
-   running after 3s to `bg`, cap `bg`'s
+   running past its `timeout` to `bg`, cap `bg`'s
    output and kill the task past it, cap `fetch` at 1 MiB/50 000 chars and
    `web_search` at 1 MiB/20
    results; a `bash`, `bg`, `agent` or MCP result cut to fit names an owner-only file holding
@@ -320,7 +320,8 @@ invariants a change must not break.
   the request and hands to replay.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
   task registry (a task is a child the turn does not wait for — `bg start`, or
-  a `bash` call still running after 3s — confined when it starts, and killed
+  a `bash` call past its timeout — which `bg wait` blocks for and `bg check`
+  polls; confined when it starts, and killed
   with the session: at a boundary, `end_session`, and at exit, `cleanup`), `about`,
   `agent` (the binary spawned again, sessionless: the child's stdout is the
   answer, its stderr the trace, its record display-only), and `Mode`: the tool
