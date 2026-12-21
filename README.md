@@ -1,12 +1,10 @@
-<p align="center">
+<div align="center">
 <pre>
  ▄▄▄  ▄▄ ▄▄ ▄▄▄▄▄
 ██▀██ ▀█▄█▀ ██▄▄
 ██▀██ ██ ██ ██▄▄▄
 </pre>
-</p>
-
-<h1 align="center">axe</h1>
+</div>
 
 <p align="center">
   <strong>A tiny coding agent in Rust: one binary, one line REPL, any OpenAI-compatible server</strong>
