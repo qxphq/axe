@@ -791,7 +791,7 @@ impl Session {
                             }
                             (line, false, false)
                         }
-                        // A `bg notify` note is the harness's, not the user's:
+                        // A `[bg]` note is the harness's, not the user's:
                         // it is neither remembered nor echoed as a typed line.
                         Some(Input::Note(note)) => (note, false, true),
                         Some(Input::Explore) => {

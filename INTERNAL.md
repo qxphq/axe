@@ -43,8 +43,8 @@ reaches the model at the next round boundary, after the call running now.
 | `read(path, offset?, limit?)` | a text file (binary refused); relative to cwd, `~/` expands to `$HOME`; lines joined with LF; up to 50 000 characters, a window stops at a whole line and names the offset that continues it |
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; an ambiguous `old` fails; must match the bytes on disk (a CRLF read is LF) |
-| `bash(command)` | `sh -c` in the working directory, so `cd` is pointless; still running after 3 s it becomes a `bg` task and the call returns the id; 30 000 characters |
-| `bg(action, command?, id?, every?)` | `start` → id, `check` → status and output since the last check, `kill` → the task's process group; ending tasks report their exit as a `[bg]` note; `notify` adds progress notes; no timeout; killed at 64 MiB; killed with the session |
+| `bash(command, timeout?)` | `sh -c` in the working directory, so `cd` is pointless; waits for the command up to `timeout` seconds (default 10, max 120); still running then it becomes a `bg` task and the call returns the id; 30 000 characters |
+| `bg(action, command?, id?, timeout?)` | `start` → id, `wait` → blocks until the task ends or `timeout` seconds (default 60, max 300), `check` → status and output since the last check, `kill` → the task's process group; a task that ends reports its exit by itself as a `[bg]` note; a task runs until it ends or the session does; killed at 64 MiB |
 | `agent(prompt, cwd?, model?, background?)` | a prompt in a fresh axe session (piped, sessionless, this mode and model): its final text back; its trace is display-only, except a failed child's last words; the prompt is one message, never parsed as commands; `background: true` makes it a `bg` task; 50 000 characters; ESC kills it |
 | `about()` | this file |
 | `fetch(url, start?, chars?)` | a web page as text, explore mode only: 1 MiB off the wire, 50 000 characters, `start`/`chars` page through; HTML reduced to text; labelled untrusted |
