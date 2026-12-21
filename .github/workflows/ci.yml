@@ -201,6 +201,16 @@ jobs:
             '@mouse:down:6:14' '@mouse:up:6:14' --expect '┌ ✗ bash' \
             --expect 'No such file or directory'
 
+      - name: a child session's row opens its answer in a box
+        run: |
+          # An `agent` call runs a sessionless child whose answer the parent
+          # reads; the transcript keeps one row per call, and a click on it
+          # opens the child's answer whole.
+          ./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+            'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
+            '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' \
+            --expect 'child answer'
+
       - name: a mouse drag selects, copies and quotes
         run: |
           # `mouse` is opt-in: with it a drag over the transcript reverses the

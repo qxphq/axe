@@ -109,6 +109,12 @@ impl turn::History for Live<'_> {
         self.messages.push(message);
     }
 
+    fn display(&mut self, record: Value) {
+        if let Some(store) = self.store.as_deref_mut() {
+            store.record_display(&record);
+        }
+    }
+
     fn messages(&self) -> &[Value] {
         self.messages.all()
     }
@@ -167,6 +173,15 @@ impl Store {
         }
     }
 
+    /// Append a display-only record: it reaches the file and never a request,
+    /// so it is not a message, and the sidecar's message count must not count
+    /// it — a listing says what a resume sends, not what the body holds.
+    pub(crate) fn record_display(&mut self, record: &Value) {
+        if let Err(e) = self.try_record_display(record) {
+            self.fail(e);
+        }
+    }
+
     /// The one report a failed append gets.
     fn fail(&mut self, e: String) {
         if !self.warned {
@@ -210,6 +225,27 @@ impl Store {
                 meta.summary = summary;
             }
         }
+        meta.save(&self.dir)
+    }
+
+    /// `record_display`'s half: the line is appended and the sidecar's date
+    /// moves, and the count and the summary are a message's business.
+    fn try_record_display(&mut self, record: &Value) -> Result<(), String> {
+        if self.meta.is_none() {
+            let mut meta = sessions::Meta::new(&self.id);
+            meta.compact_at = self.compact_at;
+            if let Some(summary) = user_summary(record) {
+                meta.summary = summary;
+            }
+            meta.save(&self.dir)?;
+            self.meta = Some(meta);
+        }
+        if self.log.is_none() {
+            self.log = Some(sessions::Log::open(&self.dir, &self.id)?);
+        }
+        self.log.as_mut().expect("just opened").append(record)?;
+        let meta = self.meta.as_mut().expect("just created");
+        meta.updated = sessions::now();
         meta.save(&self.dir)
     }
 
@@ -532,6 +568,23 @@ mod tests {
         // a resume says which file is missing. The body is never the orphan.
         assert!(sessions::Meta::load(&dir, "abc123").is_ok());
         assert_eq!(store.meta.as_ref().unwrap().messages, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// A display-only record reaches the body and not the count: the sidecar
+    /// says what a resume sends, and a subagent's trace is never sent.
+    #[test]
+    fn a_display_record_is_not_a_message_the_sidecar_counts() {
+        let dir = crate::state::testenv::dir("store-display");
+        let mut store = Store::fresh(dir.clone(), "abc123");
+        store.record(&json!({ "role": "user", "content": "do it" }));
+        store.record_display(&json!({ "role": "subagent", "answer": "done" }));
+        let meta = store.meta.as_ref().expect("the sidecar exists");
+        assert_eq!(meta.messages, 1, "the record is not counted");
+        let mut meta = sessions::Meta::load(&dir, "abc123").unwrap();
+        let mut warnings = Vec::new();
+        let body = sessions::load_body(&dir, &mut meta, &mut warnings).unwrap();
+        assert_eq!(body.messages.len(), 1);
+        assert_eq!(body.subagents.len(), 1, "the record is in the body");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

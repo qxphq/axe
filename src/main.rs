@@ -81,11 +81,8 @@ struct Provider {
 /// it, and all three can fail.
 #[derive(Debug, PartialEq)]
 enum Cli {
-    /// A session. `unsafe` is `--unsafe` (`-u`): the first one starts in
-    /// normal mode whatever the config says.
-    Run {
-        unsafe_mode: bool,
-    },
+    /// A session.
+    Run(Options),
     Version,
     Help,
     /// An argument axe does not take. Ignored, it would look like a setting
@@ -93,25 +90,58 @@ enum Cli {
     Unknown(String),
 }
 
+/// The flags a run takes. `--unsafe` and `--explore` are the two ways a
+/// session starts on a mode the config does not choose; `-C` and `-m` are what
+/// an `agent` call hands a child session.
+#[derive(Debug, PartialEq, Default)]
+struct Options {
+    /// `--unsafe` (`-u`): normal mode whatever the config says.
+    unsafe_mode: bool,
+    /// `--explore`: explore mode whatever the config says.
+    explore: bool,
+    /// `-C DIR`: the working directory the session runs in.
+    dir: Option<String>,
+    /// `-m provider/id`: the model the session starts on, over the state and
+    /// the config's seed.
+    model: Option<String>,
+    /// `--no-session`: keep no session file and nothing in the state tree.
+    no_session: bool,
+    /// `--prompt TEXT`: one request, answered on stdout, and the process ends.
+    /// The REPL never starts, so the text is a message, not a line to parse.
+    prompt: Option<String>,
+}
+
 fn cli(mut args: impl Iterator<Item = String>) -> Cli {
-    match args.next() {
-        None => Cli::Run { unsafe_mode: false },
-        Some(arg) => match arg.as_str() {
-            "--version" | "-V" => Cli::Version,
-            "--help" | "-h" => Cli::Help,
-            "--unsafe" | "-u" => Cli::Run { unsafe_mode: true },
-            _ => Cli::Unknown(arg),
-        },
+    let mut options = Options::default();
+    loop {
+        let Some(arg) = args.next() else {
+            return Cli::Run(options);
+        };
+        match arg.as_str() {
+            "--version" | "-V" => return Cli::Version,
+            "--help" | "-h" => return Cli::Help,
+            "--unsafe" | "-u" => options.unsafe_mode = true,
+            "--explore" => options.explore = true,
+            "--no-session" => options.no_session = true,
+            "-C" | "-m" | "--prompt" => match args.next() {
+                Some(value) if arg == "-C" => options.dir = Some(value),
+                Some(value) if arg == "--prompt" => options.prompt = Some(value),
+                Some(value) => options.model = Some(value),
+                None => return Cli::Unknown(arg),
+            },
+            _ => return Cli::Unknown(arg),
+        }
     }
 }
 
 impl Cli {
-    /// The mode the session starts in, when the flag names one: `--unsafe` is
-    /// explore mode off, and the config's `explore_by_default` is what a run
-    /// without it follows.
+    /// The mode the session starts in, when the flags name one: `--unsafe` is
+    /// explore mode off, `--explore` is it on, and the config's
+    /// `explore_by_default` is what a run naming neither follows.
     fn start(&self) -> Option<tools::Mode> {
-        match *self {
-            Cli::Run { unsafe_mode } => unsafe_mode.then_some(tools::Mode::Normal),
+        match self {
+            Cli::Run(options) if options.unsafe_mode => Some(tools::Mode::Normal),
+            Cli::Run(options) if options.explore => Some(tools::Mode::Explore),
             _ => None,
         }
     }
@@ -121,11 +151,16 @@ impl Cli {
 /// config lives. The manual is `README.md`, which `about` hands the model.
 fn usage() -> String {
     format!(
-        "usage: axe [-u | --unsafe] [--version | --help]
+        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--prompt TEXT] [--no-session] [--version | --help]
 
   axe            interactive session in the working directory
   axe < prompts  one request per line; stdout is the model's text
   -u, --unsafe   start with write, edit and a full bash (explore mode off)
+  --explore      start in explore mode whatever the config says
+  -C DIR         run the session in DIR
+  -m MODEL       start on MODEL (`provider/id`), over the state and the config
+  --no-session   keep no session file and nothing under the state tree
+  --prompt TEXT  one request on a pipe: stdout is its answer, then axe exits
   --version      print the version and exit
   --help         print this and exit
 
@@ -153,7 +188,37 @@ fn main() {
             crate::text::err(&format!("\n{}", usage()));
             std::process::exit(2);
         }
-        Cli::Run { .. } => {}
+        Cli::Run(_) => {}
+    }
+    // The directory the session runs in: the real cwd, set before anything
+    // reads it, so the prompt, the relative paths, the state directory and the
+    // project's instructions all agree on it.
+    let Cli::Run(options) = &asked else {
+        // Version and Help answered, the unknown argument refused: a session
+        // is all that is left.
+        unreachable!("the arms above returned")
+    };
+    if let Some(dir) = &options.dir {
+        if let Err(e) = std::env::set_current_dir(dir) {
+            crate::text::warn(&format!("-C {}: {e}", strip_control(dir)));
+            std::process::exit(2);
+        }
+    }
+    if options.unsafe_mode && options.explore {
+        crate::text::warn("--unsafe and --explore name opposite modes; name one");
+        std::process::exit(2);
+    }
+    if options.no_session && ui::is_interactive() && options.prompt.is_none() {
+        crate::text::warn("--no-session needs a piped session (axe < prompts)");
+        std::process::exit(2);
+    }
+    if options
+        .prompt
+        .as_deref()
+        .is_some_and(|p| p.trim().is_empty())
+    {
+        crate::text::warn("--prompt needs text: an empty prompt asks nothing");
+        std::process::exit(2);
     }
     // A signal ends the process without unwinding, so the cleanup below is
     // the signal thread's too: the terminal goes back first, or the shell
@@ -163,7 +228,8 @@ fn main() {
         reap();
         std::process::exit(128 + sig);
     });
-    let result = startup::run(asked.start());
+    let start = asked.start();
+    let result = startup::run(start, options);
     reap();
     if let Err(e) = result {
         crate::text::warn(&e);
@@ -309,6 +375,10 @@ fn title_request(
 
 /// Everything the REPL mutates between turns: the model selection and history.
 struct Session {
+    /// `--prompt`: the one request this process exists for, when it does. The
+    /// text is a message, never a line the REPL parses, so nothing in it can
+    /// be taken for a command.
+    one: Option<String>,
     /// What this directory remembers. Held rather than re-read so a `/model`,
     /// `/thinking` or `/thoughts` change is a write, not a reload.
     state: state::State,
@@ -799,6 +869,21 @@ impl Session {
     /// Nothing is printed to ask for a line — the input is a pipe, and stdout
     /// belongs to the answers.
     fn run_piped(mut self) -> Result<(), String> {
+        // `--prompt`: one request, answered, done. The text is the whole
+        // message — its newlines are its own, and no part of it is parsed as a
+        // command, which is what a child session of an `agent` call needs and
+        // what a user asking one question of a pipe expects.
+        if let Some(prompt) = self.one.take() {
+            let cancel = http::Cancel::new();
+            let mut sink = PlainSink::flush_top();
+            self.record(json!({ "role": "user", "content": prompt }));
+            if let Err(e) = self.turn(&mut sink, &cancel) {
+                crate::text::warn(&e);
+            }
+            self.finalize_session();
+            self.flush_warnings(None);
+            return Ok(());
+        }
         // Whether the answer is the run's first block: it then starts at the
         // top of stdout. Any other line may have printed, and closes the
         // question — a command, a `!cmd`, a blank line no one can see.
@@ -912,6 +997,8 @@ impl Session {
         // The count belonged to the old model's window.
         self.forget_count();
         let spec = self.spec();
+        // An `agent` call that names no model follows the selection.
+        tools::set_agent_model(Some(spec.clone()));
         self.thinking = level_of(
             &self.state,
             &state::load_default(),
@@ -1147,7 +1234,8 @@ impl Session {
             .ok_or_else(|| "no working directory to keep sessions in".to_string())?;
         let mut meta = sessions::Meta::load(&dir, id)?;
         let mut warnings = Vec::new();
-        let messages = sessions::load_messages(&dir, &mut meta, &mut warnings)?;
+        let body = sessions::load_body(&dir, &mut meta, &mut warnings)?;
+        let messages = body.messages;
         // Selecting a session is activity: it moves to the top of the listing
         // and is not re-archived on the next start. A read-only state directory
         // must not make the history unreadable.
@@ -1173,7 +1261,7 @@ impl Session {
                 screen.error(&format!("axe: {warning}\n"));
             }
             screen.output(&format!("◦ Resumed: {title}\n"));
-            self.replay(screen);
+            self.replay(screen, &body.subagents);
             screen.set_info(self.info());
         } else {
             for warning in warnings {
@@ -1186,7 +1274,7 @@ impl Session {
     /// Put the loaded conversation back on screen. Only the tail is drawn: the
     /// model has all of it, and a long session must not bury the prompt in
     /// scrollback. Tool calls carry their recorded outcome.
-    fn replay(&self, screen: &mut ui::Screen) {
+    fn replay(&self, screen: &mut ui::Screen, subagents: &[serde_json::Value]) {
         let history = self.messages.conversation();
         let mut results: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
         for message in history {
@@ -1200,6 +1288,13 @@ impl Session {
                 results.insert(id, content);
             }
         }
+        let runs: std::collections::HashMap<&str, tools::AgentRun> = subagents
+            .iter()
+            .filter_map(|record| {
+                let id = record["tool_call_id"].as_str()?;
+                Some((id, tools::AgentRun::from_record(record)?))
+            })
+            .collect();
 
         let start = history.len().saturating_sub(100);
         if start > 0 {
@@ -1244,10 +1339,19 @@ impl Session {
                                 .to_string(),
                         };
                         let result = results.get(call.id.as_str()).copied().unwrap_or("");
-                        // The log keeps no mode: today's would claim a
-                        // confinement the call may not have run under.
-                        let call_rows = call_rows(&call, None, Some(result));
-                        let payloads = opens(&call, &call_rows, result);
+                        // A child session's record carries its own rows and
+                        // what a click opens; every other call is drawn from
+                        // the call and its result.
+                        let (call_rows, payloads) = match runs.get(call.id.as_str()) {
+                            Some(run) => (render::agent_rows(run), render::agent_opens(run)),
+                            None => {
+                                // The log keeps no mode: today's would claim a
+                                // confinement the call may not have run under.
+                                let rows = call_rows(&call, None, Some(result));
+                                let payloads = opens(&call, &rows, result);
+                                (rows, payloads)
+                            }
+                        };
                         let rows = marked(call_rows, mark(&call.name, result));
                         screen.insert_opens(
                             rows.iter().map(|row| line_of(row)).collect(),
@@ -3287,17 +3391,57 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(cli(args("").into_iter()), Cli::Run { unsafe_mode: false });
+        assert_eq!(
+            cli(args("").into_iter()),
+            Cli::Run(Options::default()),
+            "no flag is a plain session"
+        );
         for flag in ["--unsafe", "-u"] {
             assert_eq!(
                 cli(args(flag).into_iter()),
-                Cli::Run { unsafe_mode: true },
+                Cli::Run(Options {
+                    unsafe_mode: true,
+                    ..Options::default()
+                }),
                 "{flag}"
             );
             assert_eq!(
                 cli(args(flag).into_iter()).start(),
                 Some(tools::Mode::Normal),
                 "{flag}"
+            );
+        }
+        assert_eq!(
+            cli(args("--explore").into_iter()).start(),
+            Some(tools::Mode::Explore)
+        );
+        // `--prompt` takes the next argument whole, as a message rather than
+        // a line to parse.
+        assert_eq!(
+            cli(vec!["--prompt".to_string(), "do it now".to_string()].into_iter()),
+            Cli::Run(Options {
+                prompt: Some("do it now".into()),
+                ..Options::default()
+            })
+        );
+        // What an `agent` call hands its child: a directory, a model, and a
+        // session that leaves no file.
+        assert_eq!(
+            cli(args("-C sub -m m/m --no-session").into_iter()),
+            Cli::Run(Options {
+                dir: Some("sub".into()),
+                model: Some("m/m".into()),
+                no_session: true,
+                ..Options::default()
+            })
+        );
+        // A flag that wants a value and has none is an argument axe does not
+        // take, not a session that silently ran without it.
+        for arg in ["-C", "-m"] {
+            assert_eq!(
+                cli(args(arg).into_iter()),
+                Cli::Unknown(arg.to_string()),
+                "{arg}"
             );
         }
         // The flag is the start's mode and nothing else: a config that asks
@@ -3324,6 +3468,10 @@ mod tests {
             "--help",
             "--unsafe",
             "-u",
+            "--explore",
+            "-C DIR",
+            "-m MODEL",
+            "--no-session",
             "< prompts",
             "commands:",
         ] {
@@ -3660,6 +3808,7 @@ mod tests {
             None,
         );
         Session {
+            one: None,
             state: state::State::default(),
             providers: vec![test_provider()],
             provider: 0,
@@ -4608,7 +4757,7 @@ mod tests {
             "content": "error: read x: no such file"
         }));
         let mut screen = ui::Screen::test_screen(60, 30);
-        session.replay(&mut screen);
+        session.replay(&mut screen, &[]);
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("fix it")), "{rows:?}");
         assert!(
@@ -4626,6 +4775,90 @@ mod tests {
         );
     }
 
+    /// A resumed session draws a child session's call as the block it was,
+    /// from the display-only record the body carries, and a click on either
+    /// of its rows opens the child's answer and its trace.
+    #[test]
+    fn a_replayed_child_session_row_opens_its_answer_and_trace() {
+        use ratatui::crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mut session = bare_session();
+        session
+            .messages
+            .push(json!({ "role": "user", "content": "delegate" }));
+        session.messages.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": { "name": "agent", "arguments": "{\"prompt\":\"do it\"}" }
+            }]
+        }));
+        session.messages.push(json!({
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "the answer"
+        }));
+        let run = tools::AgentRun {
+            prompt: "do it".into(),
+            cwd: "/w".into(),
+            model: "m/m".into(),
+            explore: true,
+            seconds: 3.0,
+            answer: "the answer".into(),
+            trace: "  ℹ  about ✓".into(),
+            failed: false,
+            background: None,
+        };
+        let subagents = vec![run.record("c1")];
+        let mut screen = ui::Screen::test_screen(60, 30);
+        session.replay(&mut screen, &subagents);
+        let rows = screen.transcript();
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("⏺  agent (do it, m/m, 3s)")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("→ the answer")),
+            "{rows:?}"
+        );
+        // A click on the row opens the modal, with the trace under its rule.
+        // The row is found on the screen the buffer holds, which is where a
+        // click lands.
+        let width = 60usize;
+        let buffer = screen.test_buffer();
+        let row = (0..30u16)
+            .find(|row| {
+                let at = *row as usize * width;
+                buffer.content[at..at + width]
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .contains("agent")
+            })
+            .expect("the row on screen");
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            screen.mouse(MouseEvent {
+                kind,
+                column: 4,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+        // What the modal holds — the answer and the trace under a rule — is
+        // `render::agent_opens`'s own test; here the record is what reaches
+        // the screen, and the click is what opens it.
+        assert!(screen.modal_open(), "the click opened the modal");
+        let _ = screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!screen.modal_open());
+    }
+
     #[test]
     fn a_long_session_replay_says_what_it_left_out() {
         let mut session = bare_session();
@@ -4635,7 +4868,7 @@ mod tests {
                 .push(json!({ "role": "user", "content": format!("line {i}") }));
         }
         let mut screen = ui::Screen::test_screen(60, 30);
-        session.replay(&mut screen);
+        session.replay(&mut screen, &[]);
         let rows = screen.transcript();
         assert!(
             rows.iter().any(|row| row.contains("earlier messages")),

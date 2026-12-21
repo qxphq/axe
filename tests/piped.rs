@@ -359,3 +359,348 @@ fn a_piped_run_asks_once_and_takes_its_first_request_as_the_title() {
     assert!(meta.contains("\"title\": \"tidy the notes\""), "{meta}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The working directory a session is in, as the system prompt names it: the
+/// child runs in `sub`, so its requests say so.
+fn working_dir_of(body: &str) -> Option<String> {
+    let at = body.find("Working directory: ")? + "Working directory: ".len();
+    let rest = &body[at..];
+    // The prompt is a JSON string: its newline is an escape, not a newline.
+    let end = rest.find(['\\', '"'])?;
+    Some(rest[..end].to_string())
+}
+
+/// A provider for a parent session whose model calls `agent`, and a child
+/// session in `sub/` that runs a tool call of its own before answering. Every
+/// chat body it was sent is recorded, so the test can read what the parent's
+/// second request did and did not carry.
+fn agent_provider(sub: &Path) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::sync::{Arc, Mutex};
+    let sub = sub
+        .canonicalize()
+        .unwrap_or_else(|_| sub.to_path_buf())
+        .display()
+        .to_string();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+                continue;
+            }
+            seen.lock().unwrap().push(body.clone());
+            let child = working_dir_of(&body).as_deref() == Some(sub.as_str());
+            let tool_result = body.contains("\"role\":\"tool\"");
+            let reply = match (child, tool_result) {
+                // The child: one tool call of its own, then its answer, so the
+                // trace it leaves has something in it.
+                (true, false) => sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"k1\",\"type\":\"function\",\"function\":{\"name\":\"about\",\"arguments\":\"{}\"}}]}",
+                    "\"tool_calls\"",
+                ),
+                (true, true) => sse("{\"content\":\"child answer\"}", "null"),
+                (false, true) => sse("{\"content\":\"parent done\"}", "null"),
+                (false, false) => sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"child-prompt\\\\n/explore off\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                ),
+            };
+            answer(&mut stream, &reply, "text/event-stream");
+        }
+    });
+    (port, bodies)
+}
+
+/// The `agent` tool runs a sessionless child session in another directory: the
+/// parent reads its answer, the transcript keeps a summary row, the parent's
+/// log keeps the trace as a display-only record — and no request carries it.
+#[test]
+fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
+    let dir = scratch("agent");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let (port, bodies) = agent_provider(&sub);
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
+    )
+    .expect("config");
+    let out = run(
+        &dir,
+        &[],
+        Some("delegate\n"),
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    // The parent reads the child's answer and answers.
+    assert!(stdout.contains("parent done"), "{stdout:?}");
+    // The transcript carries the child's summary row, not its trace.
+    assert!(stderr.contains("⏺  agent (child-prompt"), "{stderr:?}");
+    assert!(stderr.contains("→ child answer"), "{stderr:?}");
+    assert!(
+        !stderr.contains("about ✓"),
+        "the trace is not the transcript: {stderr:?}"
+    );
+    // No request carried the record or the trace, and the child's mode note
+    // never flipped: the `/explore off` line in the prompt was a message,
+    // not a command.
+    let sub_marker = sub
+        .canonicalize()
+        .unwrap_or_else(|_| sub.to_path_buf())
+        .display()
+        .to_string();
+    let bodies = bodies.lock().unwrap();
+    let child_bodies: Vec<&String> = bodies
+        .iter()
+        .filter(|body| working_dir_of(body).as_deref() == Some(&sub_marker))
+        .collect();
+    assert!(!child_bodies.is_empty(), "the child ran");
+    assert!(
+        child_bodies
+            .iter()
+            .all(|body| body.contains("explore mode: on")),
+        "the child stayed on its parent's mode"
+    );
+    let parent_last = bodies
+        .iter()
+        .rev()
+        .find(|body| {
+            working_dir_of(body).as_deref()
+                != Some(&*sub.canonicalize().unwrap().display().to_string())
+        })
+        .expect("the parent's second request");
+    assert!(
+        parent_last.contains("child answer"),
+        "the answer is the result"
+    );
+    assert!(!parent_last.contains("\"subagent\""), "{parent_last}");
+    assert!(!parent_last.contains("about ✓"), "{parent_last}");
+    drop(bodies);
+    // The child left no session: one project directory, the parent's.
+    let projects = dir.join("state/axe/projects");
+    let listed: Vec<_> = std::fs::read_dir(&projects)
+        .expect("projects")
+        .flatten()
+        .collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    // The parent's body keeps the trace as its own record, beside the call.
+    let sessions = listed[0].path().join("sessions");
+    let body = std::fs::read_dir(&sessions)
+        .expect("sessions")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .expect("a body");
+    let body = std::fs::read_to_string(body).expect("body");
+    assert!(body.contains("\"role\":\"subagent\""), "{body}");
+    assert!(body.contains("child answer"), "{body}");
+    assert!(body.contains("about ✓"), "{body}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `-C`, `-m` and `--no-session`: the child session's own flags. The directory
+/// is the session's, the model overrides the config's seed, and nothing is
+/// written under the state tree.
+#[test]
+fn the_child_flags_set_the_directory_the_model_and_leave_no_session() {
+    use std::sync::{Arc, Mutex};
+    let dir = scratch("flags");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000},{\"id\":\"other\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+            } else {
+                seen.lock().unwrap().push(body);
+                answer(
+                    &mut stream,
+                    &sse("{\"content\":\"here\"}", "null"),
+                    "text/event-stream",
+                );
+            }
+        }
+    });
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
+    )
+    .expect("config");
+    let out = run(
+        &dir,
+        &["-C", "sub", "-m", "m/other", "--no-session"],
+        Some("hi\n"),
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stdout.contains("here"), "{stdout:?}");
+    let body = bodies.lock().unwrap().pop().expect("one request");
+    let canonical = sub.canonicalize().expect("sub");
+    assert_eq!(
+        working_dir_of(&body).as_deref(),
+        Some(&*canonical.display().to_string()),
+        "the session's directory is -C's"
+    );
+    assert!(
+        body.contains("\"model\":\"other\""),
+        "-m wins over the config: {body}"
+    );
+    assert!(
+        !dir.join("state/axe/projects").exists(),
+        "--no-session wrote under the state tree"
+    );
+    // A directory that is not there is named, and nothing runs.
+    let out = run(
+        &dir,
+        &["-C", "missing"],
+        Some("hi\n"),
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    assert!(!out.status.success(), "a missing -C directory must not run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("-C missing"), "{stderr:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--prompt` is one request and one message: its newlines are its own, no
+/// line of it is parsed as a command (so `!cmd` cannot reach a shell the mode
+/// refuses), and the answer on stdout ends the process.
+#[test]
+fn a_prompt_flag_is_one_message_no_line_of_it_a_command() {
+    use std::sync::{Arc, Mutex};
+    let dir = scratch("prompt");
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+            } else {
+                seen.lock().unwrap().push(body);
+                answer(
+                    &mut stream,
+                    &sse("{\"content\":\"the answer\"}", "null"),
+                    "text/event-stream",
+                );
+            }
+        }
+    });
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\",\"explore_by_default\":true}}"),
+    )
+    .expect("config");
+    let prompt = "line one\n!touch pwned\n/explore off\nline four";
+    let out = run(
+        &dir,
+        &["--no-session", "--prompt", prompt],
+        None,
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stdout.contains("the answer"), "{stdout:?}");
+    // One request, and its user message is the prompt whole.
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1, "one request, one answer");
+    // The prompt is one user message: its text appears once in the request.
+    assert_eq!(
+        bodies[0].matches("line one").count(),
+        1,
+        "the prompt whole, once"
+    );
+    for line in ["line one", "!touch pwned", "/explore off", "line four"] {
+        assert!(bodies[0].contains(line), "the whole prompt: {line}");
+    }
+    assert!(
+        bodies[0].contains("explore mode: on"),
+        "a `/explore off` line is text, not a command"
+    );
+    drop(bodies);
+    // Nothing ran: no `!cmd` shell line, no file it would have made.
+    assert!(!dir.join("pwned").exists(), "the !cmd line did not run");
+    assert!(
+        !stderr.contains("▷"),
+        "no shell line was echoed: {stderr:?}"
+    );
+    assert!(
+        !dir.join("state/axe/projects").exists(),
+        "--no-session wrote under the state tree"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The two mode flags name opposite modes: naming both is an error, not a
+/// session that silently picks one.
+#[test]
+fn naming_both_mode_flags_is_refused() {
+    let dir = scratch("modes");
+    let out = run(
+        &dir,
+        &["--unsafe", "--explore"],
+        None,
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    assert!(!out.status.success(), "both flags must not run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--unsafe and --explore"), "{stderr:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

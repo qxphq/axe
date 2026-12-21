@@ -946,7 +946,7 @@ impl Screen {
     }
 
     #[cfg(test)]
-    fn test_buffer(&self) -> &Cells {
+    pub(crate) fn test_buffer(&self) -> &Cells {
         match &self.term {
             Term::Test(term) => term.backend().buffer(),
             Term::Real(_) => unreachable!(),
