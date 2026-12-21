@@ -241,13 +241,26 @@ pub fn compacted(content: &str, replaced: u64) -> Value {
     message
 }
 
-/// Read a body, unpacking it first when it was archived. The plain file is
-/// left behind: resuming makes the session live again.
-pub fn load_messages(
+/// What a body holds: the messages a request carries, and the display-only
+/// records beside them — a child session's answer and trace, which no request
+/// ever sends and a resume shows collapsed.
+pub struct Body {
+    pub messages: Vec<Value>,
+    pub subagents: Vec<Value>,
+}
+
+#[cfg(test)]
+pub(crate) fn load_messages(
     dir: &Path,
     meta: &mut Meta,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Value>, String> {
+    Ok(load_body(dir, meta, warnings)?.messages)
+}
+
+/// Read a body, unpacking it first when it was archived. The plain file is
+/// left behind: resuming makes the session live again.
+pub fn load_body(dir: &Path, meta: &mut Meta, warnings: &mut Vec<String>) -> Result<Body, String> {
     let plain = log_path(dir, &meta.id);
     let gz = gz_path(dir, &meta.id);
     if !plain.exists() {
@@ -268,6 +281,9 @@ pub fn load_messages(
     let file = File::open(&plain).map_err(|e| format!("open {}: {e}", plain.display()))?;
     let mut reader = BufReader::new(file);
     let mut messages = Vec::new();
+    // Each subagent record with the count of messages before it, so one that
+    // belongs to a summarized-away part goes with it.
+    let mut subagents: Vec<(usize, Value)> = Vec::new();
     let mut marker = None;
     let mut damaged = false;
     let mut line = Vec::new();
@@ -294,6 +310,7 @@ pub fn load_messages(
             continue;
         };
         match message["role"].as_str() {
+            Some("subagent") => subagents.push((messages.len(), message)),
             Some("user" | "assistant" | "tool") => {
                 if message.get(COMPACT).is_some() {
                     marker = Some(messages.len());
@@ -331,7 +348,17 @@ pub fn load_messages(
             plain.display()
         ));
     }
-    Ok(messages)
+    // A record whose position is at or before the marker belongs to the part
+    // the summary replaced, as the messages there do.
+    let subagents = subagents
+        .into_iter()
+        .filter(|(at, _)| marker.is_none_or(|mark| *at > mark))
+        .map(|(_, record)| record)
+        .collect();
+    Ok(Body {
+        messages,
+        subagents,
+    })
 }
 
 /// What the session answers with when a call in the log has no result: the
@@ -1357,6 +1384,51 @@ mod tests {
         assert_eq!(body.len(), 1);
         assert_eq!(meta.messages, 1);
         assert_eq!(Meta::load(&dir, "abc123").unwrap().messages, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// A child session's answer and trace ride the body as their own record:
+    /// no request carries it, and a resume gets it back beside the call.
+    #[test]
+    fn a_subagent_record_stays_out_of_the_request_and_survives_a_compaction_after_it() {
+        let dir = std::env::temp_dir().join(format!("axe-test-subagent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let meta = Meta::new("abc123");
+        meta.save(&dir).unwrap();
+        let mut log = Log::open(&dir, "abc123").unwrap();
+        log.append(&json!({ "role": "user", "content": "one" }))
+            .unwrap();
+        log.append(&json!({ "role": "assistant", "content": "hi" }))
+            .unwrap();
+        log.append(&json!({
+            "role": "subagent",
+            "tool_call_id": "c1",
+            "prompt": "do it",
+            "answer": "the answer",
+            "trace": "▷ about() ✓",
+        }))
+        .unwrap();
+        let mut meta = Meta::load(&dir, "abc123").unwrap();
+        let mut warnings = Vec::new();
+        let body = load_body(&dir, &mut meta, &mut warnings).unwrap();
+        assert_eq!(body.messages.len(), 2, "the record is not a message");
+        assert_eq!(body.subagents.len(), 1);
+        assert_eq!(body.subagents[0]["tool_call_id"], "c1");
+        assert_eq!(body.subagents[0]["trace"], "▷ about() ✓");
+        assert_eq!(meta.messages, 2);
+
+        // A compaction after it keeps the record; one before it drops it, as
+        // it drops the messages the summary replaced.
+        log.append(&compacted("summary", 2)).unwrap();
+        let mut meta = Meta::load(&dir, "abc123").unwrap();
+        let body = load_body(&dir, &mut meta, &mut warnings).unwrap();
+        assert_eq!(body.messages.len(), 1);
+        assert!(body.subagents.is_empty(), "{:?}", body.subagents);
+        log.append(&json!({ "role": "subagent", "tool_call_id": "c2" }))
+            .unwrap();
+        let mut meta = Meta::load(&dir, "abc123").unwrap();
+        let body = load_body(&dir, &mut meta, &mut warnings).unwrap();
+        assert_eq!(body.subagents.len(), 1);
+        assert_eq!(body.subagents[0]["tool_call_id"], "c2");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

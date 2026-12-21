@@ -7,7 +7,7 @@
 ```
 
 A tiny coding agent in Rust. One binary, one line REPL, any
-OpenAI-compatible `chat/completions` server, eight tools, **seven dependencies**.
+OpenAI-compatible `chat/completions` server, nine tools, **seven dependencies**.
 It does not compete in features with your shell, your tools or your OS.
 
 Sessions start in explore mode (shown as `read-only`), where `fetch` and
@@ -37,9 +37,23 @@ the `rg` and `fd` a confined `bash` needs.
 axe              # in the directory you want it to work on
 axe < prompts    # without a terminal: plain-text lines in, transcript out
 axe --unsafe     # -u: start with write, edit and a full bash (explore mode off)
+axe --explore    # start in explore mode whatever the config says
+axe -C DIR       # run the session in DIR
+axe -m MODEL     # start on MODEL (`provider/id`), over the state and the config
+axe --no-session # keep no session file and nothing under the state tree
+axe --prompt T   # one request: stdout is its answer, then axe exits
 axe --version    # prints the version and exits; no config, no network
 axe --help       # prints the usage and exits; no config, no network
 ```
+
+`-C` sets the real working directory before anything reads it, so the prompt,
+the relative paths, the state directory and the project's `AGENTS.md` all agree
+on it. `-m` wins over what the directory remembers and over `default.json`, and
+`--explore` / `--unsafe` name the mode the session starts on whatever
+`explore_by_default` says (naming both is an error). `--prompt TEXT` answers
+one request on stdout and exits, on a terminal as on a pipe: it is what an
+`agent` call hands a child session, together with `-C`, `-m`, the mode flag and
+`--no-session`.
 
 `--unsafe` (`-u`) overrides `explore_by_default` for the session that starts: a pipe
 gets a normal-mode session from its first line, and `/new` still turns explore
@@ -542,12 +556,13 @@ A flip during the final answer takes effect when the turn ends.
 | `edit(path, old, new, replace_all?)` | exact text; ambiguous `old` fails |
 | `bash(command)` | run `sh -c` here; hands off to `bg` after 3 s; 30 000 characters |
 | `bg(action, command?, id?, every?)` | a background task: `start` returns an id, `check` what it wrote since the last check, `kill` stops it; an ending task reports its exit to the model on its own, and `notify` adds progress notes every `every` seconds |
+| `agent(prompt, cwd?, model?, background?)` | run a prompt in a fresh session: its final text back, its trace a click away; `background: true` runs it as a `bg` task |
 | `about()` | return this file: tools, config, paths, limits |
 | `fetch(url, start?, chars?)` | read a web page as text; explore mode only |
 | `web_search(query, count?)` | ranked results; explore mode only |
 
 An MCP server's tools join the same array as `mcp__<server>__<tool>`; see
-[MCP servers](#mcp-servers). The eight above are always axe's own and never
+[MCP servers](#mcp-servers). The nine above are always axe's own and never
 move behind a server.
 
 `read` returns lines without numbering, joined with LF: a CRLF file reads as
@@ -586,6 +601,25 @@ a background task and the scratch directory go even when axe is killed rather
 than left. In the transcript a call reads
 `◷ bg check 1 ✓` and, dim on the row under it, the status the poll reported
 (`task 1: running (12s)`): the task's output is the model's, not the transcript's.
+
+`agent` runs a prompt in a fresh axe session — its own history, its own working
+directory, no session file — and returns that session's final text. The child
+is this binary, piped and sessionless, started on this session's mode and (unless
+`model` names another) on this session's model, in `cwd` (default this session's
+directory). The prompt is one message, whole: its newlines are its own, and no
+line of it is parsed as a command, so nothing the model wrote can reach a shell
+the child's mode refuses. It sees none of this conversation, so `prompt` carries
+what it needs; the child's own `AGENTS.md`, skills and MCP servers are the ones
+its directory has. Its stdout is the answer and its stderr the harness's own
+lines, which is its trace: the transcript keeps one summary row for the call,
+and a click on it opens the answer whole, then the trace under a rule. The model
+reads the answer — the trace is never in a request, except a failed child's
+last words, which are the only reason it has for what went wrong. `background:
+true` starts it as a `bg` task instead and returns the task id; the answer
+arrives as a bg note and the child is killed with the session, as any task is.
+A child past 50 000 characters is cut and names an owner-only file holding the
+whole text, and ESC kills it like a command. An explore-mode child may write its
+scratch, not a plan directory, because it keeps no session.
 
 `fetch` takes 1 MiB off the wire at most and gives the model at most 50 000
 characters, with `start` and `chars` to page through a longer page; a body it
@@ -636,7 +670,9 @@ without `gzip` nothing is archived, and a body archived elsewhere cannot be
 resumed there. Listing and search read the sidecar, which stays plain, so an
 archived body still answers from its title and summary. The system prompt and
 mode notes are not logged; resume rebuilds them from the current instructions
-and mode. Titles and summaries are generated after the first answer, and fall
+and mode. A child session's answer and trace are logged beside its call as a
+`role: "subagent"` record: no request ever carries it, and a resume draws the
+same summary row and the same click. Titles and summaries are generated after the first answer, and fall
 back to the first request if that fails; a piped run asks for none and takes
 its first request, so it ends when its answer does. A session body belongs to one running
 axe: two instances in one directory share the selection last-write-wins, and an

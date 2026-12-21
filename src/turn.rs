@@ -234,6 +234,9 @@ pub trait History {
     fn push(&mut self, message: Value);
     /// State the history announces but the log never keeps: a mode note.
     fn note(&mut self, message: Value);
+    /// A record the log keeps and no request carries: a child session's answer
+    /// and trace, which the transcript shows collapsed and a click opens.
+    fn display(&mut self, _record: Value) {}
     fn messages(&self) -> &[Value];
 }
 
@@ -409,9 +412,19 @@ pub fn run_turn(
                     .unwrap_or_else(|_| {
                         format!("error: {} panicked; the call was not run", call.name)
                     });
+            // A child session's trace is display-only: the model gets the
+            // result, the transcript a summary row that opens the whole of it,
+            // and the log a record no request carries.
+            let run = tools::take_agent_run().filter(|_| call.name == "agent");
             let error = failed(&call.name, &result).then(|| detail(&result));
-            let rows = call_rows(call, Some(mode.explore()), Some(&result));
-            let opens = crate::render::opens(call, &rows, &result);
+            let rows = match &run {
+                Some(run) => crate::render::agent_rows(run),
+                None => call_rows(call, Some(mode.explore()), Some(&result)),
+            };
+            let opens = match &run {
+                Some(run) => crate::render::agent_opens(run),
+                None => crate::render::opens(call, &rows, &result),
+            };
             sink.echo(&Echo {
                 rows: &rows,
                 mark: mark(&call.name, &result),
@@ -419,6 +432,9 @@ pub fn run_turn(
                 opens: &opens,
             });
             history.push(tool_message(&call.id, &result));
+            if let Some(run) = &run {
+                history.display(run.record(&call.id));
+            }
             answered += 1;
         }
         for message in unanswered(&reply.calls, answered, "interrupted by user (ESC)") {

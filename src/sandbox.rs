@@ -230,6 +230,14 @@ pub fn shell(command: &str, read_only: bool) -> Result<Command, String> {
     imp::shell(command, read_only)
 }
 
+/// A process axe starts that is not a shell and not a server: a child axe.
+/// Its own session and process group — so a `TIOCSTI` cannot reach our prompt
+/// and `kill_group` reaches it and its own children — but no write or exec
+/// rules: the child's own confinement is the one that holds for its tools.
+pub fn child(cmd: &mut Command) {
+    imp::child(cmd)
+}
+
 /// A program axe starts itself, with the confinement the mode allows: an MCP
 /// server. Read-only keeps the write rule (scratch, the plan directory,
 /// `/dev/null`) and the filter that closes `io_uring`, and leaves exec alone:
@@ -244,9 +252,9 @@ pub fn server(
     imp::server(program, args, env, read_only)
 }
 
-/// Signal the whole process group a child was started in (`confine` makes
-/// one for every child): a pipeline or a server's runtime must not outlive its
-/// leader. `--` is not optional and the error output is dropped: by the time
+/// Signal the whole process group a child was started in (`confine` makes one
+/// for every shell and server, `child` for a child axe): a pipeline or a
+/// server's runtime must not outlive its leader. `--` is not optional and the error output is dropped: by the time
 /// the group is gone, `kill` reporting that is noise on the user's terminal.
 pub(crate) fn kill_group(signal: &str, pid: i32) {
     let _ = Command::new("kill")
@@ -580,6 +588,26 @@ mod imp {
                     restrict(fd)?;
                 }
                 Ok(())
+            });
+        }
+    }
+
+    /// A child axe process: its own session (a child that shares axe's
+    /// controlling terminal can `TIOCSTI` keys into axe's prompt) and
+    /// `no_new_privs`, like any child outside explore mode; its own bash
+    /// applies its own rules.
+    pub fn child(cmd: &mut Command) {
+        // `setsid` makes the session and the process group in one call, so no
+        // `process_group(0)` before it: a child that is already a group
+        // leader is the one `setsid` refuses.
+        // SAFETY: the closure runs between fork and exec and calls only fixed
+        // syscalls on no state of its own.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                no_new_privs()
             });
         }
     }
@@ -947,6 +975,13 @@ mod imp {
         }
     }
 
+    /// A child axe process: its own session, as on Linux, and a group of its
+    /// own. `/usr/bin/sandbox-exec` would give it a profile of write rules the
+    /// child's own mode disagrees with, so none is applied here.
+    pub fn child(cmd: &mut Command) {
+        session(cmd, false);
+    }
+
     /// A program axe starts itself: same write rule, and no exec rule, so the
     /// server may start its own runtime.
     pub fn server(
@@ -1073,11 +1108,43 @@ mod imp {
     ) -> Result<Command, String> {
         Err("sandbox: this platform has no sandbox; MCP servers are unavailable".into())
     }
+
+    /// A group of its own, so it is killable; no session — `libc` is a
+    /// Linux-only dependency and this platform has no shell to confine anyway.
+    pub fn child(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `child` gives a process its own session and group, which is what makes
+    /// `kill_group` reach it: without one, the negative pid names a group that
+    /// does not exist and the child outlives the kill.
+    #[test]
+    fn a_childs_group_is_killable() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg("sleep 30");
+        child(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn");
+        kill_group("-KILL", child.id() as i32);
+        // `wait` reaps it: a child the group kill missed would hold it here
+        // until its own thirty seconds were up, and the deadline is shorter.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(e) => panic!("wait: {e}"),
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the child was not killed as a group");
+    }
 
     #[test]
     fn allowlist_is_nonempty_and_resolves_sh() {

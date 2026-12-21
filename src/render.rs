@@ -157,6 +157,78 @@ pub(crate) struct Opens {
     pub error: Option<Arc<Detail>>,
 }
 
+/// A child session's call as rows: the glyph and what it was asked, on the
+/// line with its model and how long it took, then the start of its answer
+/// behind a dim `│`.
+pub(crate) fn agent_rows(run: &crate::tools::AgentRun) -> Vec<Row> {
+    let paint = if run.explore {
+        Paint::Cyan
+    } else {
+        Paint::Yellow
+    };
+    let mut parts = vec![text::oneline(&run.prompt, 120)];
+    match run.background {
+        Some(task) => parts.push(format!("background task {task}")),
+        None => {
+            if !run.model.is_empty() {
+                parts.push(text::oneline(&run.model, 64));
+            }
+            parts.push(format!("{}s", run.seconds.round() as u64));
+        }
+    }
+    let dim_row = |line: String| -> Row {
+        vec![
+            (Paint::Plain, "  ".to_string()),
+            (Paint::Dim, "│".to_string()),
+            (Paint::Plain, " ".to_string()),
+            (Paint::Dim, line),
+        ]
+    };
+    let mut rows = vec![vec![
+        (Paint::Plain, "  ".to_string()),
+        (paint, "⏺".to_string()),
+        // A wide fallback glyph covers the cell after it: the second space is
+        // that cell, as for `ℹ` and `✚`.
+        (Paint::Plain, "  ".to_string()),
+        (paint, "agent".to_string()),
+        (Paint::Plain, format!(" ({})", parts.join(", "))),
+    ]];
+    if let Some(line) = run.answer.lines().find(|line| !line.trim().is_empty()) {
+        rows.push(dim_row(format!("→ {}", text::oneline(line, 120))));
+    }
+    rows
+}
+
+/// What a click on a child session's rows opens: its answer whole, then its
+/// trace under a rule. The trace is the child's own harness lines, never part
+/// of this session's history.
+pub(crate) fn agent_opens(run: &crate::tools::AgentRun) -> Opens {
+    let mut text = run.answer.clone();
+    if !run.trace.trim().is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("── trace ──\n");
+        text.push_str(run.trace.trim_end_matches('\n'));
+        text.push('\n');
+    }
+    if run.background.is_some() {
+        text.push_str("(runs in the background; its answer arrives as a bg note)\n");
+    }
+    let title = match run.background {
+        Some(_) => format!("⏺ agent — {}", run.cwd),
+        None => format!("⏺ agent — {} — {}", run.cwd, run.model),
+    };
+    let detail = Arc::new(Detail { title, text });
+    // One row for a background child (no answer to show yet), two otherwise:
+    // as many as the rows it colors.
+    let count = if run.background.is_some() { 1 } else { 2 };
+    Opens {
+        rows: vec![Some(Arc::clone(&detail)); count],
+        error: run.failed.then_some(detail),
+    }
+}
+
 /// The payloads for one finished call: a `bash` command its rows clipped, and
 /// the result of a call that failed. A command that fits its one line opens
 /// nothing — the row already shows all of it.
@@ -304,6 +376,9 @@ pub(crate) fn call_line(call: &api::ToolCall, explore: bool) -> Vec<(Paint, Stri
         "about" => ("ℹ", Paint::Cyan),
         "write" => ("✚", Paint::Yellow),
         "edit" => ("✎", Paint::Yellow),
+        // A child session's glyph is the color of the mode it ran under, as a
+        // bash command's is.
+        "agent" => ("⏺", if explore { Paint::Cyan } else { Paint::Yellow }),
         _ => ("✚", Paint::Yellow),
     };
 
@@ -347,12 +422,12 @@ pub(crate) fn call_line(call: &api::ToolCall, explore: bool) -> Vec<(Paint, Stri
         }
     }
 
-    // `ℹ` and `✚` are missing from most text fonts, so the terminal falls back
-    // to a wide glyph whose ink covers the cell the line reserves after it and
-    // the name reads glued to it. A second space is a cell for the overflow to
-    // cover: the line is one cell wider than a narrow glyph needs, which is the
-    // cheaper fault.
-    let gap = if matches!(glyph, "ℹ" | "✚") {
+    // `ℹ`, `✚` and `⏺` are missing from most text fonts, so the terminal falls
+    // back to a wide glyph whose ink covers the cell the line reserves after it
+    // and the name reads glued to it. A second space is a cell for the overflow
+    // to cover: the line is one cell wider than a narrow glyph needs, which is
+    // the cheaper fault.
+    let gap = if matches!(glyph, "ℹ" | "✚" | "⏺") {
         "  "
     } else {
         " "
@@ -610,5 +685,72 @@ mod tests {
         let open = opens(&wide, &rows, "exit: 1\nboom");
         assert_eq!(open.rows[0].as_ref().unwrap().text, long);
         assert_eq!(open.error.as_ref().unwrap().text, "exit: 1\nboom");
+    }
+    #[test]
+    fn a_child_session_row_gives_the_wide_glyph_its_cell_and_opens_its_trace() {
+        let run = crate::tools::AgentRun {
+            prompt: "do it".into(),
+            cwd: "/w".into(),
+            model: "m/m".into(),
+            explore: false,
+            seconds: 3.0,
+            answer: "the answer\nmore".into(),
+            trace: "▷ about() ✓".into(),
+            failed: false,
+            background: None,
+        };
+        let rows = agent_rows(&run);
+        let head: String = rows[0].iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(head, "  ⏺  agent (do it, m/m, 3s)");
+        let second: String = rows[1].iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(second, "  │ → the answer");
+        // Both rows open the same thing: the answer whole, then the trace.
+        let opens = agent_opens(&run);
+        assert_eq!(opens.rows.len(), 2);
+        let detail = opens.rows[0].as_ref().expect("a click opens it");
+        assert!(
+            detail.text.starts_with("the answer\nmore"),
+            "{}",
+            detail.text
+        );
+        assert!(
+            detail.text.contains("── trace ──\n▷ about() ✓"),
+            "{}",
+            detail.text
+        );
+        assert!(opens.error.is_none());
+        // A call line for the same name carries the wide-glyph gap too.
+        let call = api::ToolCall {
+            id: "c1".into(),
+            name: "agent".into(),
+            arguments: "{\"prompt\":\"do it\"}".into(),
+        };
+        let line: String = call_line(&call, false)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert!(line.starts_with("  ⏺  agent"), "{line}");
+    }
+
+    #[test]
+    fn a_background_child_row_names_its_task_and_opens_what_it_is() {
+        let run = crate::tools::AgentRun {
+            prompt: "do it".into(),
+            cwd: "/w".into(),
+            model: "m/m".into(),
+            explore: true,
+            seconds: 0.0,
+            answer: String::new(),
+            trace: String::new(),
+            failed: false,
+            background: Some(4),
+        };
+        let rows = agent_rows(&run);
+        let head: String = rows[0].iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(head, "  ⏺  agent (do it, background task 4)");
+        assert_eq!(rows.len(), 1, "no answer yet to show");
+        let opens = agent_opens(&run);
+        let detail = opens.rows[0].as_ref().expect("a click opens it");
+        assert!(detail.text.contains("background"), "{}", detail.text);
     }
 }

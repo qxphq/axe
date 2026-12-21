@@ -31,10 +31,14 @@ use crate::web;
 
 use super::{Provider, Session};
 
-pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
+pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Result<(), String> {
+    // A one-shot (`--prompt`) is a pipe's run whether or not a terminal is
+    // attached: stdout is the answer, so nothing of the session's own — the
+    // splash, the notices, the first start's questions — may reach it.
+    let interactive = ui::is_interactive() && options.prompt.is_none();
     // No file yet: a terminal asks which providers to write; a pipe gets the
     // example file and the line that says to edit it.
-    let setup = !config::path().exists() && ui::is_interactive();
+    let setup = !config::path().exists() && interactive;
     if setup {
         first_run()?;
     }
@@ -76,11 +80,15 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     let loaded_skills = skills::load(cwd.as_deref(), &cfg.skills);
     // Explore mode's second writable directory, and the only one that outlives
     // the session: scratch is removed at exit, so a plan needs its own place.
-    if let Some(project) = cwd.as_deref().and_then(state::project) {
-        let plan = project.join("plan");
-        match state::private_dir(&plan) {
-            Ok(()) => sandbox::set_plan(&plan),
-            Err(e) => crate::text::warn(&format!("plan directory: {e}")),
+    // `--no-session` keeps nothing under the state tree, this directory
+    // included: a child session leaves no trace of its own.
+    if !options.no_session {
+        if let Some(project) = cwd.as_deref().and_then(state::project) {
+            let plan = project.join("plan");
+            match state::private_dir(&plan) {
+                Ok(()) => sandbox::set_plan(&plan),
+                Err(e) => crate::text::warn(&format!("plan directory: {e}")),
+            }
         }
     }
     for warning in &loaded_skills.warnings {
@@ -120,9 +128,11 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     // a directory with no sessions gets the line that says where to start.
     let mut startup = Vec::new();
     if let Some(dir) = &cwd {
-        sessions::archive_old(dir, sessions::KEEP);
-        startup = sessions::list(dir);
-        startup.truncate(15);
+        if !options.no_session {
+            sessions::archive_old(dir, sessions::KEEP);
+            startup = sessions::list(dir);
+            startup.truncate(15);
+        }
     }
     if startup.is_empty() {
         notices.push(first_run_note(mode).to_string());
@@ -132,7 +142,7 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     // leave the terminal blank. A piped run prints neither the splash, the
     // selection nor these notices: stdout is the transcript, and nobody asked
     // who is answering.
-    if ui::is_interactive() {
+    if interactive {
         banner(&notices);
     }
     let sid = session_id();
@@ -140,8 +150,10 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     let global = state::load_default();
     // The directory's own choice wins, then the state root's default, then the
     // config's `model`, which is the seed for a machine that has picked none.
+    // `-m` is above them all: an `agent` call hands its child the model this
+    // session is on, whatever this directory remembers.
     let picks = [
-        state.model.as_deref(),
+        options.model.as_deref().or(state.model.as_deref()),
         global.model.as_deref(),
         cfg.model.as_deref(),
     ];
@@ -194,14 +206,14 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
     // tool catalogue, and the catalogue is part of the request's cached prefix.
     // A project's file is code the repository shipped, so it runs only after
     // one approval; the prompt here is the only question a start asks.
-    let notices = mcp::start(cwd.as_deref(), ui::is_interactive(), mode.explore());
-    if ui::is_interactive() {
+    let notices = mcp::start(cwd.as_deref(), interactive, mode.explore());
+    if interactive {
         if let Some(row) = mcp_row(&mcp::standing()) {
             crate::text::out(&format!(" {row}\n"));
         }
     }
     for line in notices {
-        if ui::is_interactive() {
+        if interactive {
             crate::text::out(&format!(" {}\n", strip_control(&line)));
         } else {
             crate::text::warn(&line);
@@ -213,12 +225,19 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         sandbox_note.as_deref(),
     );
 
-    let store = cwd
-        .as_deref()
-        .and_then(sessions::dir)
-        .map(|dir| Store::fresh(dir, &sid));
+    let store = if options.no_session {
+        None
+    } else {
+        cwd.as_deref()
+            .and_then(sessions::dir)
+            .map(|dir| Store::fresh(dir, &sid))
+    };
+    // An `agent` call hands its child this session's model unless it names
+    // one, and a tool sees no session: the selection is kept where it reads.
+    tools::set_agent_model(Some(spec.clone()));
 
     let session = Session {
+        one: options.prompt.clone(),
         state,
         providers,
         provider,
@@ -246,7 +265,10 @@ pub(crate) fn run(start: Option<tools::Mode>) -> Result<(), String> {
         joining: Some(joining).filter(|j| !j.done()),
     };
 
-    if ui::is_interactive() {
+    // `--prompt` is a one-shot request, so the REPL never starts: not on a
+    // terminal either. It is what an `agent` call hands its child, and what a
+    // user can ask of a pipe.
+    if interactive {
         session.run_interactive()
     } else {
         session.run_piped()

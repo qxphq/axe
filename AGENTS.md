@@ -1,7 +1,7 @@
 # axe
 
 Minimal coding agent harness in Rust: one binary, a line REPL, OpenAI-compatible
-providers, eight tools. The code is the source of truth; this file records the
+providers, nine tools. The code is the source of truth; this file records the
 invariants a change must not break.
 
 ## Principles
@@ -13,10 +13,15 @@ invariants a change must not break.
    parsing are not hand-rolled; compression is the host's `gzip`, never a
    crate.
 2. **No speculative features.** Add a thing when its absence hurts. No alt-screen,
-   panes, subagents, or permission layer until the REPL is genuinely
-   insufficient. MCP servers are the one addition on that list: they are the
-   only way to give the model a capability axe will never build in, and they
-   are additive — no built-in tool moves behind one. One feature per change.
+   panes, or permission layer until the REPL is genuinely insufficient. The
+   subagent is one tool, `agent`: the binary spawned again — piped,
+   `--no-session`, `--prompt`, on this session's mode and model, in a session
+   and process group of its own — whose final text is the result and whose
+   trace is display-only. The prompt arrives as one message, so no line of it
+   is ever parsed as a command. Messaging, a roster and continuing a child are
+   not in it. MCP servers are the one addition that is a capability
+   axe will never build in, and they are additive — no built-in tool moves
+   behind one. One feature per change.
 3. **Small surface.** Twenty-six modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
@@ -40,10 +45,10 @@ invariants a change must not break.
    Sessions are append-only JSONL,
    replayed on resume; `/compact` appends a marked summary and the loader starts
    from the last marker, so the bytes stay and the request shrinks.
-7. **Tools are dumb.** `read`, `write`, `edit`, `bash`, `bg`, `about`, `fetch`,
-   `web_search`, plus whatever an MCP server contributes as
+7. **Tools are dumb.** `read`, `write`, `edit`, `bash`, `bg`, `about`, `agent`,
+   `fetch`, `web_search`, plus whatever an MCP server contributes as
    `mcp__<server>__<tool>`. No `glob`, `grep`, or `list`; `bash` + `rg`/`fd`
-   covers them. The built-in eight never become a server: their confinement,
+   covers them. The built-in nine never become a server: their confinement,
    caps and schemas are axe's.
    `about` returns the compiled-in `README.md`: documentation, not a code path.
    `fetch`/`web_search` are HTTP(S) GET with the body reduced to text and
@@ -55,7 +60,7 @@ invariants a change must not break.
    running after 3s to `bg`, cap `bg`'s
    output and kill the task past it, cap `fetch` at 1 MiB/50 000 chars and
    `web_search` at 1 MiB/20
-   results; a `bash`, `bg` or MCP result cut to fit names an owner-only file holding
+   results; a `bash`, `bg`, `agent` or MCP result cut to fit names an owner-only file holding
    the whole text, so the middle is never reachable only by re-running the
    command that wrote it.
 8. **No approval prompts.** Bash runs unprompted by explicit user decision. Do not
@@ -214,8 +219,9 @@ invariants a change must not break.
 
 ## Architecture
 
-- `main.rs` — what a session is: the lifecycle (startup chooser, `/sessions`,
-  `/new`, naming), model and thinking selection (a chooser that typing narrows),
+- `main.rs` — what a session is: the flags (`-C`, `-m`, `--explore`,
+  `--prompt`, `--no-session`), the lifecycle (startup chooser, `/sessions`, `/new`,
+  naming), model and thinking selection (a chooser that typing narrows),
   slash commands, driving a turn (`messages_turn`, `turn`), and the screen's sink
   (`ChannelSink`). Two producers (keys, a turn) feed
   one `mpsc` channel; the main thread applies events and draws once per batch.
@@ -277,14 +283,16 @@ invariants a change must not break.
   own menu is listed. `main` pushes a fresh snapshot into the screen's shared
   completion closure whenever the session state changes, so `ui` holds no
   command table and no session state.
-- `render.rs` — transcript text: `Paint`, and what a call, a command and a
-  reasoning line look like. The screen renders the same spans as cells.
+- `render.rs` — transcript text: `Paint`, and what a call, a command, a child
+  session and a reasoning line look like. The screen renders the same spans as
+  cells. `⏺` is a wide-fallback glyph like `ℹ` and `✚`: the double gap after
+  it is a cell for the overflow.
 - `turn.rs` — the turn loop: one request per round, the queue a typed line joins
   at a boundary, the `Sink` trait and the piped sinks (`PlainSink`,
   `TextSink`), `Echo` (what one finished call hands the screen: its rows, the
   failure's line, and what a click on each opens), and `History` (the one
-  place a message is both
-  appended to the request and written to the log).
+  place a message is both appended to the request and written to the log; a
+  subagent's record is written to the log alone).
 - `summary.rs` — the two requests that are not a turn: the transcript a
   `/compact` summary sees, the tail kept verbatim beside it, and the naming
   request's prompt and parse. `main` decides when they run; this decides what
@@ -306,14 +314,16 @@ invariants a change must not break.
   prompt history file `Up` and Ctrl+R walk, and `default.json`, the model and
   the `provider/id` thinking levels a directory without a selection follows.
 - `sessions.rs` — meta sidecar and append-only JSONL body per session; listing,
-  search, system gzip for old bodies, UTC stamp, and the compaction marker a
-  body continues from.
+  search, system gzip for old bodies, UTC stamp, the compaction marker a body
+  continues from, and the `role: "subagent"` records the loader keeps out of
+  the request and hands to replay.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
   task registry (a task is a child the turn does not wait for — `bg start`, or
   a `bash` call still running after 3s — confined when it starts, and killed
   with the session: at a boundary, `end_session`, and at exit, `cleanup`), `about`,
-  and `Mode`: the tool set a session runs with, and the note and denial that
-  announce it.
+  `agent` (the binary spawned again, sessionless: the child's stdout is the
+  answer, its stderr the trace, its record display-only), and `Mode`: the tool
+  set a session runs with, and the note and denial that announce it.
 - `web.rs` — `fetch`/`web_search`: host guard, HTML tokenizer, sanitizer,
   Brave/DuckDuckGo parsers, paging.
 - `skills.rs` — Agent Skills discovery, the frontmatter subset, the catalogue,
@@ -400,6 +410,10 @@ invariants a change must not break.
   ends; two flips are none. `/explore` typed mid-turn is a command and waits.
   `/thoughts` waits too, for its notice and its write, but it is display, not
   history: its flip reaches the sink at once, and `↑` taking it back undoes it.
+- A child session's answer and trace are logged beside its call as a
+  `role: "subagent"` record carrying the call's id: the loader keeps it out of
+  the request and replay draws the same summary row and the same click. The
+  parent model reads only the tool result, never the trace.
 - Sessions: `<id>.json` is the mutable sidecar; `<id>.jsonl` is append-only; bodies
   older than `sessions::KEEP` are gzipped. The sidecar stays readable, so listing
   and search work without unpacking. A compacted body carries a marked summary,
@@ -473,7 +487,8 @@ each other.
 python3 and tmux (pyte for `--term pyte`). CI runs the journeys below, so a
 regression in the screen, the confinement or the MCP approval fails a build rather than waiting for a person:
 the deny and the allow, the mid-turn queue, a resize, fetch paging with the host
-guard, `/compact`, a mouse drag that selects the transcript and quotes it, a
+guard, `/compact`, a child session's row that opens its answer and trace in a
+box, a mouse drag that selects the transcript and quotes it, a
 project MCP file that asks once, and the
 notification a finished turn sends (`--notify VIA` sets it with no wait;
 `--expect-raw`/`--refute-raw` read the bytes the pane received, escapes
@@ -536,6 +551,15 @@ outside the allowlist — interpreters are on that list deliberately (their
 mutation is a write), so the deny needs a name the list does not carry. A
 `!cmd` line is the escape hatch, and the harness reads an argument starting
 with `!` as tmux keys, so prefix it with a space: `' !make'`.
+
+`agent` is checked the same way: the tool's turn loops like any `tool:` one,
+and the child answers what its own prompt asks the mock for.
+
+```sh
+./harness.py --mouse --size 80x24 --scroll 0 --wait 1 \
+  'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
+  '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' --expect 'child answer'
+```
 
 MCP is checked with a project file that names `sh` and a fixture server: the
 first start asks, `y` runs it, `!Escape`/`show:` after a `tool:mcp__t__echo:{}`
