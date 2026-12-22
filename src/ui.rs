@@ -461,6 +461,16 @@ impl Term {
         }
     }
 
+    /// A test terminal changes size, as a real one does under a resize.
+    #[cfg(test)]
+    fn resize(&mut self, area: ratatui::layout::Rect) {
+        match self {
+            Term::Real { .. } => unreachable!(),
+            #[cfg(test)]
+            Term::Test(term) => term.resize(area).unwrap(),
+        }
+    }
+
     /// Bytes the terminal has to see outside a paint: a notification.
     fn emit(&mut self, bytes: &str) {
         match self {
@@ -545,6 +555,11 @@ pub struct Screen {
     /// The drag over the transcript: where the button went down and where the
     /// pointer is, as a row of `rows` and a text column.
     drag: Option<Drag>,
+    /// The drag inside the prompt box: the line as it was when the drag began,
+    /// and where the button went down and the pointer is, as boundaries between
+    /// the line's chars. An edit rewraps the rows, so a line that changed takes
+    /// the selection with it.
+    pdrag: Option<(String, Boundary, Boundary)>,
     /// The text the last drag copied, for Alt+Q to quote without asking the
     /// host for a selection it does not have.
     copied: Option<String>,
@@ -587,6 +602,26 @@ impl Drag {
             (self.head, self.anchor)
         }
     }
+}
+
+/// A boundary between the prompt line's chars: the char index it stands at,
+/// and whether a cell covers a char there — a row's end covers none.
+type Boundary = (usize, bool);
+
+/// The prompt box as the next `draw` lays it out, for the mouse to find the
+/// text rows in.
+struct PromptField {
+    /// The screen row the first visible wrapped row sits on.
+    y: u16,
+    /// The wrapped rows the box has scrolled past, from the bottom up around
+    /// the cursor.
+    first: usize,
+    /// How many wrapped rows the box shows.
+    shown: usize,
+    /// The screen column a row's text starts at.
+    x: u16,
+    /// The cells a row's text holds.
+    cells: usize,
 }
 
 impl Screen {
@@ -665,6 +700,7 @@ impl Screen {
             view: 0,
             expanded: None,
             drag: None,
+            pdrag: None,
             copied: None,
             clip_tx: tx,
             clip_rx: rx,
@@ -1114,8 +1150,7 @@ impl Screen {
     /// a row and a column inside the field. The text keeps a cell of field on
     /// each side, so a row never runs into the block's edge.
     fn prompt_rows(&self, cols: usize) -> (Vec<String>, (u16, u16)) {
-        let text = cols.saturating_sub(2 * (PROMPT_EDGE as usize + PROMPT_PAD));
-        prompt_layout(&self.ed.buf, self.ed.cursor, text.max(1))
+        prompt_layout(&self.ed.buf, self.ed.cursor, prompt_text_cols(cols))
     }
 
     /// The rows the frame has to show, with a prompt of `prompt` rows: what the
@@ -1470,11 +1505,36 @@ impl Screen {
         let hints = &hints[start_hint..];
         let hints = &hints[..hints.len().min(fit)];
         // One box around every row the line wraps to, so a wrapped line reads
-        // as one prompt with no glyph to carry from line to line.
+        // as one prompt with no glyph to carry from line to line. A drag in
+        // the box reverses the cells it covers, laid out as the rows are now:
+        // the span is char indices, so it rides along a rewrap.
         let pad = " ".repeat(PROMPT_PAD.min(cols.saturating_sub(1)));
+        let dragged = self.prompt_drag().map(|(anchor, head)| {
+            let (lo, hi) = if anchor <= head {
+                (anchor, head)
+            } else {
+                (head, anchor)
+            };
+            let end = hi.0 + usize::from(hi.1);
+            prompt_span(&prompt_map(&self.ed.buf, prompt_text_cols(cols)), lo.0, end)
+        });
         let prompt_lines: Vec<Line<'static>> = visible
             .iter()
-            .map(|row| Line::raw(format!("{pad}{row}")))
+            .enumerate()
+            .map(|(i, row)| {
+                let line = Line::raw(format!("{pad}{row}"));
+                match dragged
+                    .as_ref()
+                    .and_then(|cells| cells.iter().find(|(r, _, _)| *r == first + i))
+                {
+                    // `reverse_cols` takes the last cell it covers, not the
+                    // one past it.
+                    Some((_, from, to)) => {
+                        reverse_cols(&line, from + pad.len(), to + pad.len() - 1)
+                    }
+                    None => line,
+                }
+            })
             .collect();
         let queued = self.queued.clone();
         // Not at the tail: the status says so, and how far back the viewport
@@ -1715,11 +1775,13 @@ impl Screen {
     }
 
     /// A mouse event. The wheel scrolls the transcript, a drag selects the rows
-    /// it crosses and copying them on release, a click opens what a row
-    /// carries. Shift+drag is the host's selection, not axe's, so it only drops
-    /// axe's.
+    /// it crosses and copies them on release, a click opens what a row
+    /// carries. The same over the prompt box selects and copies the line being
+    /// typed, a click there putting the cursor where it landed. Shift+drag is
+    /// the host's selection, not axe's, so it only drops axe's.
     pub fn mouse(&mut self, mouse: MouseEvent) {
-        // The frame is not a widget: the mouse is the transcript's.
+        // The frame is not a widget: the mouse is the transcript's — save the
+        // prompt box, whose cells are the line being typed.
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.scroll(WHEEL as isize);
@@ -1738,13 +1800,26 @@ impl Screen {
         // A cell in the margin is no cell of the row's text: a drag that starts
         // or ends there takes nothing of that row.
         let col = |column: u16| column.checked_sub(margin).map_or(usize::MAX, usize::from);
+        let field = self.prompt_field();
+        let prompt_at = |screen: &Screen, row: u16, column: u16| {
+            field
+                .as_ref()
+                .and_then(|f| screen.prompt_at(f, row, column))
+        };
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.drop_selection();
-                if mouse.modifiers.contains(KeyModifiers::SHIFT)
-                    || mouse.row < vy
-                    || mouse.row >= top
-                {
+                self.pdrag = None;
+                if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.dirty = true;
+                    return;
+                }
+                if let Some(at) = prompt_at(self, mouse.row, mouse.column) {
+                    self.pdrag = Some((self.ed.buf.clone(), at, at));
+                    self.dirty = true;
+                    return;
+                }
+                if mouse.row < vy || mouse.row >= top {
                     self.dirty = true;
                     return;
                 }
@@ -1756,6 +1831,13 @@ impl Screen {
                 self.dirty = true;
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some((anchor, _)) = self.prompt_drag() {
+                    if let Some(at) = prompt_at(self, mouse.row, mouse.column) {
+                        self.pdrag = Some((self.ed.buf.clone(), anchor, at));
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 let Some(drag) = &mut self.drag else { return };
                 if mouse.row < vy || mouse.row >= top {
                     return;
@@ -1764,6 +1846,41 @@ impl Screen {
                 self.dirty = true;
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                if let Some((anchor, head)) = self.prompt_drag() {
+                    if anchor == head {
+                        // A click is no selection: the cursor goes where it
+                        // landed, as every input field answers a click.
+                        self.pdrag = None;
+                        self.ed.cursor = anchor.0;
+                    } else {
+                        // The span runs from the earlier boundary to the later
+                        // one and takes the char under the later cell: a drag
+                        // covers the chars its cells cross, whichever way it
+                        // went.
+                        let (lo, hi) = if anchor <= head {
+                            (anchor, head)
+                        } else {
+                            (head, anchor)
+                        };
+                        let end = hi.0 + usize::from(hi.1);
+                        let text: String =
+                            self.ed.buf.chars().skip(lo.0).take(end - lo.0).collect();
+                        if !text.is_empty() {
+                            // A test screen has no clipboard, and must not reach one.
+                            if matches!(self.term, Term::Real { .. }) {
+                                crate::clip::copy(&text, self.clip_tx.clone());
+                            }
+                            self.copied = Some(text);
+                        } else {
+                            // A span that covers no char is no selection, and
+                            // what an earlier drag copied does not outlive it.
+                            self.pdrag = None;
+                            self.copied = None;
+                        }
+                    }
+                    self.dirty = true;
+                    return;
+                }
                 let Some(drag) = self.drag else { return };
                 if drag.anchor == drag.head {
                     // A click is no selection: nothing is copied, and the
@@ -1817,6 +1934,65 @@ impl Screen {
             out.push(slice_cols(line, from, to).trim_end().to_string());
         }
         out.join("\n").trim_end().to_string()
+    }
+
+    /// The drag inside the prompt box, as the boundaries the press and the
+    /// pointer stand on, when the line is what it was when the drag began: an
+    /// edit rewraps the rows, so it takes the selection with it.
+    fn prompt_drag(&mut self) -> Option<(Boundary, Boundary)> {
+        if self
+            .pdrag
+            .as_ref()
+            .is_some_and(|(buf, _, _)| *buf != self.ed.buf)
+        {
+            self.pdrag = None;
+        }
+        self.pdrag
+            .as_ref()
+            .map(|(_, anchor, head)| (*anchor, *head))
+    }
+
+    /// The prompt box as the next `draw` lays it out: the screen row its first
+    /// text row sits on, the wrapped rows the box scrolls past, how many it
+    /// shows, the screen column a row's text starts at, and the cells a row
+    /// holds. The box scrolls from the bottom up around the cursor, so the
+    /// first row depends on where the cursor is.
+    fn prompt_field(&mut self) -> Option<PromptField> {
+        let size = self.term.size().ok()?;
+        let height = size.height.max(1);
+        let cols = self.cols();
+        self.sync_rows(cols);
+        let (rows, (crow, _)) = self.prompt_rows(cols);
+        let layout = Frame::layout(height, self.mode(), self.shown(rows.len()));
+        let layout = layout.at(height.saturating_sub(layout.height()));
+        let edge = 2 * PROMPT_EDGE;
+        let text_rows = layout.prompt.height.saturating_sub(edge).max(1) as usize;
+        let first = (usize::from(crow) + 1).saturating_sub(text_rows);
+        let shown = (first + text_rows).min(rows.len()) - first;
+        let pad = u16::try_from(PROMPT_PAD.min(cols.saturating_sub(1))).unwrap_or(0);
+        Some(PromptField {
+            y: layout.prompt_top(shown as u16 + edge) + PROMPT_EDGE,
+            first,
+            shown,
+            x: self.margin() + PROMPT_EDGE + pad,
+            cells: prompt_text_cols(cols),
+        })
+    }
+
+    /// Where a press or the pointer in the prompt box lands in the buffer, as
+    /// a boundary between chars: the char the cell covers — its index, and
+    /// that it covers one — or the row's end past its last cell. A column left
+    /// of the row's text is no cell of the line, and so is a row the box does
+    /// not show: the outline, the padding and the frame around them are not
+    /// the line's.
+    fn prompt_at(&self, field: &PromptField, row: u16, column: u16) -> Option<Boundary> {
+        let i = usize::from(row.checked_sub(field.y)?);
+        if i >= field.shown {
+            return None;
+        }
+        let cell = usize::from(column.checked_sub(field.x)?);
+        let map = prompt_map(&self.ed.buf, field.cells);
+        Some(prompt_boundary(&map, self.ed.len(), field.first + i, cell))
     }
 
     /// Drop the selection and the text it copied.
@@ -2350,6 +2526,136 @@ fn prompt_layout(buf: &str, cursor: usize, width: usize) -> (Vec<String>, (u16, 
         }
     }
     (rows, (at.0 as u16, at.1 as u16))
+}
+
+/// The cells a row of the prompt box holds, after the outline and the padding
+/// take theirs: the width `prompt_layout` wraps the buffer to.
+fn prompt_text_cols(cols: usize) -> usize {
+    cols.saturating_sub(2 * (PROMPT_EDGE as usize + PROMPT_PAD))
+        .max(1)
+}
+
+/// One char of the buffer as the prompt box wraps it: its index, the row and
+/// the cell it starts at, and the cells it takes. A newline takes no cell: it
+/// ends its row, and the char after it starts the next.
+#[derive(Clone, Copy)]
+struct PromptChar {
+    index: usize,
+    row: usize,
+    cell: usize,
+    cells: usize,
+}
+
+/// The buffer's chars placed as `prompt_layout` places them, for the mouse to
+/// map between the box's cells and the buffer's chars.
+struct PromptMap {
+    chars: Vec<PromptChar>,
+    /// The char index of the newline that ends each row, when one does: a row
+    /// a wrap ends has none, and so does the buffer's last row. A row's end is
+    /// its break, not the next row's first char — that is where the cursor a
+    /// click past the row's last cell lands.
+    breaks: Vec<Option<usize>>,
+}
+
+fn prompt_map(buf: &str, width: usize) -> PromptMap {
+    let limit = width.max(1);
+    let mut chars = Vec::new();
+    let mut breaks = vec![None];
+    let mut row = 0;
+    let mut cell = 0;
+    for (index, ch) in buf.chars().enumerate() {
+        if ch == '\n' {
+            breaks[row] = Some(index);
+            row += 1;
+            cell = 0;
+            breaks.push(None);
+            continue;
+        }
+        // A control character occupies no cell on screen; `prompt_layout`
+        // draws a space for it, one cell wide.
+        let cells = if ch.is_control() {
+            1
+        } else {
+            ch.width().unwrap_or(1)
+        };
+        if cell > 0 && cell + cells > limit {
+            row += 1;
+            cell = 0;
+            breaks.push(None);
+        }
+        chars.push(PromptChar {
+            index,
+            row,
+            cell,
+            cells,
+        });
+        cell += cells;
+    }
+    PromptMap { chars, breaks }
+}
+
+/// Where a cell of a wrapped row lands in the buffer, as a boundary between
+/// chars: the char the cell covers — its index, and that it covers one — or,
+/// past the row's last cell or on a row that holds none, the row's end: the
+/// break that ends the row when one does, the next row's first char when a
+/// wrap does, and the buffer's end past the last row.
+fn prompt_boundary(map: &PromptMap, len: usize, row: usize, cell: usize) -> Boundary {
+    for c in &map.chars {
+        if c.row > row {
+            break;
+        }
+        if c.row == row && cell < c.cell + c.cells {
+            return (c.index, true);
+        }
+    }
+    let end = map
+        .breaks
+        .get(row)
+        .copied()
+        .flatten()
+        .or_else(|| map.chars.iter().find(|c| c.row == row + 1).map(|c| c.index))
+        .unwrap_or(len);
+    (end, false)
+}
+
+/// The row and the cell a char index of the buffer stands at, wrapped as the
+/// box shows it: where a span of chars ends on the row it lands on.
+fn prompt_pos(map: &PromptMap, at: usize) -> (usize, usize) {
+    let mut pos = (0, 0);
+    for c in &map.chars {
+        if c.index >= at {
+            return (c.row, c.cell);
+        }
+        pos = (c.row, c.cell + c.cells);
+    }
+    pos
+}
+
+/// The cells of each wrapped row the char span `lo..hi` covers, the rows a
+/// drag in the box reverses: the ends cut, the rows between whole.
+fn prompt_span(map: &PromptMap, lo: usize, hi: usize) -> Vec<(usize, usize, usize)> {
+    let (lo_row, lo_cell) = prompt_pos(map, lo);
+    let (hi_row, hi_cell) = prompt_pos(map, hi);
+    let mut widths: Vec<usize> = Vec::new();
+    for c in &map.chars {
+        if c.row == widths.len() {
+            widths.push(0);
+        }
+        widths[c.row] = c.cell + c.cells;
+    }
+    let mut out = Vec::new();
+    for row in lo_row..=hi_row {
+        let from = if row == lo_row { lo_cell } else { 0 };
+        let to = if row == hi_row {
+            hi_cell
+        } else {
+            widths.get(row).copied().unwrap_or(0)
+        };
+        if from < to {
+            out.push((row, from, to));
+        }
+    }
+    out
 }
 
 /// The chars from the start of the whitespace-delimited token the cursor is in
@@ -5157,7 +5463,8 @@ mod tests {
     }
 
     /// A click in the frame is no selection, and a drag that starts there
-    /// selects nothing.
+    /// selects nothing: the row above the frame's top is the prompt box's
+    /// outline, no cell of the line.
     #[test]
     fn a_drag_in_the_frame_selects_nothing() {
         let mut screen = Screen::test_screen(40, 10);
@@ -5175,6 +5482,312 @@ mod tests {
         screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
         assert_eq!(screen.copied(), None);
         assert!(screen.drag.is_none());
+        assert!(screen.pdrag.is_none());
+    }
+
+    /// The prompt box is the line being typed: a drag over it selects, the
+    /// covered cells reverse, and the release copies what the span holds.
+    #[test]
+    fn a_drag_in_the_prompt_box_selects_the_line() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 5));
+        screen.draw().unwrap();
+        // The covered cells are reversed, the ones past the pointer are not:
+        // the drag takes the char under the pointer, as the transcript's does.
+        let cell = |screen: &Screen, x: u16| screen.test_buffer().cell((x, row)).unwrap().clone();
+        assert!(cell(&screen, x).modifier.contains(Modifier::REVERSED));
+        assert!(cell(&screen, x + 5).modifier.contains(Modifier::REVERSED));
+        assert!(!cell(&screen, x + 6).modifier.contains(Modifier::REVERSED));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 5));
+        assert_eq!(screen.copied(), Some("hello "));
+        // The highlight stays until the mouse or an edit takes it, as the
+        // transcript's does.
+        screen.draw().unwrap();
+        assert!(cell(&screen, x + 5).modifier.contains(Modifier::REVERSED));
+        // A head past the row's last cell is the row's end, no char of a row
+        // that is not there: the whole line, and nothing past it.
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 20));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 20));
+        assert_eq!(screen.copied(), Some("hello world"));
+    }
+
+    /// A drag that crosses the box's rows takes the wrap with it: the span is
+    /// chars, so the row boundary is the buffer's own line break or wrap.
+    #[test]
+    fn a_drag_across_the_box_rows_takes_the_wrap_too() {
+        let mut screen = Screen::test_screen(40, 10);
+        // Thirty-four cells fit a row at this width; the rest wraps.
+        screen.insert_text(&format!("{}-tail", "x".repeat(34)));
+        screen.draw().unwrap();
+        let first = find_row(&mut screen, "xxxx");
+        let second = find_row(&mut screen, "-tail");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, first));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, second));
+        screen.draw().unwrap();
+        let cell =
+            |screen: &Screen, x: u16, y: u16| screen.test_buffer().cell((x, y)).unwrap().clone();
+        assert!(cell(&screen, x, first)
+            .modifier
+            .contains(Modifier::REVERSED));
+        assert!(cell(&screen, x, second)
+            .modifier
+            .contains(Modifier::REVERSED));
+        assert!(!cell(&screen, x + 1, second)
+            .modifier
+            .contains(Modifier::REVERSED));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, second));
+        assert_eq!(
+            screen.copied(),
+            Some(format!("{}-", "x".repeat(34)).as_str())
+        );
+    }
+
+    /// The box scrolls from the bottom up around the cursor, and the mouse
+    /// reads the rows it shows, not the rows the buffer begins with.
+    #[test]
+    fn a_drag_in_a_scrolled_box_reads_the_rows_it_shows() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine");
+        screen.draw().unwrap();
+        // The box shows the last rows: the cursor is on `nine`.
+        let row = find_row(&mut screen, "nine");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 2));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 2));
+        assert_eq!(screen.copied(), Some("nin"));
+    }
+
+    /// A click in the box is no selection: the cursor goes where it landed,
+    /// and typing goes in there.
+    #[test]
+    fn a_click_in_the_prompt_box_moves_the_cursor() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        click(&mut screen, row, x + 6);
+        assert_eq!(screen.ed.cursor, 6);
+        screen.insert_char('X');
+        assert_eq!(screen.ed.buf, "hello Xworld");
+        assert!(screen.pdrag.is_none());
+    }
+
+    /// A break ends its row: a click past the row's last char puts the cursor
+    /// on the break — where that cell renders — and an empty row's click is
+    /// the break that ends it, not the row after's first char.
+    #[test]
+    fn a_click_at_a_row_end_lands_on_the_break() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("ab\ncde");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "ab");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        click(&mut screen, row, x + 2);
+        assert_eq!(screen.ed.cursor, 2, "the break, not `c`");
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("a\n\nb");
+        screen.draw().unwrap();
+        // The empty row between two breaks is the row above `b`.
+        let b_row = find_row(&mut screen, "b");
+        click(&mut screen, b_row - 1, x);
+        assert_eq!(screen.ed.cursor, 2);
+    }
+
+    /// A drag covers the chars its cells cross, whichever way it went: up from
+    /// `c` to `b` takes what down from `b` to `c` does.
+    #[test]
+    fn a_drag_covers_the_same_chars_whichever_way_it_went() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("ab\ncde");
+        screen.draw().unwrap();
+        let first = find_row(&mut screen, "ab");
+        let second = find_row(&mut screen, "cde");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, second));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 1, first));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 1, first));
+        assert_eq!(screen.copied(), Some("b\nc"));
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x + 1, first));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, second));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, second));
+        assert_eq!(
+            screen.copied(),
+            Some("b\nc"),
+            "the other way round is the same"
+        );
+    }
+
+    /// The box's outline and padding are no cell of the line: a press there
+    /// selects nothing and moves no cursor.
+    #[test]
+    fn a_press_on_the_box_frame_is_no_cell_of_the_line() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        click(&mut screen, row, PAD);
+        assert_eq!(screen.ed.cursor, 11, "the cursor is where typing left it");
+        assert!(screen.pdrag.is_none());
+        assert_eq!(screen.copied(), None);
+    }
+
+    /// The span is char indices, so it rides along a rewrap: a narrower
+    /// terminal re-lays the rows out and the selection still covers its chars.
+    #[test]
+    fn a_prompt_selection_rides_along_a_rewrap() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 5));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 5));
+        assert_eq!(screen.copied(), Some("hello "));
+        screen.term.resize(ratatui::layout::Rect::new(0, 0, 16, 10));
+        screen.draw().unwrap();
+        assert!(screen.pdrag.is_some(), "a rewrap is no edit");
+        // The line now wraps, and the selection covers the same chars on the
+        // row it lands on.
+        let row = find_row(&mut screen, "hello");
+        let cell = |screen: &Screen, x: u16| screen.test_buffer().cell((x, row)).unwrap().clone();
+        assert!(cell(&screen, x + 5).modifier.contains(Modifier::REVERSED));
+        assert!(!cell(&screen, x + 6).modifier.contains(Modifier::REVERSED));
+    }
+
+    /// An edit rewraps the rows, so it takes the selection with it: nothing
+    /// stays reversed over text that moved.
+    #[test]
+    fn an_edit_takes_the_prompt_selection_with_it() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x));
+        screen.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x + 5));
+        screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 5));
+        assert!(screen.pdrag.is_some());
+        screen.insert_char('!');
+        screen.draw().unwrap();
+        assert!(screen.pdrag.is_none(), "the line changed under the span");
+        let reversed = (0..40).any(|column| {
+            screen
+                .test_buffer()
+                .cell((column, row))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED))
+        });
+        assert!(!reversed, "the highlight outlived its selection");
+    }
+
+    /// The box's cells and the buffer's chars map both ways, as the layout
+    /// wraps them: a break ends its row, a wrap starts the next, and a char
+    /// past a row's last cell is the next row's first.
+    #[test]
+    fn the_box_maps_its_cells_to_the_buffer_and_back() {
+        let buf = "ab\ncde";
+        let map = prompt_map(buf, 10);
+        let len = buf.chars().count();
+        // A cell that covers a char is that char's start.
+        assert_eq!(prompt_boundary(&map, len, 0, 0), (0, true));
+        assert_eq!(prompt_boundary(&map, len, 0, 1), (1, true));
+        assert_eq!(prompt_boundary(&map, len, 1, 0), (3, true));
+        assert_eq!(prompt_boundary(&map, len, 1, 2), (5, true));
+        // Past a row's last cell is the row's end — the break that ends it,
+        // not the next row's first char, which renders on the next row.
+        assert_eq!(prompt_boundary(&map, len, 0, 2), (2, false));
+        assert_eq!(prompt_boundary(&map, len, 0, 9), (2, false));
+        assert_eq!(prompt_boundary(&map, len, 1, 9), (len, false));
+        assert_eq!(
+            prompt_boundary(&map, len, 7, 0),
+            (len, false),
+            "a row that is not there"
+        );
+        // A row a wrap ends: the cell past the width is the next row's first
+        // char, and an empty row's end is the break that ends it.
+        let wrapped = "aaa bbb ccc";
+        let map = prompt_map(wrapped, 7);
+        assert_eq!(prompt_boundary(&map, 11, 0, 7), (7, false));
+        let map = prompt_map("a\n\nb", 10);
+        assert_eq!(prompt_boundary(&map, 4, 1, 0), (2, false));
+        // Where a char index lands, and the cells a span of chars covers:
+        // `b`, the break and `c` — the ends cut, nothing between.
+        let map = prompt_map(buf, 10);
+        assert_eq!(prompt_pos(&map, 1), (0, 1));
+        assert_eq!(prompt_pos(&map, 4), (1, 1));
+        assert_eq!(prompt_span(&map, 1, 4), vec![(0, 1, 2), (1, 0, 1)]);
+        assert_eq!(prompt_span(&map, 0, len), vec![(0, 0, 2), (1, 0, 3)]);
+        // A span that ends at a break covers its row whole and the row after
+        // not at all: the break renders on no cell.
+        assert_eq!(prompt_span(&map, 0, 2), vec![(0, 0, 2)]);
+    }
+
+    /// The walk the mouse reads agrees with the layout the box draws, wraps
+    /// and breaks and control chars alike.
+    #[test]
+    fn the_box_maps_the_same_rows_the_layout_draws() {
+        for (buf, width) in [
+            ("alpha beta\ngamma\tword 日本", 11),
+            ("one two three four five six", 7),
+            ("a\n\nb", 10),
+            ("日本語のテキスト", 5),
+            ("", 10),
+        ] {
+            let (rows, _) = prompt_layout(buf, 0, width);
+            let map = prompt_map(buf, width);
+            assert_eq!(map.breaks.len(), rows.len(), "{buf:?} at {width}");
+            let mut by_row: Vec<String> = vec![String::new(); rows.len()];
+            for c in &map.chars {
+                let ch = buf.chars().nth(c.index).unwrap();
+                by_row[c.row].push(if ch.is_control() { ' ' } else { ch });
+            }
+            assert_eq!(by_row, rows, "{buf:?} at {width}");
+        }
     }
 
     #[test]
