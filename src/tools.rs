@@ -2654,7 +2654,7 @@ mod tests {
         // A record without the row's own text is not one.
         assert!(AgentRun::from_record(&json!({ "role": "subagent" })).is_none());
         // A background child's task id rides the record, so a resume draws
-        // the same background row and the same modal.
+        // the same background row and the same click.
         let run = AgentRun {
             background: Some(4),
             answer: String::new(),

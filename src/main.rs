@@ -1947,7 +1947,7 @@ impl Session {
         screen.set_status("");
         screen.set_alert(None);
         let command_rows: Vec<Row> = shell_rows(command, Some(false));
-        let open = command_opens(command, &command_rows);
+        let open = command_opens(command);
         let rows = marked(command_rows, mark("bash", &result));
         screen.insert_opens(
             rows.iter().map(|row| line_of(row)).collect(),
@@ -3705,10 +3705,10 @@ mod tests {
         assert!(plain_text(&shell).contains("echo hi"));
     }
 
-    /// A script the transcript keeps reads whole: every line of the command
-    /// under the first, the mark on the first, while the status row keeps one.
+    /// A script is one row: its first line, the mark on it, and a click opens
+    /// the whole command; the status row keeps one line too.
     #[test]
-    fn a_multi_line_command_echoes_every_line() {
+    fn a_multi_line_command_collapses_to_one_row() {
         let script = "cd \"$TMPDIR\"\ncat > a.py <<'EOF'\n\tprint(1)\nEOF\npython3 a.py";
         let call = api::ToolCall {
             id: "1".into(),
@@ -3716,11 +3716,11 @@ mod tests {
             arguments: json!({ "command": script }).to_string(),
         };
         let rows = marked(call_rows(&call, Some(true), None), (Paint::Green, "✓"));
-        assert_eq!(
-            plain_rows(&rows),
-            "▷ cd \"$TMPDIR\" ✓\n│ cat > a.py <<'EOF'\n│     print(1)\n│ EOF\n│ python3 a.py"
-        );
+        assert_eq!(plain_rows(&rows), "▷ cd \"$TMPDIR\"… ✓");
         assert_eq!(plain_text(&call_line(&call, true)), "▷ cd \"$TMPDIR\"…");
+        let open = command_opens(script).unwrap();
+        assert_eq!(open.title, "▷ bash");
+        assert_eq!(open.text, script.replace('\t', "    "));
     }
 
     #[test]

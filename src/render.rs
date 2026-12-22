@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::api;
 use crate::text;
 
-/// What a click on a transcript row opens in the modal: a title and the whole
-/// text the row only showed the start of.
+/// What a click on a transcript row opens in place: a title and the whole text
+/// the row only showed the start of.
 #[derive(Clone)]
 pub struct Detail {
     pub title: String,
@@ -75,10 +75,6 @@ pub(crate) fn plain_text(spans: &[(Paint, String)]) -> String {
         .to_string()
 }
 
-/// The most rows a finished command takes: a script reads whole, and a file
-/// written through a heredoc does not flood the scrollback.
-const SHELL_ROWS: usize = 200;
-
 /// One row of styled spans.
 pub(crate) type Row = Vec<(Paint, String)>;
 
@@ -108,41 +104,26 @@ pub(crate) fn shell_line(command: &str, explore: bool) -> Row {
     shell_head(text::oneline(command.trim_start(), 120), Some(explore)).0
 }
 
-/// A finished command as rows: the glyph and its first line, then the lines
-/// after it behind a dim `│`, which sets them apart from a failure's words
-/// under them. Blank lines are left out: in a tool block a blank row reads as
-/// the end of the block. Past `SHELL_ROWS` the rest is counted, not shown.
-pub(crate) fn shell_rows(command: &str, explore: Option<bool>) -> Vec<Row> {
-    let mut lines = command
+/// A command as the transcript shows it: blank lines dropped, tabs expanded
+/// and control bytes removed, so the row and the click judge the same text.
+fn shell_whole(command: &str) -> String {
+    command
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| text::displayable(&line.replace('\t', "    ")));
-    let (head, paint) = shell_head(lines.next().unwrap_or_default(), explore);
-    let rest: Vec<String> = lines.collect();
-    let row = |paint, line| {
-        vec![
-            (Paint::Plain, "  ".to_string()),
-            (Paint::Dim, "│".to_string()),
-            (Paint::Plain, " ".to_string()),
-            (paint, line),
-        ]
-    };
-    let room = SHELL_ROWS - 1;
-    let shown = if rest.len() > room {
-        room - 1
-    } else {
-        rest.len()
-    };
-    let mut rows = vec![head];
-    rows.extend(rest[..shown].iter().map(|line| row(paint, line.clone())));
-    if shown < rest.len() {
-        rows.push(row(Paint::Dim, format!("… +{} lines", rest.len() - shown)));
-    }
-    rows
+        .map(|line| text::displayable(&line.replace('\t', "    ")))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// What a click on a call's rows opens in the modal, and what the failure's
-/// own line opens: the whole command where its rows do not show it, and the
+/// A finished command as one row: its first line, capped, with `…` when the
+/// command holds more than that. A click on the row unfolds the whole command.
+pub(crate) fn shell_rows(command: &str, explore: Option<bool>) -> Vec<Row> {
+    let whole = shell_whole(command);
+    vec![shell_head(text::oneline(&whole, 120), explore).0]
+}
+
+/// What a click on a call's rows opens in place, and what the failure's
+/// own line opens: the whole command where its row clipped it, and the
 /// whole result where the call failed.
 pub(crate) struct Opens {
     /// Parallel to the call's rows. Shared, so a long command or result is
@@ -224,7 +205,7 @@ pub(crate) fn agent_opens(run: &crate::tools::AgentRun) -> Opens {
     }
 }
 
-/// The payloads for one finished call: a `bash` command its rows clipped, and
+/// The payloads for one finished call: a `bash` command its row clipped, and
 /// the result of a call that failed. A command that fits its one line opens
 /// nothing — the row already shows all of it.
 pub(crate) fn opens(call: &api::ToolCall, rows: &[Row], result: &str) -> Opens {
@@ -233,7 +214,7 @@ pub(crate) fn opens(call: &api::ToolCall, rows: &[Row], result: &str) -> Opens {
     let command = (call.name == "bash")
         .then(|| v["command"].as_str())
         .flatten()
-        .and_then(|command| command_opens(command, rows));
+        .and_then(command_opens);
     let whole = || Detail {
         title: format!("✗ {}", call.name),
         text: result.to_string(),
@@ -245,23 +226,23 @@ pub(crate) fn opens(call: &api::ToolCall, rows: &[Row], result: &str) -> Opens {
     }
 }
 
-/// The whole command when the rows that show it clipped it: what a click on a
-/// shell's rows opens. A command that fits its one line opens nothing — the
-/// row already shows all of it.
-pub(crate) fn command_opens(command: &str, rows: &[Row]) -> Option<Arc<Detail>> {
-    // A trailing newline is not a second line the row failed to show.
-    let clipped =
-        rows.len() > 1 || text::oneline(command.trim_start(), 120) != command.trim().trim_start();
+/// The whole command when its one row clipped it: what a click on a shell's
+/// row opens. A command that fits its one line opens nothing — the row already
+/// shows all of it.
+pub(crate) fn command_opens(command: &str) -> Option<Arc<Detail>> {
+    let whole = shell_whole(command);
+    let clipped = text::oneline(&whole, 120) != whole;
     clipped.then(|| {
         Arc::new(Detail {
             title: "▷ bash".to_string(),
-            text: command.to_string(),
+            text: whole,
         })
     })
 }
 
-/// A finished call as rows: a `bash` command whole, any other call on its one
-/// line. `explore` is `None` when the mode the call ran under is not known.
+/// A finished call as rows: a `bash` command on one line, any other call on
+/// its one line too. `explore` is `None` when the mode the call ran under is
+/// not known.
 pub(crate) fn call_rows(
     call: &api::ToolCall,
     explore: Option<bool>,
@@ -358,7 +339,7 @@ fn bg_line(v: &Value, explore: bool) -> Vec<(Paint, String)> {
 
 // Echo tool calls compactly: show the arguments that identify the target, never
 // the raw JSON. `bash` is the exception that proves it: its argument is the
-// call, and `call_rows` shows it whole.
+// call, and `call_rows` shows its first line.
 // A glyph per tool says what it does at a glance. The palette has one rule:
 // anything that can change the tree is yellow, anything that cannot is cyan
 // (dim is the thought's color, so a read-only call must not use it).
@@ -471,9 +452,9 @@ pub(crate) fn mark(name: &str, result: &str) -> (Paint, &'static str) {
     }
 }
 
-/// A finished command: what ran, and one glyph for how it went. The model's
-/// calls and the user's `!cmd` share it, so a command reads the same whichever
-/// side ran it.
+/// A finished command: its first line, and one glyph for how it went. The
+/// model's calls and the user's `!cmd` share it, so a command reads the same
+/// whichever side ran it.
 pub(crate) fn shell_echo(command: &str, result: &str) -> Vec<Row> {
     marked(shell_rows(command, Some(false)), mark("bash", result))
 }
@@ -498,14 +479,13 @@ pub(crate) fn detail(result: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A tool name is the model's: one carrying a clipboard or title escape is
-    /// echoed without its control bytes, wherever the line is written.
-    /// Blank lines leave no row: a command that starts with one still shows
-    /// a command on its first row, and none reads as the end of the block.
+    /// A command is one row: its first line, with `…` when more follows. Blank
+    /// lines are not lines the row failed to show.
     #[test]
-    fn a_command_echoes_no_blank_rows() {
+    fn a_command_collapses_to_its_first_line() {
         let rows = shell_rows("\n  \ncd src\n\nmake\n", Some(false));
-        assert_eq!(plain_rows(&rows), "▷ cd src\n│ make");
+        assert_eq!(plain_rows(&rows), "▷ cd src…");
+        assert_eq!(plain_rows(&shell_rows("make", Some(false))), "▷ make");
         assert_eq!(
             plain_text(&shell_line("\ncd src\nmake", false)),
             "▷ cd src…"
@@ -522,35 +502,37 @@ mod tests {
             arguments: r#"{"command":"make\nmake test"}"#.into(),
         };
         let rows = call_rows(&call, None, None);
-        assert!(rows.iter().all(|row| matches!(row[3].0, Paint::Plain)));
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0][3].0, Paint::Plain));
         assert!(matches!(
             call_rows(&call, Some(true), None)[0][3].0,
             Paint::Cyan
         ));
         assert!(matches!(
-            call_rows(&call, Some(false), None)[1][3].0,
+            call_rows(&call, Some(false), None)[0][3].0,
             Paint::Yellow
         ));
     }
 
-    /// A heredoc that writes a big file takes `SHELL_ROWS` rows, and the last
-    /// one counts what it left out.
+    /// A heredoc that writes a big file is still one row, and a click opens
+    /// the whole command.
     #[test]
-    fn a_long_command_is_capped_and_counted() {
+    fn a_long_command_stays_one_row_and_opens_whole() {
         let script: Vec<String> = (0..1000).map(|n| format!("line {n}")).collect();
-        let rows = shell_rows(&script.join("\n"), Some(false));
-        assert_eq!(rows.len(), SHELL_ROWS);
-        let last = plain_rows(&rows[SHELL_ROWS - 1..]);
-        assert_eq!(last, format!("│ … +{} lines", 1000 - (SHELL_ROWS - 1)));
-        let exact: Vec<String> = (0..SHELL_ROWS).map(|n| format!("l{n}")).collect();
-        let rows = shell_rows(&exact.join("\n"), Some(false));
-        assert_eq!(rows.len(), SHELL_ROWS);
-        assert_eq!(
-            plain_rows(&rows[SHELL_ROWS - 1..]),
-            format!("│ l{}", SHELL_ROWS - 1)
-        );
+        let whole = script.join("\n");
+        let rows = shell_rows(&whole, Some(false));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(plain_rows(&rows), "▷ line 0…");
+        assert_eq!(command_opens(&whole).unwrap().text, whole);
+        // A single line past the cap is clipped the same way.
+        let long = "x".repeat(200);
+        let rows = shell_rows(&long, Some(false));
+        assert_eq!(plain_rows(&rows), format!("▷ {}…", "x".repeat(119)));
+        assert_eq!(command_opens(&long).unwrap().text, long);
     }
 
+    /// A tool name is the model's: one carrying a clipboard or title escape is
+    /// echoed without its control bytes, wherever the line is written.
     #[test]
     fn a_made_up_tool_name_carries_no_control_bytes() {
         let call = api::ToolCall {
@@ -638,7 +620,7 @@ mod tests {
         assert_eq!(mark("write", "wrote 3 bytes to a").1, "✓");
     }
 
-    /// What a click opens: the whole command where its rows clipped it, the
+    /// What a click opens: the whole command where its one row clipped it, the
     /// whole result where the call failed, and nothing where the row already
     /// shows all there is.
     #[test]
@@ -653,6 +635,19 @@ mod tests {
         let rows = call_rows(&short, Some(false), Some("exit: 0\nhi"));
         let open = opens(&short, &rows, "exit: 0\nhi");
         assert!(open.rows.iter().all(Option::is_none));
+        assert!(open.error.is_none());
+        // A tab fits its one row: the row and the click judge the same text.
+        let tabbed = call("bash", r#"{"command":"a\tb"}"#);
+        let rows = call_rows(&tabbed, Some(false), Some("exit: 0\n"));
+        assert_eq!(plain_rows(&rows), "▷ a    b");
+        assert!(opens(&tabbed, &rows, "exit: 0\n").rows[0].is_none());
+        // A multi-line command collapses to one row and opens whole, with its
+        // tabs expanded as the row shows them.
+        let multi = call("bash", r#"{"command":"cd src\nmake\tall"}"#);
+        let rows = call_rows(&multi, Some(false), Some("exit: 0\n"));
+        assert_eq!(plain_rows(&rows), "▷ cd src…");
+        let open = opens(&multi, &rows, "exit: 0\n");
+        assert_eq!(open.rows[0].as_ref().unwrap().text, "cd src\nmake    all");
         assert!(open.error.is_none());
         // A command wider than the row opens the whole of itself.
         let long = "x".repeat(200);
@@ -674,8 +669,8 @@ mod tests {
         assert_eq!(open.error.as_ref().unwrap().text, result);
         assert_eq!(open.rows[0].as_ref().unwrap().text, result);
         assert_eq!(open.rows[0].as_ref().unwrap().title, "✗ mcp__x__y");
-        // A failed bash command whose rows were clipped keeps the command on
-        // its rows and the result on the failure's line.
+        // A failed bash command whose row was clipped keeps the command on its
+        // row and the result on the failure's line.
         let rows = call_rows(&wide, Some(false), Some("exit: 1\nboom"));
         let open = opens(&wide, &rows, "exit: 1\nboom");
         assert_eq!(open.rows[0].as_ref().unwrap().text, long);
