@@ -17,7 +17,6 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::sync::Arc;
 
 use ratatui::backend::CrosstermBackend;
@@ -563,9 +562,6 @@ pub struct Screen {
     /// The text the last drag copied, for Alt+Q to quote without asking the
     /// host for a selection it does not have.
     copied: Option<String>,
-    /// What the clipboard's own thread says when no tool took the selection.
-    clip_tx: mpsc::Sender<String>,
-    clip_rx: mpsc::Receiver<String>,
 }
 
 /// One row of the transcript as a block wrote it, before the width that wraps
@@ -673,7 +669,6 @@ impl Screen {
     /// A screen whose terminal is already taken: every field starts where a
     /// session starts, and the first draw is owed.
     fn bare(term: Term) -> Screen {
-        let (tx, rx) = mpsc::channel();
         Screen {
             term,
             ed: Buffer::default(),
@@ -702,8 +697,6 @@ impl Screen {
             drag: None,
             pdrag: None,
             copied: None,
-            clip_tx: tx,
-            clip_rx: rx,
         }
     }
 
@@ -1707,16 +1700,15 @@ impl Screen {
         if let Some(bytes) = self.notice.take() {
             self.term.emit(&bytes);
         }
-        // A copy that no tool took says so, once the frame under it is drawn.
-        while let Ok(why) = self.clip_rx.try_recv() {
-            self.output(&format!("axe: {why}\n"));
-        }
     }
 
-    /// Queue a notification for the next repaint. It is an escape, not a row:
-    /// the cursor stays put, so the frame is what it was.
+    /// Queue an escape for the next repaint: a notification, or the
+    /// clipboard's OSC 52. It is not a row: the cursor stays put, so the frame
+    /// is what it was.
     pub fn notify(&mut self, bytes: String) {
-        self.notice = Some(bytes);
+        // One slot, but escapes are standalone: a copy and a turn's
+        // notification both go out, in the order they were queued.
+        self.notice = Some(self.notice.take().unwrap_or_default() + &bytes);
     }
 
     /// The text the last mouse drag copied, as it was left: Alt+Q quotes this
@@ -1868,8 +1860,12 @@ impl Screen {
                         if !text.is_empty() {
                             // A test screen has no clipboard, and must not reach one.
                             if matches!(self.term, Term::Real { .. }) {
-                                crate::clip::copy(&text, self.clip_tx.clone());
+                                crate::clip::copy(&text);
                             }
+                            self.notify(crate::clip::osc52(
+                                &text,
+                                std::env::var_os("TMUX").is_some(),
+                            ));
                             self.copied = Some(text);
                         } else {
                             // A span that covers no char is no selection, and
@@ -1894,8 +1890,12 @@ impl Screen {
                 if !text.is_empty() {
                     // A test screen has no clipboard, and must not reach one.
                     if matches!(self.term, Term::Real { .. }) {
-                        crate::clip::copy(&text, self.clip_tx.clone());
+                        crate::clip::copy(&text);
                     }
+                    self.notify(crate::clip::osc52(
+                        &text,
+                        std::env::var_os("TMUX").is_some(),
+                    ));
                     self.copied = Some(text);
                 } else {
                     self.drop_selection();
@@ -5005,6 +5005,14 @@ mod tests {
             second,
         ));
         assert_eq!(screen.copied(), Some("first line\nsecond"));
+        assert_eq!(
+            screen.notice.as_deref(),
+            Some(
+                crate::clip::osc52("first line\nsecond", std::env::var_os("TMUX").is_some())
+                    .as_str(),
+            ),
+            "the terminal gets the selection as OSC 52"
+        );
         // The selected cells are painted reversed, the ones past the pointer
         // are not.
         screen.repaint();
@@ -5511,6 +5519,12 @@ mod tests {
         assert!(!cell(&screen, x + 6).modifier.contains(Modifier::REVERSED));
         screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x + 5));
         assert_eq!(screen.copied(), Some("hello "));
+        // The terminal itself gets the selection too, as an OSC 52 escape
+        // queued for the next repaint.
+        assert_eq!(
+            screen.notice.as_deref(),
+            Some(crate::clip::osc52("hello ", std::env::var_os("TMUX").is_some()).as_str(),)
+        );
         // The highlight stays until the mouse or an edit takes it, as the
         // transcript's does.
         screen.draw().unwrap();
@@ -5692,6 +5706,16 @@ mod tests {
         let cell = |screen: &Screen, x: u16| screen.test_buffer().cell((x, row)).unwrap().clone();
         assert!(cell(&screen, x + 5).modifier.contains(Modifier::REVERSED));
         assert!(!cell(&screen, x + 6).modifier.contains(Modifier::REVERSED));
+    }
+
+    /// Queued escapes go out together, in the order they were queued: a copy's
+    /// OSC 52 does not eat a turn's notification.
+    #[test]
+    fn queued_escapes_go_out_in_the_order_they_came() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.notify("\x07".into());
+        screen.notify("\x1b]52;c;YQ==\x07".into());
+        assert_eq!(screen.notice.as_deref(), Some("\x07\x1b]52;c;YQ==\x07"));
     }
 
     /// An edit rewraps the rows, so it takes the selection with it: nothing

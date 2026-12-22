@@ -216,11 +216,15 @@ jobs:
         run: |
           # The mouse is always axe's: a drag over the transcript reverses the
           # cells it crosses, copies them, and Alt+Q quotes that same text. The
-          # row is counted from the frame up, which nothing above the frame can
-          # move: six rows above the frame's top is `alpha`'s row at this size.
+          # copy reaches the terminal itself as OSC 52 — `alpha` in base64 —
+          # and the first clipboard tool that takes it. The row is counted
+          # from the frame up, which nothing above the frame can move: six
+          # rows above the frame's top is `alpha`'s row at this size.
           ./harness.py --size 80x24 --scroll 0 --wait 1 'text:hi' \
             ' !echo alpha' ' !echo beta' \
-            '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' --expect '> alpha'
+            '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' --expect '> alpha' \
+            --expect-raw '\x1b]52;c;YWxwaGE=\x07' \
+            --expect-raw '\x1bPtmux;\x1b\x1b]52;c;YWxwaGE=\x07\x1b\\'
 
       - name: a drag in the prompt box selects, copies and quotes
         run: |

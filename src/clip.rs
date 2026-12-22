@@ -1,19 +1,24 @@
-//! The clipboard and the host's selection. A drag made in the transcript is
-//! axe's own: the screen keeps its rows, reads the cells the drag crossed and
-//! puts them on the clipboard. What axe did not select — a selection the
+//! The clipboard and the host's selection. A drag made in the transcript or
+//! the prompt box is axe's own: the screen reads the cells the drag crossed
+//! and puts them on the clipboard — the terminal itself by OSC 52, and the
+//! first tool that takes them for the terminals that do not answer one. What axe did not select — a selection the
 //! terminal or the multiplexer in front of it owns — it cannot see, so `Alt+Q`
 //! asks the tools the machine carries and takes the newest answer, as a
 //! blockquote the user answers under.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 
 use crate::ui;
 
 /// A selection is quoted on one line, so a runaway answer (a whole file copied
 /// by mistake) is cut before it reaches the prompt.
 const MAX: usize = 4000;
+
+/// The most a copy carries to the terminal: past this an OSC 52 is more than
+/// a terminal takes, and more than the pty should be asked to swallow in one
+/// write on the screen's thread. The tools still get the whole selection.
+const CARRY: usize = 100 * 1024;
 
 /// The commands that report the current selection, newest first: a multiplexer
 /// copied the selection itself, so its buffer is the one the user just made,
@@ -71,30 +76,56 @@ fn sinks() -> Vec<(&'static str, &'static [&'static str])> {
     out
 }
 
-/// Put a selection on the clipboard, through the first tool that takes it. All
-/// of it — the write, the wait for the tool to answer, and the next tool when
-/// one fails — runs on a thread of its own: a tool that stalls must never hold
-/// up the screen. When none of them takes it, the reason goes back to the
-/// screen's channel.
-pub(crate) fn copy(text: &str, done: mpsc::Sender<String>) {
+/// Put a selection on the clipboard, through the first tool that takes it. The
+/// write and the wait for the tool to answer run on a thread of their own: a
+/// tool that stalls must never hold up the screen. Nothing reports back — the
+/// terminal's OSC 52, which every copy also sends, has no answer to wait for,
+/// so a tool's failure says nothing about whether the selection landed.
+pub(crate) fn copy(text: &str) {
     let text = text.to_string();
     std::thread::spawn(move || {
-        let sinks = sinks();
-        if sinks
-            .iter()
-            .any(|(program, args)| send(&text, program, args))
-        {
-            return;
+        for (program, args) in sinks() {
+            if send(&text, program, args) {
+                break;
+            }
         }
-        let why = if sinks.is_empty() {
-            "clipboard: nothing here takes a selection (tmux, wl-copy, xclip, xsel, pbcopy)"
-                .to_string()
-        } else {
-            let tried: Vec<&str> = sinks.iter().map(|(name, _)| *name).collect();
-            format!("clipboard: none of {} took the selection", tried.join(", "))
-        };
-        let _ = done.send(why);
     });
+}
+
+/// The selection as OSC 52 escapes: the clipboard the terminal sets itself,
+/// no tool in between. Inside tmux it goes out twice: plain, for tmux's own
+/// `set-clipboard` to answer, and in a DCS passthrough, for the terminals
+/// tmux would not forward it to — tmux forwards only when the outer
+/// terminal's terminfo carries `Ms`, which the common entries do not. A
+/// terminal that answers both sets the same clipboard twice.
+pub(crate) fn osc52(text: &str, tmux: bool) -> String {
+    let osc = format!("\x1b]52;c;{}\x07", base64(cap(text, CARRY).as_bytes()));
+    if tmux {
+        format!("{osc}\x1bPtmux;{}\x1b\\", osc.replace('\x1b', "\x1b\x1b"))
+    } else {
+        osc
+    }
+}
+
+/// Base64, standard alphabet with padding: the payload OSC 52 carries.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16
+            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        // A short tail takes two or three chars, the rest is padding.
+        let take = chunk.len() + 1;
+        for i in 0..4 {
+            out.push(if i < take {
+                ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
 }
 
 /// One tool, one try: the text down its stdin, then its exit status. A tool
@@ -223,15 +254,15 @@ fn ask(candidates: &[(&str, &[&str])]) -> Option<String> {
         let text = String::from_utf8_lossy(&out.stdout);
         let text = text.trim();
         if !text.is_empty() {
-            return Some(cap(text));
+            return Some(cap(text, MAX));
         }
     }
     None
 }
 
-/// The first `MAX` characters, cut where no character straddles the cut.
-fn cap(text: &str) -> String {
-    match text.char_indices().nth(MAX) {
+/// The first `max` characters, cut where no character straddles the cut.
+fn cap(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((at, _)) => text[..at].to_string(),
         None => text.to_string(),
     }
@@ -323,8 +354,49 @@ mod tests {
     #[test]
     fn a_huge_selection_is_cut_on_a_character_boundary() {
         let long = "→".repeat(MAX + 10);
-        let cut = cap(&long);
+        let cut = cap(&long, MAX);
         assert_eq!(cut.chars().count(), MAX);
         assert!(cut.chars().all(|c| c == '→'));
+    }
+
+    /// A copy is an escape the terminal answers itself: OSC 52 with the
+    /// selection base64-encoded, no tool in between.
+    #[test]
+    fn the_selection_goes_to_the_terminal_as_osc52() {
+        assert_eq!(osc52("alpha", false), "\x1b]52;c;YWxwaGE=\x07");
+        assert_eq!(osc52("", false), "\x1b]52;c;\x07");
+        // Multi-byte text is encoded as its bytes, not its chars.
+        assert_eq!(osc52("é", false), "\x1b]52;c;w6k=\x07");
+        // Inside tmux: plain for tmux itself, and a passthrough for the outer
+        // terminal, whose terminfo may not carry `Ms`.
+        assert_eq!(
+            osc52("a", true),
+            "\x1b]52;c;YQ==\x07\x1bPtmux;\x1b\x1b]52;c;YQ==\x07\x1b\\"
+        );
+    }
+
+    /// An oversized selection is cut at the carry cap, on a char boundary:
+    /// the escape is all a terminal will take, and the tools get it whole.
+    #[test]
+    fn a_huge_copy_is_cut_for_the_terminal() {
+        let big = "→".repeat(CARRY + 5);
+        let out = osc52(&big, false);
+        let payload = out
+            .strip_prefix("\x1b]52;c;")
+            .and_then(|rest| rest.strip_suffix('\x07'))
+            .unwrap();
+        // CARRY three-byte chars, base64'd: four chars per three bytes.
+        assert_eq!(payload.chars().count(), CARRY * 4);
+    }
+
+    #[test]
+    fn base64_pads_the_tail() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     }
 }

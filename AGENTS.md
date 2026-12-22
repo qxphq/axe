@@ -236,14 +236,17 @@ invariants a change must not break.
   because this is where the choice is made.
 - `prompt.rs` — the system prompt: the built-in rules, then the instructions and
   the skills catalogue, built once as the prefix every request shares.
-- `clip.rs` — the clipboard and `Alt+Q` (`quote`): the tools that put a
-  selection on it (`tmux load-buffer`, `wl-copy`, `xclip`, `xsel`, `pbcopy`,
-  tried in that order on a thread of its own, with the failure reported back to
-  the screen), and the tools that report the host's selection (`tmux
-  show-buffer`, `wl-paste`, `xclip`, `xsel`, `pbpaste`), the order the
-  environment puts them in, the cap, and the blockquote a press lays on the
-  prompt. A drag axe saw is its own selection and is quoted as it stands; any
-  other is the host's, asked for by name.
+- `clip.rs` — the clipboard and `Alt+Q` (`quote`): a copy goes to the terminal
+  itself as OSC 52 (inside tmux both plain, for its `set-clipboard`, and in a
+  DCS passthrough, for outer terminals whose terminfo has no `Ms`) and to the
+  tools that put a selection on it (`tmux load-buffer`, `wl-copy`, `xclip`,
+  `xsel`, `pbcopy`, tried in that order on a thread of its own; nothing
+  reports back, since OSC 52 has no answer to wait for; the escape is cut at
+  100 KB, the tools take the selection whole), and the tools that
+  report the host's selection (`tmux show-buffer`, `wl-paste`, `xclip`,
+  `xsel`, `pbpaste`), the order the environment puts them in, the cap, and the
+  blockquote a press lays on the prompt. A drag axe saw is its own selection
+  and is quoted as it stands; any other is the host's, asked for by name.
 - `catalog.rs` — the embedded models.dev thinking snapshot: ladder, default,
   provider/model resolution, conflict shapes and the clamp.
 - `store.rs` — the session on disk and the live history that feeds it:
