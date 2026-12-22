@@ -29,7 +29,12 @@ PageUp/PageDown/Alt+↑↓ scroll it, a drag selects and copies, Alt+Q quotes th
 selection, and a click on a call's row opens its whole text under that row
 (Esc closes it). The prompt box answers the mouse the same way: a drag
 selects and copies what is typed there, and a click puts the cursor where it
-landed. The terminal's own scrollback is not the session's history.
+landed. A copy goes to the terminal itself as OSC 52 and to the first
+clipboard tool that takes it (tmux, wl-copy, xclip, xsel, pbcopy); inside
+tmux the sequence goes out plain and in a DCS passthrough, so it lands
+whether tmux's `set-clipboard` answers it or only the outer terminal would,
+and a selection past 100 KB is cut for the escape while the tools take it
+whole. The terminal's own scrollback is not the session's history.
 
 ## Modes
 
