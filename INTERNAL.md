@@ -27,7 +27,9 @@ the session and its history are remembered under.
 In a terminal axe owns the screen: the transcript is its own, so the wheel and
 PageUp/PageDown/Alt+↑↓ scroll it, a drag selects and copies, Alt+Q quotes the
 selection, and a click on a call's row opens its whole text under that row
-(Esc closes it). The terminal's own scrollback is not the session's history.
+(Esc closes it). The prompt box answers the mouse the same way: a drag
+selects and copies what is typed there, and a click puts the cursor where it
+landed. The terminal's own scrollback is not the session's history.
 
 ## Modes
 

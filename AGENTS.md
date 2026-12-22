@@ -134,6 +134,13 @@ invariants a change must not break.
     puts its whole text under the row it came from, as rows of the transcript
     (so it scrolls, selects and reflows with everything else), and a second
     click or Esc puts it away. There is no modal and no dimmed screen.
+    The prompt box answers the mouse the same way the transcript does: a drag
+    selects the line being typed — the covered cells reversed, the release
+    copied and left for `Alt+Q` — and a click puts the cursor where it landed.
+    A drag covers the chars its cells cross, whichever way it went; a cell past
+    a row's last char is the row's end, the break that ends it. The span is
+    char indices into the line, so it survives a rewrap, and an edit to the
+    line — which rewraps the rows — drops it.
     Everything painted is the transcript, the frame, and the reversed cells of
     a drag: `/new` clears the transcript and starts the next session read-only.
 13. **One writer, and it paints what is dirty.** While `ui::Screen` owns the
@@ -482,7 +489,8 @@ regression in the screen, the confinement or the MCP approval fails a build rath
 the deny and the allow, the mid-turn queue, a resize, fetch paging with the host
 guard, `/compact`, a click that opens a failed call's whole text in place, the
 wheel that scrolls the transcript, a mouse drag that selects the transcript and
-quotes it, a
+quotes it, a drag in the prompt box that selects and quotes the line being
+typed and a click there that puts the cursor, a
 project MCP file that asks once, and the
 notification a finished turn sends (`--notify VIA` sets it with no wait;
 `--expect-raw`/`--refute-raw` read the bytes the pane received, escapes

@@ -222,6 +222,25 @@ jobs:
             ' !echo alpha' ' !echo beta' \
             '@mouse:down:1:10' '@mouse:drag:5:10' '@mouse:up:5:10' '!M-q' --expect '> alpha'
 
+      - name: a drag in the prompt box selects, copies and quotes
+        run: |
+          # The prompt box answers the mouse too: a drag over the line being
+          # typed takes the chars it crosses, copies them, and Alt+Q quotes
+          # that same text. The box's text row is the 20th row at this size and
+          # its first cell is column 3: `p` at 3, `t` of `two` at 8.
+          ./harness.py --size 80x24 --scroll 0 --wait 1 \
+            '!pick Space two Space words' \
+            '@mouse:down:3:19' '@mouse:drag:8:19' '@mouse:up:8:19' '!M-q' \
+            --expect '> pick t'
+
+      - name: a click in the prompt box puts the cursor
+        run: |
+          # A click is no selection: the cursor goes where it landed, and
+          # typing goes in there — `d` is the fourth cell, column 6.
+          ./harness.py --size 80x24 --scroll 0 --wait 1 \
+            '!abcdef' '@mouse:down:6:19' '@mouse:up:6:19' '!X' \
+            --expect 'abcXdef'
+
       - name: the wheel scrolls the transcript axe holds
         run: |
           ./harness.py --size 80x24 --wait 1 --timeout 15 \
