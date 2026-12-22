@@ -26,7 +26,7 @@ use crate::ui;
 
 /// One finished tool call as a sink shows it: the call's rows with the outcome
 /// on the first, the failure's own words beneath them, and what a click on
-/// each opens in the modal.
+/// each opens in place.
 pub struct Echo<'a> {
     pub rows: &'a [Row],
     pub mark: (Paint, &'static str),

@@ -27,10 +27,13 @@ the session and its history are remembered under.
 In a terminal axe owns the screen: the transcript is its own, so the wheel and
 PageUp/PageDown/Alt+↑↓ scroll it, a drag selects and copies, Alt+Q quotes the
 selection, and a click on a call's row opens its whole text under that row
-(Esc closes it). The prompt box answers the mouse the same way: a drag
-selects and copies what is typed there, and a click puts the cursor where it
-landed. A copy goes to the terminal itself as OSC 52 and to the first
-clipboard tool that takes it (tmux, wl-copy, xclip, xsel, pbcopy); inside
+(Esc closes it): a finished `bash` command echoes as one row — its first
+line, capped at 120 cells, with `…` when more follows — and a click opens the
+whole command. The
+prompt box answers the mouse the same way: a drag selects and copies what is
+typed there, and a click puts the cursor where it landed. A copy goes to the
+terminal itself as OSC 52 and to the first clipboard tool that takes it
+(tmux, wl-copy, xclip, xsel, pbcopy); inside
 tmux the sequence goes out plain and in a DCS passthrough, so it lands
 whether tmux's `set-clipboard` answers it or only the outer terminal would,
 and a selection past 100 KB is cut for the escape while the tools take it
