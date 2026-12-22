@@ -180,7 +180,6 @@ p	primalabs	PRIMALABS_API_KEY	api.primalabs.ai
 p	prime	PRIME_API_KEY	api.pinference.ai
 p	privatemode-ai	PRIVATEMODE_API_KEY	localhost:8080
 p	proxystacks	RELAY_API_KEY	proxystacks.com
-p	qvac	QVAC_API_KEY	127.0.0.1:11434
 p	reflection	REFLECTION_API_KEY	api.reflection.ai
 p	refuseless	REFUSELESS_API_KEY	api.refuseless.com
 p	regolo-ai	REGOLO_API_KEY	api.regolo.ai
@@ -728,9 +727,11 @@ m	anthropic	claude-opus-4-7	124	-	t
 m	anthropic	claude-opus-4-8	124	-	t
 m	anthropic	claude-opus-5	124	-	t
 m	anthropic	claude-opus-5-5	124	3	0
+m	anthropic	claude-opus-5-6	124	3	0
 m	anthropic	claude-sonnet-4-6	92	-	t
 m	anthropic	claude-sonnet-5	124	-	t
 m	anthropic	claude-sonnet-5-5	124	4	0
+m	anthropic	claude-sonnet-5-6	124	3	0
 m	anyapi	anthropic/claude-haiku-4-5	28	-	t
 m	anyapi	anthropic/claude-opus-4-6	28	-	t
 m	anyapi	anthropic/claude-opus-4-7	28	-	t
@@ -1401,9 +1402,11 @@ m	edenai	claude-opus-4.6	93	-	0
 m	edenai	claude-opus-4.7	125	-	0
 m	edenai	claude-opus-4.8	125	-	0
 m	edenai	claude-opus-5	125	-	0
+m	edenai	claude-opus-5-6	124	-	0
 m	edenai	claude-opus-5.5	124	-	0
 m	edenai	claude-sonnet-4.6	93	-	0
 m	edenai	claude-sonnet-5	125	-	0
+m	edenai	claude-sonnet-5-6	124	-	0
 m	edenai	claude-sonnet-5.5	124	-	0
 m	edenai	deepseek-v4-flash	85	-	0
 m	edenai	deepseek-v4-flash-0731	85	-	0
@@ -1428,6 +1431,7 @@ m	edenai	gemini-4-carbon	28	-	0
 m	edenai	gemini-4-hydrogen	60	-	0
 m	edenai	gemini-4-neon	60	-	0
 m	edenai	gemini-helium	62	-	0
+m	edenai	gemini-nano-banana-3	26	-	0
 m	edenai	gemini-robotics-er-2-preview	30	-	0
 m	edenai	glm-5.2	81	-	0
 m	edenai	glm-5.3	84	-	0
@@ -1493,6 +1497,7 @@ m	edenai	kimi-k3.1-pro-highspeed	84	-	0
 m	edenai	magistral-medium-latest	17	-	0
 m	edenai	minimax-m3.1-flash	124	-	0
 m	edenai	minimax-m4	124	-	0
+m	edenai	minimax-m4-highspeed	124	-	0
 m	edenai	mistral-5-flash	84	-	0
 m	edenai	mistral-5-nano	84	-	0
 m	edenai	mistral-large-4	28	-	0
@@ -1549,6 +1554,8 @@ m	empiriolabs	deepseek-v4-1-flash-1017	93	-	0
 m	empiriolabs	deepseek-v4-flash-0731	93	-	0
 m	empiriolabs	deepseek-v4-pro	93	-	0
 m	empiriolabs	deepseek-v4-pro-0813	93	-	0
+m	empiriolabs	ernie-5-5-flash-preview	28	-	t
+m	empiriolabs	ernie-light-dt-1-0	84	-	t
 m	empiriolabs	fugu-max	112	-	0
 m	empiriolabs	fugu-max-v2-0	112	-	0
 m	empiriolabs	fugu-ultra-v1-0	112	-	0
@@ -1567,10 +1574,12 @@ m	empiriolabs	minimax-m3-1-flash	124	-	0
 m	empiriolabs	minimax-m4	124	-	0
 m	empiriolabs	minimax-m4-highspeed	124	-	0
 m	empiriolabs	muse-ember-1-1	126	-	0
+m	empiriolabs	muse-glimmer-1-5-30b	60	-	0
 m	empiriolabs	muse-glimmer-30b	92	-	0
 m	empiriolabs	muse-spark-1-1	62	-	0
 m	empiriolabs	muse-spark-1-2	62	-	0
 m	empiriolabs	muse-spark-1-3	62	-	0
+m	empiriolabs	nova-lite-2	28	-	t
 m	empiriolabs	qwen3-5-122b-a10b	93	-	0
 m	empiriolabs	qwen3-5-27b	93	-	0
 m	empiriolabs	qwen3-5-35b-a3b	93	-	0
@@ -1644,6 +1653,13 @@ m	fastrouter	deepseek/deepseek-v4-pro	84	-	t
 m	fastrouter	google/gemini-3.1-pro-preview	28	-	0
 m	fastrouter	google/gemini-3.5-flash	28	-	0
 m	fastrouter	google/gemini-3.5-flash-lite	30	-	0
+m	fastrouter	google/gemini-4-carbon	28	3	0
+m	fastrouter	google/gemini-4-hydrogen	60	4	0
+m	fastrouter	google/gemini-4-neon	60	4	0
+m	fastrouter	meta/muse-ember-1.0	126	6	0
+m	fastrouter	meta/muse-spark-1.2	62	4	0
+m	fastrouter	minimax/minimax-m3.1-flash	124	6	0
+m	fastrouter	moonshotai/kimi-k3	84	6	0
 m	fastrouter	moonshotai/kimi-k3.1-pro	84	-	0
 m	fastrouter	openai/gpt-5-mini	28	-	0
 m	fastrouter	openai/gpt-5-nano	28	-	0
@@ -1663,9 +1679,14 @@ m	fastrouter	openai/gpt-6-luna	125	-	0
 m	fastrouter	openai/gpt-6-sol	125	-	0
 m	fastrouter	openai/gpt-6.1-sol	124	-	0
 m	fastrouter	openai/gpt-6.1-terra	125	-	0
+m	fastrouter	openai/gpt-6.2-astra	124	-	0
+m	fastrouter	openai/gpt-6.2-sol	124	-	0
+m	fastrouter	openai/gpt-6.3-astra	124	-	0
 m	fastrouter	openai/gpt-oss-120b	28	-	0
 m	fastrouter	openai/gpt-oss-20b	28	-	0
+m	fastrouter	qwen/qwen4-35b-a3b	53	4	0
 m	fastrouter	x-ai/grok-4.3	28	-	0
+m	fastrouter	x-ai/grok-4.5	28	4	0
 m	fastrouter	x-ai/grok-4.6	60	-	0
 m	fastrouter	x-ai/grok-4.7	60	-	0
 m	fastrouter	x-ai/grok-build-0.1	28	-	0
@@ -1805,9 +1826,11 @@ m	github-copilot	claude-fable-5.2	124	-	0
 m	github-copilot	claude-haiku-5.5	124	-	0
 m	github-copilot	claude-opus-4.8	124	-	0
 m	github-copilot	claude-opus-5.5	124	-	0
+m	github-copilot	claude-opus-5.6	124	-	0
 m	github-copilot	claude-sonnet-4.6	92	-	0
 m	github-copilot	claude-sonnet-5	124	-	0
 m	github-copilot	claude-sonnet-5.5	124	-	0
+m	github-copilot	claude-sonnet-5.6	124	-	0
 m	github-copilot	gemini-4-carbon	28	-	0
 m	github-copilot	gemini-4-hydrogen	60	-	0
 m	github-copilot	gemini-4-neon	60	-	0
@@ -2226,9 +2249,6 @@ m	kilo	anthropic/claude-fable-5.1	124	-	0
 m	kilo	anthropic/claude-fable-5.2	124	-	0
 m	kilo	anthropic/claude-haiku-4.5	17	-	0
 m	kilo	anthropic/claude-haiku-5.5	125	-	0
-m	kilo	anthropic/claude-mythos-5	124	-	0
-m	kilo	anthropic/claude-mythos-5.1	124	-	0
-m	kilo	anthropic/claude-mythos-5.2	124	-	0
 m	kilo	anthropic/claude-opus-4.1	17	-	0
 m	kilo	anthropic/claude-opus-4.5	17	-	0
 m	kilo	anthropic/claude-opus-4.6	93	-	0
@@ -2236,10 +2256,12 @@ m	kilo	anthropic/claude-opus-4.7	125	-	0
 m	kilo	anthropic/claude-opus-4.8	125	-	0
 m	kilo	anthropic/claude-opus-5	125	-	0
 m	kilo	anthropic/claude-opus-5.5	124	-	0
+m	kilo	anthropic/claude-opus-5.6	124	-	0
 m	kilo	anthropic/claude-sonnet-4.5	17	-	0
 m	kilo	anthropic/claude-sonnet-4.6	93	-	0
 m	kilo	anthropic/claude-sonnet-5	125	-	0
 m	kilo	anthropic/claude-sonnet-5.5	124	-	0
+m	kilo	anthropic/claude-sonnet-5.6	124	-	0
 m	kilo	baidu/ernie-5.5-flash-preview	29	-	0
 m	kilo	baidu/ernie-light-dt-1.0-intl	85	-	0
 m	kilo	bytedance-seed/seed-2-1-turbo	17	-	0
@@ -2266,6 +2288,7 @@ m	kilo	deepseek/deepseek-v4.1-flash-1017-ultrafast	85	-	0
 m	kilo	deepseek/deepseek-v4.1-flash-1017:tee	85	-	0
 m	kilo	deepseek/deepseek-v4.1-flash-1214	85	-	0
 m	kilo	deepseek/deepseek-v4.1-flash-1214-fast	85	-	0
+m	kilo	deepseek/deepseek-v4.1-flash-1214-ultrafast	93	-	0
 m	kilo	deepseek/deepseek-v4.1-flash-1214:tee	85	-	0
 m	kilo	deepseek/deepseek-v4.1-flash-fast	29	-	0
 m	kilo	elorian/glimpse	17	-	0
@@ -2273,7 +2296,6 @@ m	kilo	fireworks/ember-1	85	-	0
 m	kilo	google/gemini-2.5-flash	29	-	0
 m	kilo	google/gemini-2.5-flash-lite	17	-	0
 m	kilo	google/gemini-2.5-pro	29	-	0
-m	kilo	google/gemini-2.5-pro-preview	16	-	0
 m	kilo	google/gemini-3-flash	31	-	0
 m	kilo	google/gemini-3-flash-preview	31	-	0
 m	kilo	google/gemini-3-pro-image	16	-	0
@@ -2343,6 +2365,7 @@ m	kilo	moonshotai/kimi-k3	85	-	0
 m	kilo	moonshotai/kimi-k3-fast	93	-	0
 m	kilo	moonshotai/kimi-k3.1-pro	85	-	0
 m	kilo	moonshotai/kimi-k3.1-pro-highspeed	84	-	0
+m	kilo	moonshotai/kimi-k3.1-pro:tee	85	-	0
 m	kilo	moonshotai/kimi-k3:tee	85	-	0
 m	kilo	motif-technologies/motif-3	17	-	0
 m	kilo	nex-agi/nex-ic	17	-	0
@@ -2468,6 +2491,7 @@ m	kilo	radixark/daisyrose-27b	45	-	0
 m	kilo	recursive/flint-v1.1	28	-	0
 m	kilo	recursive/flint-v1.1:free	16	-	0
 m	kilo	reflection/beam-1.0-501b-a23b	124	-	0
+m	kilo	reflection/beam-contributor	124	-	0
 m	kilo	sakana/fugu-max	112	-	0
 m	kilo	sakana/fugu-ultra	112	-	0
 m	kilo	sakana/fugu-ultra-v2	112	-	0
@@ -2477,6 +2501,7 @@ m	kilo	stepfun/step-3.7-flash	28	-	0
 m	kilo	stepfun/step-5	124	-	0
 m	kilo	stepfun/step-5-preview	29	-	0
 m	kilo	subquadratic/subq-savant-1.4	84	-	0
+m	kilo	subquadratic/subq-savant-1.5	126	-	0
 m	kilo	tencent/hy3	21	-	0
 m	kilo	tencent/hy4	21	-	0
 m	kilo	tencent/hy4-flash	17	-	0
@@ -2524,6 +2549,7 @@ m	kilo	z-ai/glm-5.3-flash:tee	84	-	0
 m	kilo	z-ai/glm-5.3-flashx	84	-	0
 m	kilo	z-ai/glm-5.3-flashx-legal	84	-	0
 m	kilo	z-ai/glm-5.3-prime	84	-	0
+m	kilo	z-ai/glm-5.3:tee	84	-	0
 m	kilo	z-ai/glm-5.4	84	-	0
 m	kilo	z-ai/glm-5v-turbo	17	-	0
 m	kilo	~anthropic/claude-fable-latest	124	-	0
@@ -2542,6 +2568,7 @@ m	kilo	~google/gemini-pro-latest	28	-	0
 m	kilo	~moonshotai/kimi-latest	85	-	0
 m	kilo	~moonshotai/kimi-latest:tee	85	-	0
 m	kilo	~moonshotai/kimi-pro-latest	85	-	0
+m	kilo	~moonshotai/kimi-pro-latest:tee	85	-	0
 m	kilo	~openai/gpt-astra-latest	124	-	0
 m	kilo	~openai/gpt-luna-latest	125	-	0
 m	kilo	~openai/gpt-mini-latest	61	-	0
@@ -2552,6 +2579,7 @@ m	kilo	~x-ai/grok-latest	60	-	0
 m	kilo	~z-ai/glm-flash-latest	84	-	0
 m	kilo	~z-ai/glm-flash-latest:tee	84	-	0
 m	kilo	~z-ai/glm-latest	84	-	0
+m	kilo	~z-ai/glm-latest:tee	84	-	0
 m	kimchi	deepseek-v4-flash-0731	85	-	0
 m	kimchi	deepseek-v4.1-flash	85	-	0
 m	kimchi	deepseek-v4.1-flash-1017	85	-	0
@@ -2567,11 +2595,13 @@ m	kimi-code-plan-cn	k3	85	4	0
 m	kimi-code-plan-cn	k3-256k	85	4	0
 m	kimi-code-plan-cn	k3.1-pro	84	4	0
 m	kimi-code-plan-cn	k3.1-pro-highspeed	84	4	0
+m	kimi-code-plan-cn	k3.2-flash	84	4	0
 m	kimi-code-plan-cn	kimi-for-coding	85	6	0
 m	kimi-code-plan-global	k3	85	4	0
 m	kimi-code-plan-global	k3-256k	85	4	0
 m	kimi-code-plan-global	k3.1-pro	84	4	0
 m	kimi-code-plan-global	k3.1-pro-highspeed	84	4	0
+m	kimi-code-plan-global	k3.2-flash	84	4	0
 m	kimi-code-plan-global	kimi-for-coding	85	6	0
 m	klavo	deepseek/deepseek-v4-flash-0731	84	-	t
 m	klavo	deepseek/deepseek-v4.1-flash	84	-	t
@@ -2650,10 +2680,12 @@ m	llmgateway	claude-opus-4-7	125	-	0
 m	llmgateway	claude-opus-4-8	125	-	0
 m	llmgateway	claude-opus-5	125	-	0
 m	llmgateway	claude-opus-5-5	124	-	0
+m	llmgateway	claude-opus-5-6	124	-	0
 m	llmgateway	claude-sonnet-4-5	124	-	0
 m	llmgateway	claude-sonnet-4-5-20250929	124	-	0
 m	llmgateway	claude-sonnet-4-6	124	-	0
 m	llmgateway	claude-sonnet-5-5	124	-	0
+m	llmgateway	claude-sonnet-5-6	124	-	0
 m	llmgateway	deepseek-v4-flash	84	-	t
 m	llmgateway	deepseek-v4-flash-0731	127	-	0
 m	llmgateway	deepseek-v4-flash-vision-exp	85	-	0
@@ -2848,9 +2880,11 @@ m	llmgateway-providers	anthropic/claude-opus-4-7	125	-	0
 m	llmgateway-providers	anthropic/claude-opus-4-8	125	-	0
 m	llmgateway-providers	anthropic/claude-opus-5	125	-	0
 m	llmgateway-providers	anthropic/claude-opus-5-5	124	-	0
+m	llmgateway-providers	anthropic/claude-opus-5-6	124	-	0
 m	llmgateway-providers	anthropic/claude-sonnet-4-6	124	-	0
 m	llmgateway-providers	anthropic/claude-sonnet-5	125	-	0
 m	llmgateway-providers	anthropic/claude-sonnet-5-5	124	-	0
+m	llmgateway-providers	anthropic/claude-sonnet-5-6	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-fable-5	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-fable-5-1	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-fable-5-2	124	-	0
@@ -2863,11 +2897,13 @@ m	llmgateway-providers	aws-bedrock/claude-opus-4-7	125	-	0
 m	llmgateway-providers	aws-bedrock/claude-opus-4-8	125	-	0
 m	llmgateway-providers	aws-bedrock/claude-opus-5	125	-	0
 m	llmgateway-providers	aws-bedrock/claude-opus-5-5	124	-	0
+m	llmgateway-providers	aws-bedrock/claude-opus-5-6	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-sonnet-4-5	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-sonnet-4-5-20250929	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-sonnet-4-6	124	-	0
 m	llmgateway-providers	aws-bedrock/claude-sonnet-5	125	-	0
 m	llmgateway-providers	aws-bedrock/claude-sonnet-5-5	124	-	0
+m	llmgateway-providers	aws-bedrock/claude-sonnet-5-6	124	-	0
 m	llmgateway-providers	aws-bedrock/ergo-1.0	124	-	0
 m	llmgateway-providers	aws-bedrock/grok-4-3	29	-	0
 m	llmgateway-providers	aws-bedrock/grok-4-6	60	-	0
@@ -2895,8 +2931,10 @@ m	llmgateway-providers	azure-anthropic/claude-opus-4-7	125	-	0
 m	llmgateway-providers	azure-anthropic/claude-opus-4-8	125	-	0
 m	llmgateway-providers	azure-anthropic/claude-opus-5	125	-	0
 m	llmgateway-providers	azure-anthropic/claude-opus-5-5	124	-	0
+m	llmgateway-providers	azure-anthropic/claude-opus-5-6	124	-	0
 m	llmgateway-providers	azure-anthropic/claude-sonnet-5	125	-	0
 m	llmgateway-providers	azure-anthropic/claude-sonnet-5-5	124	-	0
+m	llmgateway-providers	azure-anthropic/claude-sonnet-5-6	124	-	0
 m	llmgateway-providers	azure/gpt-5	30	-	0
 m	llmgateway-providers	azure/gpt-5-mini	30	-	0
 m	llmgateway-providers	azure/gpt-5-nano	30	-	0
@@ -3150,7 +3188,20 @@ m	llmgateway-providers	openai/gpt-6.1-terra	125	-	0
 m	llmgateway-providers	openai/gpt-6.2-astra	124	-	0
 m	llmgateway-providers	openai/gpt-6.2-sol	124	-	0
 m	llmgateway-providers	openai/gpt-6.3-astra	124	-	0
+m	llmgateway-providers	prime-intellect/deepseek-v4.1-flash-1017	85	-	0
+m	llmgateway-providers	prime-intellect/deepseek-v4.1-flash-1214	85	-	0
+m	llmgateway-providers	prime-intellect/deepseek-v4.1-flash-latest	85	-	0
+m	llmgateway-providers	prime-intellect/gemma-4-26b-a4b-it	127	-	0
+m	llmgateway-providers	prime-intellect/glm-5.4	84	-	0
+m	llmgateway-providers	prime-intellect/gpt-oss-120b	28	-	0
+m	llmgateway-providers	prime-intellect/gpt-oss-20b	28	-	0
+m	llmgateway-providers	prime-intellect/inkling-2-mini	95	-	0
+m	llmgateway-providers	prime-intellect/inkling-2-small	95	-	0
 m	llmgateway-providers	prime-intellect/intellect-4	84	-	0
+m	llmgateway-providers	prime-intellect/qwen3.5-9b	125	-	0
+m	llmgateway-providers	prime-intellect/qwen3.6-35b-a3b	127	-	0
+m	llmgateway-providers	prime-intellect/qwen3.8-27b	44	-	0
+m	llmgateway-providers	prime-intellect/qwen4-35b-a3b	52	-	0
 m	llmgateway-providers	quartz/gemini-3.1-pro-preview	28	-	0
 m	llmgateway-providers	reka-ai/deepseek-v4.1-flash	127	-	0
 m	llmgateway-providers	reka-ai/deepseek-v4.1-flash-1017	127	-	0
@@ -3235,9 +3286,11 @@ m	llmgateway-providers	vertex-anthropic/claude-opus-4-5-20251101	124	-	0
 m	llmgateway-providers	vertex-anthropic/claude-opus-4-6	125	-	0
 m	llmgateway-providers	vertex-anthropic/claude-opus-4-7	125	-	0
 m	llmgateway-providers	vertex-anthropic/claude-opus-5-5	124	-	0
+m	llmgateway-providers	vertex-anthropic/claude-opus-5-6	124	-	0
 m	llmgateway-providers	vertex-anthropic/claude-sonnet-4-6	124	-	0
 m	llmgateway-providers	vertex-anthropic/claude-sonnet-5	125	-	0
 m	llmgateway-providers	vertex-anthropic/claude-sonnet-5-5	124	-	0
+m	llmgateway-providers	vertex-anthropic/claude-sonnet-5-6	124	-	0
 m	llmgateway-providers	vertex-openai/deepseek-v4.1-flash-1017	94	-	0
 m	llmgateway-providers	vertex-openai/grok-4-20-reasoning	28	-	0
 m	llmgateway-providers	vertex-openai/grok-4-6	30	-	0
@@ -3488,6 +3541,7 @@ m	munito	aleph-alpha/kolibri-1	29	-	0
 m	munito	deepseek-ai/deepseek-v4-flash	85	-	0
 m	munito	deepseek-ai/deepseek-v4.1-flash-1017	85	-	0
 m	munito	deepseek-ai/deepseek-v4.1-flash-1214	85	-	0
+m	munito	munito/deepseek-v4.1-flash-1017-abliterated	85	-	0
 m	munito	qwen/qwen3.8-27b	45	-	0
 m	munito	qwen/qwen4-35b-a3b	53	-	0
 m	munito	thinkingmachines/inkling-2-mini	126	-	0
@@ -3496,6 +3550,7 @@ m	munito-eu	aleph-alpha/kolibri-1	29	-	0
 m	munito-eu	deepseek-ai/deepseek-v4-flash	85	-	0
 m	munito-eu	deepseek-ai/deepseek-v4.1-flash-1017	85	-	0
 m	munito-eu	deepseek-ai/deepseek-v4.1-flash-1214	85	-	0
+m	munito-eu	munito/deepseek-v4.1-flash-1017-abliterated	85	-	0
 m	munito-eu	qwen/qwen3.8-27b	45	-	0
 m	munito-eu	qwen/qwen4-35b-a3b	53	-	0
 m	munito-eu	thinkingmachines/inkling-2-mini	126	-	0
@@ -3818,7 +3873,9 @@ m	nano-gpt	z-ai/glm-5.4:thinking	80	-	0
 m	nano-gpt	z-ai/glm-latest	80	-	0
 m	nearai	anthropic/claude-haiku-5-5	124	-	t
 m	nearai	anthropic/claude-opus-5-5	124	-	0
+m	nearai	anthropic/claude-opus-5-6	124	-	0
 m	nearai	anthropic/claude-sonnet-5-5	124	-	0
+m	nearai	anthropic/claude-sonnet-5-6	124	-	0
 m	nearai	deepseek-ai/DeepSeek-V4.1-Flash-1017	84	-	t
 m	nearai	deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated	84	-	t
 m	nearai	deepseek-ai/DeepSeek-V4.1-Flash-1214	84	-	t
@@ -4145,9 +4202,11 @@ m	openrouter	anthropic/claude-opus-4.7	125	-	0
 m	openrouter	anthropic/claude-opus-4.8	125	-	0
 m	openrouter	anthropic/claude-opus-5	125	-	0
 m	openrouter	anthropic/claude-opus-5.5	124	-	0
+m	openrouter	anthropic/claude-opus-5.6	124	-	0
 m	openrouter	anthropic/claude-sonnet-4.6	93	-	0
 m	openrouter	anthropic/claude-sonnet-5	125	-	0
 m	openrouter	anthropic/claude-sonnet-5.5	124	-	0
+m	openrouter	anthropic/claude-sonnet-5.6	124	-	0
 m	openrouter	baidu/ernie-5.5-flash-preview	29	-	0
 m	openrouter	baidu/ernie-light-dt-1.0-intl	85	-	0
 m	openrouter	bytedance-seed/seed-2.0-lite	31	-	0
@@ -4199,6 +4258,7 @@ m	openrouter	mistralai/mistral-medium-3-5	17	-	0
 m	openrouter	mistralai/mistral-small-2603	17	-	0
 m	openrouter	moonshotai/kimi-k3	85	-	0
 m	openrouter	moonshotai/kimi-k3.1-pro	85	-	0
+m	openrouter	moonshotai/kimi-k3.1-pro:tee	85	-	0
 m	openrouter	moonshotai/kimi-k3:tee	85	-	0
 m	openrouter	nvidia/nemotron-3-super-120b-a12b	13	-	0
 m	openrouter	nvidia/nemotron-3-ultra-550b-a55b	25	-	0
@@ -4265,6 +4325,7 @@ m	openrouter	sakana/fugu-ultra-v2	112	-	0
 m	openrouter	sakana/sakana-namazu	17	-	0
 m	openrouter	stepfun/step-3.7-flash	28	-	0
 m	openrouter	stepfun/step-5	124	-	0
+m	openrouter	subquadratic/subq-savant-1.5	126	-	0
 m	openrouter	tencent/hy4	21	-	0
 m	openrouter	thinkingmachines/inkling	95	-	0
 m	openrouter	thinkingmachines/inkling-2-mini	95	-	0
@@ -4287,6 +4348,7 @@ m	openrouter	z-ai/glm-5.3-flashx	84	-	0
 m	openrouter	z-ai/glm-5.3-flashx-legal	84	-	0
 m	openrouter	z-ai/glm-5.3-prime	84	-	0
 m	openrouter	z-ai/glm-5.3:free	84	-	0
+m	openrouter	z-ai/glm-5.3:tee	84	-	0
 m	openrouter	z-ai/glm-5.4	84	-	0
 m	openrouter	~anthropic/claude-fable-latest	124	-	0
 m	openrouter	~anthropic/claude-haiku-latest	125	-	0
@@ -4304,6 +4366,7 @@ m	openrouter	~google/gemini-pro-latest	28	-	0
 m	openrouter	~moonshotai/kimi-latest	85	-	0
 m	openrouter	~moonshotai/kimi-latest:tee	85	-	0
 m	openrouter	~moonshotai/kimi-pro-latest	85	-	0
+m	openrouter	~moonshotai/kimi-pro-latest:tee	85	-	0
 m	openrouter	~openai/gpt-astra-latest	124	-	0
 m	openrouter	~openai/gpt-luna-latest	125	-	0
 m	openrouter	~openai/gpt-mini-latest	61	-	0
@@ -4313,6 +4376,7 @@ m	openrouter	~x-ai/grok-latest	60	-	0
 m	openrouter	~z-ai/glm-flash-latest	84	-	0
 m	openrouter	~z-ai/glm-flash-latest:tee	84	-	0
 m	openrouter	~z-ai/glm-latest	84	-	0
+m	openrouter	~z-ai/glm-latest:tee	84	-	0
 m	opper	deepseek-v4-flash	127	-	0
 m	opper	gpt-5.3-codex	61	-	0
 m	opper	gpt-5.4	61	-	0
@@ -4329,6 +4393,7 @@ m	opper	gpt-6-luna	125	-	0
 m	opper	muse-spark-1.2	62	-	0
 m	opper	muse-spark-1.3	126	-	0
 m	opper	qwen3.8-27b	44	-	0
+m	opper	qwen3.8-max	127	-	0
 m	orcarouter	amazon/ergo-1.0	124	-	0
 m	orcarouter	anthropic/claude-fable-5	28	-	0
 m	orcarouter	anthropic/claude-fable-5.1	28	-	0
@@ -4621,7 +4686,6 @@ m	proxystacks	gpt-6.1-sol	124	-	0
 m	proxystacks	kimi-k3	84	6	0
 m	proxystacks	kimi-k3.1-pro	84	6	0
 m	proxystacks	qwen4-max	53	4	0
-m	qvac	qwen3.5-9b	65	-	0
 m	reflection	Beam-1.0-501B-A23B	124	-	0
 m	refuseless	deepseek-v4.1-flash-abliterated	85	2	0
 m	refuseless	deepseek-v4.1-flash-fast	85	2	0
@@ -4660,6 +4724,8 @@ m	requesty	claude-opus-5-5	93	-	0
 m	requesty	claude-opus-5-5@apac	93	-	0
 m	requesty	claude-opus-5-5@eu	93	-	0
 m	requesty	claude-opus-5-5@us	93	-	0
+m	requesty	claude-opus-5-6	93	-	0
+m	requesty	claude-opus-5-6@eu	93	-	0
 m	requesty	claude-opus-5@apac	93	-	0
 m	requesty	claude-opus-5@eu	93	-	0
 m	requesty	claude-opus-5@us	93	-	0
@@ -4674,6 +4740,8 @@ m	requesty	claude-sonnet-5-5	93	-	0
 m	requesty	claude-sonnet-5-5@apac	93	-	0
 m	requesty	claude-sonnet-5-5@eu	93	-	0
 m	requesty	claude-sonnet-5-5@us	93	-	0
+m	requesty	claude-sonnet-5-6	93	-	0
+m	requesty	claude-sonnet-5-6@eu	93	-	0
 m	requesty	claude-sonnet-5@apac	93	-	0
 m	requesty	claude-sonnet-5@eu	93	-	0
 m	requesty	claude-sonnet-5@us	93	-	0
@@ -5430,9 +5498,11 @@ m	trustedrouter	anthropic/claude-opus-4.7	125	-	0
 m	trustedrouter	anthropic/claude-opus-4.8	125	-	0
 m	trustedrouter	anthropic/claude-opus-5	125	-	0
 m	trustedrouter	anthropic/claude-opus-5.5	124	-	0
+m	trustedrouter	anthropic/claude-opus-5.6	124	-	0
 m	trustedrouter	anthropic/claude-sonnet-4.6	93	-	0
 m	trustedrouter	anthropic/claude-sonnet-5	125	-	0
 m	trustedrouter	anthropic/claude-sonnet-5.5	124	-	0
+m	trustedrouter	anthropic/claude-sonnet-5.6	124	-	0
 m	trustedrouter	deepseek/deepseek-v4-flash	49	-	0
 m	trustedrouter	deepseek/deepseek-v4-flash-0731	85	-	0
 m	trustedrouter	deepseek/deepseek-v4-flash-vision-exp	85	-	0
@@ -5605,10 +5675,12 @@ m	venice	claude-opus-4-8	124	-	0
 m	venice	claude-opus-5	124	-	0
 m	venice	claude-opus-5-5	124	-	0
 m	venice	claude-opus-5-5-fast	124	-	0
+m	venice	claude-opus-5-6	124	-	0
 m	venice	claude-opus-5-fast	124	-	0
 m	venice	claude-sonnet-4-6	92	-	0
 m	venice	claude-sonnet-5	124	-	0
 m	venice	claude-sonnet-5-5	124	-	0
+m	venice	claude-sonnet-5-6	124	-	0
 m	venice	deepseek-v3.2	29	-	0
 m	venice	deepseek-v4-1-flash	85	-	0
 m	venice	deepseek-v4-1-flash-1017	85	-	0
@@ -5725,12 +5797,15 @@ m	vercel	anthropic/claude-opus-5	125	-	0
 m	vercel	anthropic/claude-opus-5-fast	125	-	0
 m	vercel	anthropic/claude-opus-5.5	124	-	0
 m	vercel	anthropic/claude-opus-5.5-fast	124	-	0
+m	vercel	anthropic/claude-opus-5.6	124	-	0
 m	vercel	anthropic/claude-sonnet-4.6	93	-	0
 m	vercel	anthropic/claude-sonnet-5	125	-	0
 m	vercel	anthropic/claude-sonnet-5.5	124	-	0
+m	vercel	anthropic/claude-sonnet-5.6	124	-	0
 m	vercel	bytedance/seed-2.1-turbo	29	-	0
 m	vercel	callstack/apex	45	-	0
 m	vercel	deepseek/deepseek-v3.1	29	-	0
+m	vercel	deepseek/deepseek-v3.2	29	-	0
 m	vercel	deepseek/deepseek-v3.2-thinking	29	-	0
 m	vercel	deepseek/deepseek-v4-flash	29	-	0
 m	vercel	deepseek/deepseek-v4-flash-0731	29	-	0
@@ -5743,6 +5818,7 @@ m	vercel	deepseek/deepseek-v4.1-flash-1017-fast	85	-	0
 m	vercel	deepseek/deepseek-v4.1-flash-1017-ultrafast	85	-	0
 m	vercel	deepseek/deepseek-v4.1-flash-1214	85	-	0
 m	vercel	deepseek/deepseek-v4.1-flash-1214-fast	85	-	0
+m	vercel	deepseek/deepseek-v4.1-flash-1214-ultrafast	93	-	0
 m	vercel	deepseek/deepseek-v4.1-flash-fast	29	-	0
 m	vercel	fireworks/ember-1	28	-	t
 m	vercel	google/gemini-2.5-flash	29	-	0
@@ -5763,6 +5839,7 @@ m	vercel	google/gemini-4-neon	60	-	0
 m	vercel	google/gemini-4-neon-fast	60	-	0
 m	vercel	google/gemini-helium	62	-	0
 m	vercel	humansand/ampersand-v0.1	92	-	0
+m	vercel	inception/mercury-3	28	-	0
 m	vercel	interfaze/interfaze-beta	28	-	0
 m	vercel	liquid/lfm2.5-24b-a2b	126	-	0
 m	vercel	meta/muse-ember	126	-	0
@@ -5847,7 +5924,6 @@ m	vercel	openai/gpt-oss-safeguard-20b	28	-	0
 m	vercel	openai/o3-mini	28	-	0
 m	vercel	paperinstruments/ultramarine-1-flash	84	-	0
 m	vercel	particle/particle-1	85	-	0
-m	vercel	perplexity/sonar	63	-	0
 m	vercel	quiverai/arrow-2	60	-	0
 m	vercel	quiverai/arrow-2-telos	60	-	0
 m	vercel	quiverai/arrow-2.5	60	-	0
@@ -5872,6 +5948,7 @@ m	vercel	stepfun/step-3.7-flash	28	-	0
 m	vercel	stepfun/step-5	124	-	0
 m	vercel	stepfun/step-5-preview	29	-	0
 m	vercel	subquadratic/subq-savant-1.4	84	-	0
+m	vercel	subquadratic/subq-savant-1.5	84	-	0
 m	vercel	tencent/hy3	21	-	0
 m	vercel	tencent/hy4	17	-	0
 m	vercel	tencent/hy4-flash	17	-	0
