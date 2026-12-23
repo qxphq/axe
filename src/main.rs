@@ -389,6 +389,10 @@ struct Session {
     no_session: bool,
     /// Ctrl-D or the end of input met work running: the session ends after it.
     ended: bool,
+    /// The history size and model an automatic compaction last failed at: it
+    /// is not retried every turn (the history has not changed, so the same
+    /// request would be paid again). `/compact` always tries.
+    compact_failed: Option<(u64, String)>,
     providers: Vec<Provider>,
     provider: usize,
     model: String,
@@ -405,10 +409,11 @@ struct Session {
     /// The last round's token count, from the provider. `None` until a turn
     /// reports one: the fill is then estimated from the history.
     used: Option<u64>,
-    /// How much of that prompt the provider served from its cache: a cached
-    /// prefix is the difference between a cheap session and an expensive one,
-    /// and the row says so.
+    /// How much of that prompt the provider served from its cache — and how
+    /// much it wrote to it: a cached prefix is the difference between a cheap
+    /// session and an expensive one, and the row says so.
     cached: u64,
+    cache_write: u64,
     /// The history's size when `used` was measured: what was appended after
     /// the last request is estimated on top, so the fill does not go stale
     /// between rounds.
@@ -935,9 +940,7 @@ impl Session {
                     .with_thoughts(self.state.thoughts);
                     // The same trigger the interactive loop runs: a piped run
                     // gets the compaction before the request, not an error.
-                    if self.over_threshold(&input) {
-                        self.compact(&mut Console::Stdout);
-                    }
+                    self.auto_compact(&input, &mut Console::Stdout);
                     let cancel = http::Cancel::new();
                     self.record(json!({ "role": "user", "content": input }));
                     // No naming request: a piped run is over when its answer
@@ -1799,9 +1802,11 @@ impl Session {
     /// colors: without a count there is nothing to measure.
     fn fill(&self) -> (String, Option<u8>) {
         let used = self.used_tokens();
-        let cached = match self.cached {
-            0 => String::new(),
-            cached => format!(" · {} cached", scaled(cached)),
+        let cached = match (self.cached, self.cache_write) {
+            (0, 0) => String::new(),
+            (cached, 0) => format!(" · {} cached", scaled(cached)),
+            (0, write) => format!(" · {} written", scaled(write)),
+            (cached, write) => format!(" · {} cached, {} written", scaled(cached), scaled(write)),
         };
         match self.context() {
             Some(ctx) => (
@@ -2075,6 +2080,33 @@ impl Session {
     ///
     /// A line submitted while the request runs comes back like `shell`'s: the
     /// prompt stays live, and nothing typed is lost.
+    /// Compaction on axe's own initiative: skipped when the last automatic
+    /// attempt failed at this same history and model, until the history has
+    /// grown or the model changed — a failure leaves both unchanged, so every
+    /// turn would otherwise pay the same summary request again.
+    fn auto_compact(&mut self, input: &str, console: &mut Console) -> Option<String> {
+        if !self.over_threshold(input) {
+            return None;
+        }
+        let spec = self.spec();
+        if let Some((bytes, failed_at)) = &self.compact_failed {
+            let grown =
+                self.messages.bytes() > bytes.saturating_add(bytes / 4).saturating_add(16_384);
+            if *failed_at == spec && !grown {
+                return None;
+            }
+        }
+        let before = self.messages.bytes();
+        let queued = self.compact(console);
+        if self.messages.bytes() == before {
+            // Refused, cut or failed: the history stayed as it was.
+            self.compact_failed = Some((before, spec));
+        }
+        queued
+    }
+
+    /// `/compact`, always tried: a summary the provider cut, returned empty or
+    /// refused leaves the history as it was.
     fn compact(&mut self, console: &mut Console) -> Option<String> {
         if !self.messages.answered() {
             console.output("◦ nothing to compact\n");
@@ -2089,7 +2121,7 @@ impl Session {
                     .unwrap_or(usize::MAX)
                     .saturating_mul(2)
             })
-            .unwrap_or(200_000)
+            .unwrap_or(60_000)
             .min(200_000);
         // The newest conversation stays verbatim beside the summary, so the
         // model does not have to re-read the files it was just working on.
@@ -2241,15 +2273,16 @@ impl Session {
         screen: &mut ui::Screen,
     ) -> Result<Vec<String>, String> {
         let started = Instant::now();
+        // An earlier turn's reasoning is not part of this one's request: only
+        // the turn that streamed it needs it back.
+        self.messages.drop_reasoning();
         // pi's trigger: within the reserve of the window, the answer likely has
         // nowhere to go, so the session is summarized before the request rather
         // than after the provider refused or cut it. The user's line is not in the
         // history yet, so it is not part of what gets summarized.
         let mut pending = Vec::new();
-        if self.over_threshold(input) {
-            if let Some(line) = self.compact(&mut Console::Screen { screen, rx }) {
-                pending.push(line);
-            }
+        if let Some(line) = self.auto_compact(input, &mut Console::Screen { screen, rx }) {
+            pending.push(line);
         }
         self.record(json!({ "role": "user", "content": input }));
         // The first request is the session's name until the model gives it one:
@@ -2449,6 +2482,9 @@ impl Session {
     }
 
     fn turn(&mut self, sink: &mut dyn Sink, cancel: &http::Cancel) -> Result<(), String> {
+        // A piped turn starts the same way: no earlier turn's reasoning rides
+        // into this request.
+        self.messages.drop_reasoning();
         let provider = &self.providers[self.provider];
         let model = self.model.clone();
         let extra = request_body(
@@ -2487,6 +2523,7 @@ impl Session {
             .as_ref()
             .map(|m| m.usage.prompt.saturating_add(m.usage.completion));
         self.cached = used.as_ref().map(|m| m.usage.cached).unwrap_or(0);
+        self.cache_write = used.as_ref().map(|m| m.usage.cache_write).unwrap_or(0);
         self.speed = used.as_ref().and_then(|m| m.usage.speed());
         self.used_bytes = used.as_ref().map(|m| m.bytes).unwrap_or(0);
     }
@@ -2495,6 +2532,7 @@ impl Session {
     /// the cache hit that came with it, until the next reply measures again.
     fn forget_count(&mut self) {
         self.count(None);
+        self.compact_failed = None;
     }
 
     /// Slash commands and selection changes. The console is the only thing a
@@ -3667,6 +3705,8 @@ mod tests {
                 api_key_env: None,
                 models_url: None,
                 session_header: None,
+                prompt_cache_retention: None,
+                stream_usage: None,
                 thinking: Vec::new(),
             },
             ep: http::parse_url("http://p").unwrap(),
@@ -3717,6 +3757,8 @@ mod tests {
                 api_key_env: None,
                 models_url: None,
                 session_header: None,
+                prompt_cache_retention: None,
+                stream_usage: None,
                 thinking: Vec::new(),
             },
             ep: http::parse_url("http://p").unwrap(),
@@ -3945,6 +3987,7 @@ mod tests {
             state: state::State::default(),
             no_session: false,
             ended: false,
+            compact_failed: None,
             providers: vec![test_provider()],
             provider: 0,
             model: "m".into(),
@@ -3954,6 +3997,7 @@ mod tests {
             mode: tools::Mode::Explore,
             used: None,
             cached: 0,
+            cache_write: 0,
             used_bytes: 0,
             speed: None,
             messages,
@@ -4707,6 +4751,45 @@ mod tests {
         assert!(!session.over_threshold(""));
     }
 
+    /// An automatic compaction that fails at a history is not retried on the
+    /// next turn: the history and the count are unchanged, so the same
+    /// summary request would be paid again.
+    #[test]
+    fn a_failed_auto_compaction_is_not_retried_until_the_history_grows() {
+        let cut = sse(&[
+            r#"{"choices":[{"delta":{"content":"half a summary"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            "[DONE]",
+        ]);
+        let whole = sse(&[
+            r#"{"choices":[{"delta":{"content":"the summary"}}]}"#,
+            "[DONE]",
+        ]);
+        let server = Server::new(vec![cut, whole]);
+        let mut session = session_at(&server);
+        session.record(json!({ "role": "assistant", "content": "an answer" }));
+        session.providers[0].models[0].context = Some(8_192);
+        session.used = Some(8_000);
+        session.used_bytes = session.messages.bytes();
+        assert!(session.over_threshold("hi"));
+        let before = session.messages.all().to_vec();
+
+        let mut console = Console::Stdout;
+        assert!(session.auto_compact("hi", &mut console).is_none());
+        assert_eq!(session.messages.all(), before, "the history is unchanged");
+        assert!(session.compact_failed.is_some());
+        // The next turn trips the same trigger, and skips without a request.
+        assert!(session.auto_compact("hi", &mut console).is_none());
+        assert_eq!(session.messages.all(), before);
+        // Grown a lot, it tries again and succeeds.
+        session.record(json!({ "role": "user", "content": "x".repeat(40_000) }));
+        assert!(session.auto_compact("hi", &mut console).is_none());
+        assert!(session.compact_failed.is_none(), "the retry succeeded");
+        assert!(session.messages.conversation().iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("the summary"))));
+    }
+
     /// The line about to be sent is not in the history, but it is in the
     /// request: a paste that would overflow the window compacts first.
     #[test]
@@ -4785,6 +4868,8 @@ mod tests {
                 prompt: 1_000,
                 completion: 10,
                 cached: 900,
+                cache_write: 0,
+                reasoning: 0,
                 decode: Some(Duration::from_secs(1)),
             },
             bytes: session.messages.bytes(),

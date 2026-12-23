@@ -129,6 +129,8 @@ listing its models; MCP is a second input, `mcp.json` beside it.
 | `max_tokens` | answer ceiling; unset or `0` sends none |
 | `max_tokens_field` | the field that ceiling travels in (`max_tokens`, `max_completion_tokens`) |
 | `store` | whether the provider may retain the request (`false` opts out) |
+| `prompt_cache_retention` | how long the prompt stays cached, where the provider takes it (`24h`) |
+| `stream_usage` | `false` leaves `stream_options` out, for a server that refuses the field |
 | `thinking` | level name → object merged into the request body; overrides the embedded catalog |
 
 A thinking level is merged on top of the entry's fields, so `max_tokens` in a
@@ -221,7 +223,8 @@ description. They are read once, when the server starts — the catalogue is par
 of the cached prompt prefix, so an edit needs a restart and `/mcp` says when a
 file changed. `autoload: false` keeps a server's tools out of the context until
 `/mcp load <name>` appends them, which starts the provider's prompt cache over;
-nothing unloads a server. At most 256 tools and 512 KiB of schema per server,
+nothing unloads a server. At most 256 tools and 64 KiB of schema and
+descriptions per server — a server past it is not loaded, and startup says so,
 4 MiB per stdio message (an HTTP body is read up to 8 MiB and one SSE line up
 to 1 MiB), 30 000 characters per result with the whole text in a temporary file
 the result names; an image is `[image omitted]`, any other content type
@@ -262,7 +265,12 @@ belongs to one running axe: selection is last-write-wins.
 
 `/compact` replaces the history with a summary, and so does axe on its own when
 the request comes within 16384 tokens of the window, or at the token count
-`/compact --at N` kept on the sidecar (`0` clears it). The newest conversation —
+`/compact --at N` kept on the sidecar (`0` clears it); the trigger is checked at
+the start of a turn, not between its rounds. A compaction that fails, is cut or
+comes back empty leaves the history as it was and is not retried on every turn
+until the history has grown or the model changed (`/compact` always tries). An
+earlier turn's reasoning is dropped from the request at each turn's start: only
+the turn that streamed it needs it back. The newest conversation —
 at least 20000 tokens, plus at most one message, cut at a user or assistant
 message so a tool result never loses its call — stays verbatim beside the
 summary, and a history inside that tail is summarized whole. The summary is

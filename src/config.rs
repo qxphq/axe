@@ -34,6 +34,13 @@ pub struct ProviderConfig {
     /// Retain the request on the provider's side, when the provider defaults
     /// to keeping it.
     pub store: Option<bool>,
+    /// How long the provider keeps the prompt cached, when it lets a request
+    /// say (OpenAI's `prompt_cache_retention`, e.g. `24h`).
+    pub prompt_cache_retention: Option<String>,
+    /// Whether the stream asks for the final usage chunk: `None`/`true` send
+    /// `stream_options.include_usage`; `false` leaves the field out, for a
+    /// server that refuses it.
+    pub stream_usage: Option<bool>,
     /// Level name -> JSON object merged into the request body.
     pub thinking: Vec<(String, Value)>,
 }
@@ -432,6 +439,8 @@ pub(crate) const PROVIDER_KEYS: &[&str] = &[
     "max_tokens",
     "max_tokens_field",
     "store",
+    "prompt_cache_retention",
+    "stream_usage",
     "thinking",
 ];
 
@@ -588,6 +597,12 @@ fn parse_provider(name: &str, v: &Value) -> Result<ProviderConfig, String> {
         max_tokens,
         max_tokens_field: string_field(v.get("max_tokens_field"), "max_tokens_field", &context)?,
         store: bool_field(v.get("store"), "store", &context)?,
+        prompt_cache_retention: string_field(
+            v.get("prompt_cache_retention"),
+            "prompt_cache_retention",
+            &context,
+        )?,
+        stream_usage: bool_field(v.get("stream_usage"), "stream_usage", &context)?,
         thinking,
     })
 }
@@ -861,6 +876,8 @@ fn parse_value(v: &Value) -> Result<Config, String> {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         }),
         (None, None) => return Err("need \"providers\" or \"base_url\"".into()),
@@ -1153,6 +1170,25 @@ mod tests {
     /// A key the file does not define changes nothing, and is named for the
     /// startup line: a typo is never silent and never fatal.
     #[test]
+    fn retention_and_stream_usage_are_provider_keys() {
+        let cfg = parse_value(&serde_json::json!({
+            "providers": {"p": {
+                "base_url": "http://p",
+                "prompt_cache_retention": "24h",
+                "stream_usage": false
+            }}
+        }))
+        .unwrap();
+        let provider = &cfg.providers[0];
+        assert_eq!(provider.prompt_cache_retention.as_deref(), Some("24h"));
+        assert_eq!(provider.stream_usage, Some(false));
+        assert!(parse_value(&serde_json::json!({
+            "providers": {"p": {"base_url": "http://p", "stream_usage": "no"}}
+        }))
+        .is_err());
+    }
+
+    #[test]
     fn a_duplicate_provider_key_is_refused_and_a_null_brave_is_unset() {
         let raw =
             r#"{"providers":{"ds":{"base_url":"http://a/v1"},"ds":{"base_url":"http://b/v1"}}}"#;
@@ -1350,6 +1386,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: vec![
                 ("off".into(), serde_json::json!({})),
                 ("high".into(), serde_json::json!({"effort":"high"})),

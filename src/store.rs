@@ -80,6 +80,32 @@ impl Messages {
         self.bytes
     }
 
+    /// Drop the reasoning body of every message in the conversation: it
+    /// belongs to the request that followed its own turn, not to every later
+    /// one. The log keeps it (it is append-only, and replay shows it); the
+    /// request carries none of an earlier turn's thinking.
+    pub(crate) fn drop_reasoning(&mut self) -> bool {
+        let mut dropped = false;
+        for message in self.conversation_mut() {
+            if let Some(object) = message.as_object_mut() {
+                if object.remove("reasoning_content").is_some()
+                    | object.remove("reasoning").is_some()
+                {
+                    dropped = true;
+                }
+            }
+        }
+        if dropped {
+            self.bytes = history_bytes(&self.all);
+        }
+        dropped
+    }
+
+    /// The conversation, mutably: only `drop_reasoning` reaches in.
+    fn conversation_mut(&mut self) -> &mut [Value] {
+        &mut self.all[self.base..]
+    }
+
     /// Whether the model has answered anything yet: before that there is
     /// nothing to name or to compact.
     pub(crate) fn answered(&self) -> bool {
@@ -353,6 +379,31 @@ mod tests {
     use serde_json::json;
 
     use crate::turn::History;
+
+    #[test]
+    fn an_earlier_turns_reasoning_is_dropped_from_the_request() {
+        let mut messages = Messages::new(
+            json!({ "role": "system", "content": "s" }),
+            tools::Mode::Explore,
+            None,
+        );
+        messages.push(json!({ "role": "user", "content": "hi" }));
+        messages.push(json!({
+            "role": "assistant",
+            "content": "answer",
+            "reasoning_content": "thought",
+        }));
+        let before = messages.bytes();
+        assert!(messages.drop_reasoning());
+        assert!(messages.conversation()[1]
+            .get("reasoning_content")
+            .is_none());
+        assert_eq!(messages.conversation()[1]["content"], "answer");
+        assert_eq!(messages.bytes(), history_bytes(messages.all()));
+        assert!(messages.bytes() < before);
+        // Nothing left to drop is a no-op.
+        assert!(!messages.drop_reasoning());
+    }
 
     #[test]
     fn store_records_and_finalizes() {
