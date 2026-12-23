@@ -23,6 +23,7 @@ slow:, tool:NAME:ARG, fetch:PAGE, reason:TEXT|ANSWER and empty:.
 """
 
 import argparse
+import signal
 import importlib.util
 import json
 import os
@@ -230,6 +231,29 @@ class Tmux:
         )
         return out.stdout.strip()
 
+    def signal(self, name):
+        """Send a signal to the axe the pane runs.
+
+        The pane's command is `sh -c 'env ... axe'`: the deepest single
+        child chain ends at axe itself.
+        """
+        out = self.run(
+            "display-message", "-p", "-t", self.session, "#{pane_pid}"
+        )
+        pid = out.stdout.strip()
+        if not pid.isdigit():
+            return
+        pids = [int(pid)]
+        for _ in range(4):
+            kids = subprocess.run(
+                ["pgrep", "-P", str(pids[-1])],
+                text=True, capture_output=True,
+            ).stdout.split()
+            if not kids:
+                break
+            pids.append(int(kids[0]))
+        os.kill(pids[-1], getattr(signal, f"SIG{name}"))
+
     def kill(self):
         self.run("kill-server")
 
@@ -281,7 +305,7 @@ class Pyte:
                 self.stream.feed(data)
 
     def write(self, text):
-        # A query's answer, the cursor report above all, goes back as input.
+        # Bytes a terminal would send back as input, escapes included.
         os.write(self.fd, text.encode())
 
     def winsize(self, cols, rows):
@@ -307,8 +331,8 @@ class Pyte:
                 self.write(key)
 
     def resize(self, cols, rows):
-        # The screen first: the program's cursor query after SIGWINCH must
-        # already see the new geometry.
+        # The screen first, then the kernel's winsize: the program's SIGWINCH
+        # handler redraws against the size the model already holds.
         with self.lock:
             self.screen.resize(rows, cols)
         self.winsize(cols, rows)
@@ -406,7 +430,8 @@ def main():
             "@resize:COLSxROWS resizes the pane like a terminal does; "
             "@wheel:up|down:COL:ROW is a wheel notch over that cell; "
             "@mouse:down|drag|up:COL:ROW sends a mouse event (0-based); "
-            "@buffer:TEXT sets the tmux buffer, the host selection Alt+Q asks for."
+            "@buffer:TEXT sets the tmux buffer, the host selection Alt+Q asks for; "
+            "@signal:TERM|INT|HUP sends that signal to the pane's axe (tmux only)."
         ),
     )
     ap.add_argument("turns", nargs="*", metavar="ARG")
@@ -442,6 +467,8 @@ def main():
     ap.add_argument("--refute-raw", action="append", default=[],
                     metavar="TEXT",
                     help="fail if the bytes axe wrote contain TEXT; repeatable")
+    ap.add_argument("--expect-exit", metavar="N",
+                    help="fail unless the pane's exit status is N")
     ap.add_argument("--expect", action="append", default=[], metavar="TEXT",
                     help="fail unless the final screen contains TEXT; repeatable")
     ap.add_argument("--refute", action="append", default=[], metavar="TEXT",
@@ -534,6 +561,10 @@ def main():
                 # What the host would report as the selection: the newest tmux
                 # buffer, which is what `Alt+Q` asks the multiplexer for.
                 tmux.run("set-buffer", "--", arg[len("@buffer:") :], check=True)
+            elif arg.startswith("@signal:"):
+                if not hasattr(tmux, "signal"):
+                    ap.error("@signal needs --term tmux")
+                tmux.signal(arg[len("@signal:") :])
             else:
                 tmux.send_literal(arg.replace("$MOCK", f"http://127.0.0.1:{port}/v1"))
             settle(tmux, args.wait, args.timeout, args.scroll, args.ansi)
@@ -546,7 +577,10 @@ def main():
             screen = "\n".join(lines) + "\n"
         sys.stdout.write(screen)
         sys.stdout.flush()
-        ok = not tmux.dead() or tmux.exit_code() in ("", "0")
+        if args.expect_exit:
+            ok = tmux.dead() and tmux.exit_code() == args.expect_exit
+        else:
+            ok = not tmux.dead() or tmux.exit_code() in ("", "0")
         for text in args.expect:
             if text not in screen:
                 print(f"harness: missing expected {text!r}", file=sys.stderr)

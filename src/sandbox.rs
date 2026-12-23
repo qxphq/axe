@@ -1180,8 +1180,15 @@ mod tests {
                             || (at > 0 && byte.is_ascii_digit())
                     })
             });
-        let Some(name) = name else { return };
+        let Some(name) = name else {
+            crate::text::skip(
+                "child_environment_is_scrubbed",
+                "no non-whitelisted variable in this environment",
+            );
+            return;
+        };
         let Ok(mut cmd) = shell(&format!("printenv {name}"), false) else {
+            crate::text::skip("child_environment_is_scrubbed", "no shell on this host");
             return;
         };
         let out = cmd.output().unwrap();
@@ -1304,9 +1311,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// End to end: an allowlisted command runs under the explore ruleset. A
-    /// loader left out of the ruleset fails this with `EACCES`.
-    #[cfg(target_os = "linux")]
+    /// End to end, on either platform: an allowlisted command runs under the
+    /// explore ruleset. A loader left out of the ruleset fails this with
+    /// `EACCES`.
     #[test]
     fn explore_mode_runs_an_allowed_command() {
         let Ok(mut cmd) = shell("ls /dev/null", true) else {
@@ -1319,5 +1326,34 @@ mod tests {
         let out = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "ls refused: {stderr}");
+    }
+
+    /// The two refusals every platform's profile has to make: a write outside
+    /// the two directories, and an exec off the allowlist.
+    #[test]
+    fn explore_mode_refuses_a_write_outside_and_an_unlisted_exec() {
+        let dir = crate::state::testenv::dir("sandbox-denies");
+        let file = dir.join("outside");
+        let Ok(mut cmd) = shell(&format!("echo x > '{}'", file.display()), true) else {
+            crate::text::skip(
+                "explore_mode_refuses_a_write_outside_and_an_unlisted_exec",
+                "no explore-mode shell on this platform",
+            );
+            return;
+        };
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "a write outside was allowed");
+        assert!(!file.exists(), "the file was written");
+        // `tmux` is not on the built-in allowlist.
+        let Ok(mut cmd) = shell("tmux -V", true) else {
+            crate::text::skip(
+                "explore_mode_refuses_a_write_outside_and_an_unlisted_exec",
+                "no explore-mode shell on this platform",
+            );
+            return;
+        };
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "an unlisted program was executed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

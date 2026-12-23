@@ -271,6 +271,86 @@ data: [DONE]\n\n";
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A provider that records the headers of each chat request: the session
+/// header must carry the session id, once per request, the same both rounds.
+#[test]
+fn a_session_header_carries_the_session_id_on_every_request() {
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+                continue;
+            }
+            log.lock().unwrap().push(head);
+            if body.contains("\"role\":\"tool\"") {
+                answer(
+                    &mut stream,
+                    &sse("{\"content\":\"the answer\"}", "null"),
+                    "text/event-stream",
+                );
+            } else {
+                let call = sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                );
+                answer(&mut stream, &call, "text/event-stream");
+            }
+        }
+    });
+    let dir = scratch("session-header");
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!(
+            "{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\",\"session_header\":\"x-session-id\"}}}},\"model\":\"m/m\"}}"
+        ),
+    )
+    .expect("config");
+    std::fs::write(dir.join("notes.txt"), "hello\n").expect("notes");
+    let out = run(
+        &dir,
+        &[],
+        Some("read notes.txt\n"),
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let heads = seen.lock().unwrap();
+    assert_eq!(heads.len(), 2, "two rounds");
+    let mut ids = Vec::new();
+    for head in heads.iter() {
+        let lines: Vec<&str> = head
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with("x-session-id:"))
+            .collect();
+        assert_eq!(lines.len(), 1, "the header appears once: {head}");
+        ids.push(lines[0].split_once(':').unwrap().1.trim().to_string());
+    }
+    assert!(!ids[0].is_empty());
+    assert_eq!(ids[0], ids[1], "the same session id across the rounds");
+    drop(heads);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn unsafe_starts_the_session_on_the_writing_side_of_the_mode() {
     let dir = scratch("unsafe");

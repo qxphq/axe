@@ -801,7 +801,7 @@ impl Screen {
     }
 
     #[cfg(test)]
-    fn is_dirty(&self) -> bool {
+    pub(crate) fn is_dirty(&self) -> bool {
         self.dirty
     }
 
@@ -3528,6 +3528,35 @@ mod tests {
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
         assert_eq!(text, vec!["  ▷ abcd", "    efgh"]);
+    }
+
+    #[test]
+    fn a_paint_holds_its_writes_until_the_synchronized_update_closes() {
+        let dir = crate::state::testenv::dir("ui-held");
+        let path = dir.join("out");
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let held = Held(Rc::new(RefCell::new(Sheet {
+            open: false,
+            bytes: Vec::new(),
+            out: Some(out),
+        })));
+        let mut writer = Held(Rc::clone(&held.0));
+        // Inside the hold a flush is a no-op: nothing leaves until the paint
+        // closes, so a terminal never sees an erased frame.
+        assert!(!writer.hold(true));
+        writer.write_all(b"one").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(writer.hold(false));
+        writer.write_all(b"two").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"onetwo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

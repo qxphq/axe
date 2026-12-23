@@ -4374,6 +4374,10 @@ mod tests {
         // The paste went into the line, which the turn never took: the event
         // loop is the only place it could land.
         assert_eq!(screen.take(), "pasted text");
+        // The resize marked the screen: the turn's last repaint painted the
+        // new geometry rather than trusting the dirty flag to stay down.
+        screen.repaint();
+        assert!(!screen.is_dirty(), "the repaint cleared it");
     }
 
     #[test]
