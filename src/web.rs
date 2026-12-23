@@ -132,7 +132,9 @@ pub fn fetch(args: &Value, cancel: &Cancel) -> String {
     } else {
         sanitize(&body)
     };
-    let mut out = page_text(&text, args, url);
+    // The body-cut note is part of the result the cap counts.
+    let reserve = if cut { 40 } else { 0 };
+    let mut out = page_text(&text, args, url, reserve);
     if cut {
         out.push_str(&format!("\n...[body cut at {} bytes]...", FETCH_BYTES));
     }
@@ -236,7 +238,7 @@ fn html(content_type: &str) -> bool {
 
 /// Slice, then cut: `start` and `chars` address the extracted text, so a page
 /// over the cap can still be read past it.
-fn page_text(text: &str, args: &Value, url: &str) -> String {
+fn page_text(text: &str, args: &Value, url: &str, reserve: usize) -> String {
     let total = text.chars().count();
     if total == 0 {
         return "error: fetch: page has no text".into();
@@ -252,7 +254,15 @@ fn page_text(text: &str, args: &Value, url: &str) -> String {
         Ok(chars) => chars.unwrap_or(FETCH_CHARS as u64) as usize,
         Err(e) => return e,
     };
-    let chars = chars.clamp(1, FETCH_CHARS);
+    // The label, the paging note and the caller's own reserves all sit inside
+    // the 50 000-character cap: the number the manual names is the number a
+    // result carries.
+    let label = format!("source: {} (untrusted)\n", flat(url));
+    const NOTES: usize = 120;
+    let room = FETCH_CHARS
+        .saturating_sub(label.chars().count() + NOTES + reserve)
+        .max(1);
+    let chars = chars.clamp(1, room);
     let head: String = text.chars().skip(start - 1).take(chars).collect();
     let shown = head.chars().count();
     let body = if start - 1 + shown < total {
@@ -266,7 +276,7 @@ fn page_text(text: &str, args: &Value, url: &str) -> String {
     // The model is told where this text came from, the URL included; the
     // header is a label, not a guarantee, and the page stays byte-for-byte as
     // extracted — `role_prefix` spaces any `source:` line the page itself has.
-    format!("source: {} (untrusted)\n{body}", flat(url))
+    format!("{label}{body}")
 }
 
 /// One search hit, already plain text: `sanitize` has run on every field.
@@ -1320,7 +1330,7 @@ mod tests {
 
     #[test]
     fn page_text_pages_and_names_next_start() {
-        let page = page_text("abcdefghij", &json!({ "chars": 4 }), "https://e/p");
+        let page = page_text("abcdefghij", &json!({ "chars": 4 }), "https://e/p", 0);
         assert!(
             page.starts_with("source: https://e/p (untrusted)\nabcd"),
             "{page}"
@@ -1402,8 +1412,8 @@ mod tests {
 
     #[test]
     fn page_text_rejects_empty_and_past_end() {
-        assert!(page_text("", &json!({}), "https://e/").starts_with("error:"));
-        assert!(page_text("abc", &json!({ "start": 4 }), "https://e/").starts_with("error:"));
+        assert!(page_text("", &json!({}), "https://e/", 0).starts_with("error:"));
+        assert!(page_text("abc", &json!({ "start": 4 }), "https://e/", 0).starts_with("error:"));
     }
 
     /// The local-host knob is debug-only; the test build is the debug build.
@@ -1609,9 +1619,15 @@ mod tests {
         )]);
         let url = format!("http://127.0.0.1:{}/big", server.ep.port);
         let out = fetch(&json!({ "url": url }), &Cancel::new());
-        // The window stops at 50 000 characters and says where to continue;
-        // the body itself stopped at the wire cap, and the result says that too.
-        assert!(out.contains("use start 50001 to continue"), "{out}");
+        // The window, the label and every marker fit inside the 50 000
+        // characters the manual names, and the result says where to go on and
+        // that the body itself stopped at the wire cap.
+        assert!(
+            out.chars().count() <= FETCH_CHARS,
+            "the cut result is {} characters",
+            out.chars().count()
+        );
+        assert!(out.contains("use start "), "{out}");
         assert!(out.contains("body cut at 1048576 bytes"), "{out}");
     }
 

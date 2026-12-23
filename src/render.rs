@@ -188,7 +188,21 @@ pub(crate) fn agent_rows(run: &crate::tools::AgentRun) -> Vec<Row> {
 /// trace under a rule. The trace is the child's own harness lines, never part
 /// of this session's history.
 pub(crate) fn agent_opens(run: &crate::tools::AgentRun) -> Opens {
-    let mut text = run.answer.clone();
+    let mut text = String::new();
+    if text::oneline(&run.prompt, 120) != run.prompt {
+        // The row clipped the prompt: the whole of what the child was asked
+        // goes at the top of what a click opens.
+        text.push_str(&format!(
+            "── prompt ──\n{}\n",
+            run.prompt.trim_end_matches('\n')
+        ));
+        if !run.answer.trim().is_empty() {
+            text.push_str("── answer ──\n");
+        } else if !run.trace.trim().is_empty() {
+            text.push('\n');
+        }
+    }
+    text.push_str(&run.answer);
     if !run.trace.trim().is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -228,11 +242,30 @@ pub(crate) fn opens(call: &api::ToolCall, rows: &[Row], result: &str) -> Opens {
         title: format!("✗ {}", call.name),
         text: result.to_string(),
     };
-    let row = command.or_else(|| failed.then(|| Arc::new(whole())));
+    let row = command
+        .or_else(|| failed.then(|| Arc::new(whole())))
+        .or_else(|| clipped_args(call, &v));
     Opens {
         rows: vec![row; rows.len()],
         error: failed.then(|| Arc::new(whole())),
     }
+}
+
+/// What a click opens when a call's row clipped an argument: the whole
+/// arguments the model sent. A row that shows everything opens nothing.
+fn clipped_args(call: &api::ToolCall, v: &Value) -> Option<Arc<Detail>> {
+    if call.name == "bash" {
+        return None;
+    }
+    let clipped = ["path", "file", "pattern", "url", "query"]
+        .iter()
+        .any(|key| v[*key].as_str().is_some_and(|s| text::oneline(s, 120) != s));
+    clipped.then(|| {
+        Arc::new(Detail {
+            title: call.name.clone(),
+            text: call.arguments.clone(),
+        })
+    })
 }
 
 /// The whole command when its one row clipped it: what a click on a shell's
@@ -447,6 +480,7 @@ pub(crate) fn failed(name: &str, result: &str) -> bool {
     if name == "read" {
         return result.starts_with("error: read ")
             || result.starts_with("error: missing \"path\"")
+            || result.starts_with("error: invalid arguments")
             || result.starts_with("error: \"");
     }
     result.starts_with("error:")
@@ -496,6 +530,34 @@ mod tests {
         let finished = plain_rows(&shell_rows("printf 'a\tb'", Some(false)));
         assert_eq!(running, finished);
         assert!(running.contains("a    b"), "{running:?}");
+    }
+
+    #[test]
+    fn a_malformed_read_is_a_failure_and_a_clipped_argument_opens_whole() {
+        let call = api::ToolCall {
+            id: "1".into(),
+            name: "read".into(),
+            arguments: r#"{"path":"x""#.into(),
+        };
+        assert!(failed(
+            "read",
+            "error: invalid arguments: EOF while parsing"
+        ));
+        let rows = call_rows(&call, Some(true), Some("error: invalid arguments: eof"));
+        let opened = super::opens(&call, &rows, "error: invalid arguments: eof");
+        assert!(opened.error.is_some(), "a malformed read opens its result");
+
+        let long = "q".repeat(200);
+        let call = api::ToolCall {
+            id: "2".into(),
+            name: "web_search".into(),
+            arguments: format!("{{\"query\":\"{long}\"}}"),
+        };
+        let rows = call_rows(&call, Some(true), Some("source: duckduckgo (untrusted)"));
+        let opened = super::opens(&call, &rows, "source: duckduckgo (untrusted)");
+        let detail = opened.rows[0].as_ref().expect("a clipped argument opens");
+        assert!(detail.text.contains(&long), "{}", detail.text);
+        assert_eq!(detail.title, "web_search");
     }
 
     #[test]

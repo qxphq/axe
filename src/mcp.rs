@@ -1408,7 +1408,10 @@ fn render(result: &Value) -> String {
 
 fn text_with_path(mut text: String, full: io::Result<PathBuf>) -> String {
     if let Ok(path) = full {
-        text.push_str(&format!("\n[full output: {}]", path.display()));
+        text.push_str(&format!(
+            "\n[full output: {} — read it for the rest]",
+            path.display()
+        ));
     }
     text
 }
@@ -2661,7 +2664,7 @@ mod tests {
         assert!(rendered.contains("full output"));
         let path = rendered
             .rsplit_once("[full output: ")
-            .and_then(|(_, rest)| rest.strip_suffix(']'))
+            .and_then(|(_, rest)| rest.split_once(" — ").map(|(path, _)| path))
             .unwrap();
         let saved = fs::read_to_string(path).unwrap();
         assert_eq!(saved.chars().count(), RESULT_CAP + 100);
