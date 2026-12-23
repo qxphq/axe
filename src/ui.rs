@@ -2596,7 +2596,8 @@ fn row_text(cells: &[Cell]) -> String {
 
 /// A row as a terminal may show it: a control byte or an invisible format mark
 /// in a model's prose, a command's output or a title would paint or reorder the
-/// screen, so it becomes the space it was never meant to be told apart from.
+/// screen, so it is dropped, as `text::displayable` and `text::terminal_safe`
+/// drop it — the screen and the pipe carry the same characters.
 fn sanitised(line: Line<'static>) -> Line<'static> {
     if !line
         .spans
@@ -2612,7 +2613,7 @@ fn sanitised(line: Line<'static>) -> Line<'static> {
             let text: String = span
                 .content
                 .chars()
-                .map(|c| if crate::text::shows(c) { c } else { ' ' })
+                .filter(|c| crate::text::shows(*c))
                 .collect();
             Span::styled(text, span.style)
         })
@@ -3014,8 +3015,8 @@ fn wrap(line: Line<'static>, width: usize, hang: usize) -> Vec<Line<'static>> {
     for span in line.spans {
         let style = base.patch(span.style);
         let mut text = String::new();
-        for ch in span.content.chars() {
-            let cells = ch.width().unwrap_or(1);
+        for piece in crate::text::clusters(&span.content) {
+            let cells = crate::text::width(piece);
             if col > 0 && col + cells > width {
                 if !text.is_empty() {
                     row.push(Span::styled(std::mem::take(&mut text), style));
@@ -3026,7 +3027,7 @@ fn wrap(line: Line<'static>, width: usize, hang: usize) -> Vec<Line<'static>> {
                 }
                 col = hang;
             }
-            text.push(ch);
+            text.push_str(piece);
             col += cells;
         }
         if !text.is_empty() {
@@ -3471,6 +3472,21 @@ mod tests {
         screen.set_slash_completer(|_, _| vec!["/mcp".to_string()]);
         screen.ed.buf = "/mc".into();
         assert_eq!(screen.candidates(), vec!["/mcp".to_string()]);
+    }
+
+    #[test]
+    fn an_invisible_mark_is_dropped_from_a_row_not_drawn_as_a_space() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("a\u{202e}b\n");
+        screen.draw().unwrap();
+        let text: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("ab"), "{text:?}");
+        assert!(!text.contains("a b"), "{text:?}");
     }
 
     #[test]

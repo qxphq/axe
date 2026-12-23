@@ -52,6 +52,13 @@ transcript above it is axe's own and is never the terminal's scrollback: a
 chooser closed without resuming joins it, and `/new` clears it. Keys, the
 chooser and completion are listed under `/help`.
 
+What axe says has its own marks — `█` for the user's line, `▷` and `✓`/`✗` for
+a call, `⏺` for a child session, `◦` for a notice, `axe:` for a harness line —
+and its colors are the terminal's own named ANSI, never an RGB of its own, so
+the user's theme decides them. Control bytes and invisible format marks are
+removed before anything is painted or piped; model text and the user's line are
+markdown, and the user's line is echoed as it was typed.
+
 ## Modes
 
 Explore mode (`read-only`) is on by default (`explore_by_default`) and is a

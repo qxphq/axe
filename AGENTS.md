@@ -369,8 +369,10 @@ invariants a change must not break.
   was typed, no markdown, so the transcript is an exact record of what the model
   was handed, a pasted block on the rows the prompt showed.
 - Style comes from `Paint` in `render.rs`, rendered as cells or ANSI: it is the
-  only table of what a thing looks like, and `Info` names a variant rather than
-  defining one.
+  only table of what the binary itself says, and `Info` names a variant rather
+  than defining one. Markdown owns its inline styles (`BOLD`/`ITALIC`/`CODE`/
+  `LINK` in `markdown.rs`), which model text alone reaches and `Info` never
+  names.
 - Colors are the terminal's, never axe's: named ANSI only (`Color::Cyan`,
   `Color::Red`, …), never `Rgb`, `Indexed`, or a hex value of our own. The
   user's theme decides what each one is, so axe needs no theme and lands in the

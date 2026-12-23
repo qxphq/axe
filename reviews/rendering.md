@@ -7,7 +7,7 @@ delivered at once.**
 
 Read first: `AGENTS.md` principles 5, 7, 13, 14 and the Conventions on
 transcript output, markdown, style and colors; INTERNAL.md "REPL" (the box, status,
-glyphs and colors) and "Trust and security" (sanitizer). Then `src/markdown.rs`
+glyphs and colors, and what stripping happens before a row is painted). Then `src/markdown.rs`
 in full, `src/render.rs`, `src/text.rs`, and `ui.rs` (`text`, `streamed`,
 `output`, `thought`, `notes`, `error`, `insert`, `wrap`, the `Paint` use).
 

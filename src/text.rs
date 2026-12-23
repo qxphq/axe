@@ -53,6 +53,64 @@ pub(crate) fn is_invisible(c: char) -> bool {
     )
 }
 
+/// The clusters a terminal paints as one: a base with its combining marks and
+/// variation selectors, an emoji modifier, a ZWJ sequence, or a pair of
+/// regional indicators (a flag). Width is measured per cluster, as ratatui
+/// writes a cell, so what axe wraps is what the terminal draws.
+pub(crate) fn clusters(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, first)) = chars.next() {
+        let mut end = start + first.len_utf8();
+        let mut after_zwj = first == '\u{200d}';
+        let mut regional = is_regional(first);
+        let mut paired = false;
+        while let Some(&(i, next)) = chars.peek() {
+            let zero = next != '\n' && next.width().unwrap_or(1) == 0;
+            let modifier = ('\u{1f3fb}'..='\u{1f3ff}').contains(&next);
+            let zwj = next == '\u{200d}';
+            let flag = regional && is_regional(next) && !paired;
+            if after_zwj || zero || modifier || flag || zwj {
+                chars.next();
+                end = i + next.len_utf8();
+                if zwj {
+                    after_zwj = true;
+                } else {
+                    after_zwj = false;
+                    if flag {
+                        paired = true;
+                    }
+                    if !is_regional(next) {
+                        regional = false;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        out.push(&text[start..end]);
+    }
+    out
+}
+
+fn is_regional(c: char) -> bool {
+    ('\u{1f1e6}'..='\u{1f1ff}').contains(&c)
+}
+
+/// The cells `text` takes as a terminal paints it. A control byte takes one
+/// cell (the screen draws a space for it, the prompt box does too); anything
+/// else is its cluster's string width, so an emoji presentation sequence is
+/// two cells though its parts sum to one.
+pub(crate) fn width(text: &str) -> usize {
+    clusters(text)
+        .iter()
+        .map(|cluster| match cluster.chars().next() {
+            Some(first) if first.is_control() => 1,
+            _ => cluster.width(),
+        })
+        .sum()
+}
+
 /// Text a transcript row or a frame field may carry: `shows` per character,
 /// with no exception for the newline a row cannot use.
 pub fn displayable(text: &str) -> String {
@@ -171,12 +229,12 @@ pub fn clip(text: &str, width: usize) -> String {
     let limit = width.saturating_sub(1);
     let mut out = String::new();
     let mut used = 0;
-    for c in text.chars() {
-        let cells = c.width().unwrap_or(1);
+    for piece in clusters(&text) {
+        let cells = crate::text::width(piece).max(1);
         if used + cells > limit {
             break;
         }
-        out.push(c);
+        out.push_str(piece);
         used += cells;
     }
     out.push('…');
