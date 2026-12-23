@@ -40,13 +40,16 @@ pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD
+            | 0x061C
             | 0x180E
             | 0x200B..=0x200F
             | 0x202A..=0x202E
             | 0x2060..=0x2064
             | 0x2066..=0x2069
+            | 0xFE00..=0xFE0F
             | 0xFEFF
             | 0xE0000..=0xE007F
+            | 0xE0100..=0xE01EF
     )
 }
 

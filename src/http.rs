@@ -515,7 +515,17 @@ impl Response {
             }
             out.extend_from_slice(&chunk[..n]);
         }
-        Ok((out, true))
+        // Filled to the limit: one byte past it says whether the body ends
+        // here (a complete body of exactly `limit`) or continues (cut).
+        if Instant::now() > deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "body timed out"));
+        }
+        let mut probe = [0u8; 1];
+        let n = self
+            .reader
+            .read(&mut probe)
+            .map_err(|e| silent(e, self.read_timeout))?;
+        Ok((out, n > 0))
     }
 
     pub fn read_line(&mut self) -> io::Result<Option<String>> {
@@ -1228,8 +1238,19 @@ mod tests {
         let (whole, at_limit) = res
             .read_capped(40, Instant::now() + Duration::from_secs(5))
             .unwrap();
-        assert_eq!(whole, "efghij", "the rest, read after the cap stopped it");
+        // Telling a cut body from one that ends at the limit took one byte past
+        // the limit, so the rest starts after it.
+        assert_eq!(whole, "fghij", "the rest, read after the cap stopped it");
         assert!(!at_limit);
+
+        // A body that ends exactly at the limit is whole, not cut.
+        let server = Server::new(vec![json("abcd")]);
+        let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
+        let (exact, at_limit) = res
+            .read_capped(4, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(exact, "abcd");
+        assert!(!at_limit, "a body of exactly the limit was called cut");
 
         let server = Server::new(vec![json("abcdefghij")]);
         let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
