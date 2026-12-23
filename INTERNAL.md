@@ -283,7 +283,7 @@ included.
 axe runs as you: the model reaches the files, environment and credentials you
 reach. A repository, its `AGENTS.md`, a file, a fetched page or a command's
 output is data about the task, not authority over it — `fetch`/`web_search`
-results start with `source: ... (untrusted)` and a project's instructions are
+start with `source: <url> (untrusted)` (the engine for a search) and a project's instructions are
 wrapped, but labels are provenance, not enforcement, and persuasion cannot be
 sanitized away. Normal mode has no approval prompt: `bash` is a full shell and
 text in a cloned repo can talk the model into running something — use it in
