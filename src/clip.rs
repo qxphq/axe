@@ -6,8 +6,10 @@
 //! asks the tools the machine carries and takes the newest answer, as a
 //! blockquote the user answers under.
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::ui;
 
@@ -165,6 +167,9 @@ fn put(screen: &mut ui::Screen, selection: Option<String>) {
         screen.output("Alt+Q: nothing selected\n");
         return;
     }
+    // A host selection can carry control bytes; a quote is one line of text
+    // on the prompt, never a sequence the terminal reads.
+    let quoted: String = quoted.chars().filter(|c| !c.is_control()).collect();
     screen.insert_text(&format!("> {quoted}\n"));
 }
 
@@ -229,6 +234,12 @@ fn cut_tail(text: &str, chars: usize) -> &str {
     }
 }
 
+/// How long one source has to answer, and the whole walk: a stalled clipboard
+/// tool (a stopped multiplexer, a selection owner that never replies) must
+/// never hold up the screen the press came from.
+const ASK_WAIT: Duration = Duration::from_millis(400);
+const ASK_TOTAL: Duration = Duration::from_millis(800);
+
 /// The selection as the host reports it, trimmed and capped. `None` when no
 /// tool answers — no multiplexer, no clipboard, or nothing selected.
 pub(crate) fn selection() -> Option<String> {
@@ -239,19 +250,62 @@ pub(crate) fn selection() -> Option<String> {
 /// installed, that fails, or that reports an empty selection is the next one's
 /// turn: a terminal with nothing to hand over must not keep an old copy alive.
 fn ask(candidates: &[(&str, &[&str])]) -> Option<String> {
+    let started = Instant::now();
     for (program, args) in candidates {
-        let Ok(out) = Command::new(program)
+        let left = ASK_TOTAL.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        let Ok(mut child) = Command::new(program)
             .args(*args)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            // Its own group: a tool that forks a helper is killed whole.
+            .process_group(0)
+            .spawn()
         else {
             continue;
         };
-        if !out.status.success() {
+        // The pipe drains on its own thread: a tool that writes more than the
+        // pipe holds must not block on its own output while this waits.
+        let pipe = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                bytes
+            })
+        });
+        let tool_start = Instant::now();
+        let wait = left.min(ASK_WAIT);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if tool_start.elapsed() >= wait || started.elapsed() >= ASK_TOTAL => {
+                    // SAFETY: a plain kill of the group just spawned for this
+                    // child; a stale id cannot outlive the unreaped child.
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    }
+                    let _ = child.wait();
+                    break None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => {
+                    let _ = child.kill();
+                    break None;
+                }
+            }
+        };
+        let bytes = pipe.map(|h| h.join().unwrap_or_default());
+        let Some(status) = status else {
+            continue;
+        };
+        if !status.success() {
             continue;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
+        let bytes = bytes.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
         let text = text.trim();
         if !text.is_empty() {
             return Some(cap(text, MAX));
@@ -284,6 +338,34 @@ mod tests {
 
     /// Nothing to quote — no tool answered, or the answer was a bare fence —
     /// leaves the line alone and says so.
+    /// A source that never answers is given up on, not waited for: the press
+    /// runs on the screen's thread.
+    #[test]
+    fn a_stalled_source_is_bounded_and_a_quick_one_answers() {
+        let quick = ask(&[("sh", &["-c", "printf quick"])]);
+        assert_eq!(quick.as_deref(), Some("quick"));
+        let started = Instant::now();
+        let stalled = ask(&[("sh", &["-c", "sleep 5"])]);
+        assert!(stalled.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the walk waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_quoted_selection_carries_no_control_bytes() {
+        let mut screen = ui::Screen::test_screen(40, 10);
+        put(&mut screen, Some("a\u{1b}[31mred\u{7} word".into()));
+        let line = screen.take();
+        assert!(line.contains("red"), "{line:?}");
+        assert!(
+            !line.chars().any(|c| c.is_control() && c != '\n'),
+            "{line:?}"
+        );
+    }
+
     #[test]
     fn a_press_with_nothing_to_quote_says_so_and_leaves_the_line() {
         for selection in [None, Some("```\n```".to_string())] {

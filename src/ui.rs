@@ -1168,21 +1168,17 @@ impl Screen {
     }
 
     fn echo(&mut self, line: &str) {
-        // What the user typed is laid out as markdown, which reads a lone
-        // newline as a space: a pasted block would come back as one paragraph.
-        // Two spaces before the newline is markdown's hard break, so the rows
-        // the prompt showed stay rows.
-        let line = line.trim_end_matches('\n').replace('\n', "  \n");
-        let mut lines = markdown::document(&line, self.cols().saturating_sub(2));
-        if lines.is_empty() {
-            lines.push(Line::default());
-        }
-        let rows: Vec<Line<'static>> = lines
-            .into_iter()
+        // The user's own line, as it was typed: no markdown, so the transcript
+        // is an exact record of what the model was handed. The trailing
+        // newline was the Enter key, not a row of its own.
+        let line = line.trim_end_matches('\n');
+        let rows: Vec<Line<'static>> = line
+            .split('\n')
             .map(|row| {
-                let mut spans = vec![Span::styled(format!("{MARK} "), PROMPT_STYLE)];
-                spans.extend(row.spans.into_iter().map(|s| s.patch_style(PROMPT_STYLE)));
-                Line::from(spans)
+                Line::from(vec![
+                    Span::styled(format!("{MARK} "), PROMPT_STYLE),
+                    Span::styled(row.to_string(), PROMPT_STYLE),
+                ])
             })
             .collect();
         self.write(rows, Block::User);
@@ -2505,7 +2501,16 @@ impl Screen {
     /// or its path completer everywhere else.
     fn candidates(&self) -> Vec<String> {
         if self.command_line() {
-            return match &self.slash {
+            let commands = match &self.slash {
+                Some(complete) => complete(&self.ed.buf, self.ed.cursor),
+                None => Vec::new(),
+            };
+            if !commands.is_empty() {
+                return commands;
+            }
+            // A `/`-leading first token that matches no command may be a path:
+            // `/usr` completes as a directory, not as a command name.
+            return match self.complete {
                 Some(complete) => complete(&self.ed.buf, self.ed.cursor),
                 None => Vec::new(),
             };
@@ -2644,6 +2649,31 @@ fn prompt_layout(buf: &str, cursor: usize, width: usize) -> (Vec<String>, (u16, 
             col = 0;
             continue;
         }
+        // A tab reaches the next stop, as the echo expands it, so the box and
+        // the transcript agree about the same characters.
+        if ch == '\t' {
+            if col >= limit {
+                rows.push(String::new());
+                col = 0;
+            }
+            if i == cursor {
+                at = (rows.len() - 1, col);
+            }
+            let mut left = TAB - col % TAB;
+            while left > 0 {
+                if col >= limit {
+                    rows.push(String::new());
+                    col = 0;
+                }
+                let take = left.min(limit - col);
+                rows.last_mut()
+                    .expect("a row")
+                    .extend(std::iter::repeat_n(' ', take));
+                col += take;
+                left -= take;
+            }
+            continue;
+        }
         // A control character occupies no cell on screen; draw a space so the
         // cursor column and the rendered row agree.
         let ch = if ch.is_control() { ' ' } else { ch };
@@ -2709,6 +2739,28 @@ fn prompt_map(buf: &str, width: usize) -> PromptMap {
             row += 1;
             cell = 0;
             breaks.push(None);
+            continue;
+        }
+        // A tab reaches the next stop, wrapped over as many rows as the cells
+        // need, exactly as `prompt_layout` lays it out.
+        if ch == '\t' {
+            let mut left = TAB - cell % TAB;
+            while left > 0 {
+                if cell >= limit && cell > 0 {
+                    row += 1;
+                    cell = 0;
+                    breaks.push(None);
+                }
+                let take = left.min(limit - cell);
+                chars.push(PromptChar {
+                    index,
+                    row,
+                    cell,
+                    cells: take,
+                });
+                cell += take;
+                left -= take;
+            }
             continue;
         }
         // A control character occupies no cell on screen; `prompt_layout`
@@ -3384,6 +3436,53 @@ mod tests {
         let (rows, (row, col)) = prompt_layout("abcdefgh", 8, 8);
         assert_eq!(rows, vec!["abcdefgh", ""]);
         assert_eq!((row, col), (1, 0));
+    }
+
+    #[test]
+    fn a_tab_in_the_box_reaches_the_next_stop() {
+        let (rows, (row, col)) = prompt_layout("a\tb", 2, 20);
+        assert_eq!(rows, vec!["a       b"]);
+        assert_eq!((row, col), (0, 8));
+        // Eight cells at the limit wraps with no cell lost.
+        let (rows, _) = prompt_layout("a\tb", 0, 8);
+        assert_eq!(rows, vec!["a       ", "b"]);
+        // The box and the map place the same cells.
+        let map = prompt_map("a\tb", 8);
+        let mut by_row = vec![String::new(); 2];
+        for c in &map.chars {
+            let ch = "a\tb".chars().nth(c.index).unwrap();
+            if ch == '\t' {
+                by_row[c.row].extend(std::iter::repeat_n(' ', c.cells));
+            } else {
+                by_row[c.row].push(ch);
+            }
+        }
+        assert_eq!(by_row, rows);
+    }
+
+    #[test]
+    fn a_leading_slash_line_completes_as_a_path_when_no_command_matches() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.set_slash_completer(|_, _| Vec::new());
+        screen.set_completer(|_, _| vec!["/usr/lib/".to_string()]);
+        screen.insert_text("/usr");
+        assert_eq!(screen.candidates(), vec!["/usr/lib/".to_string()]);
+        // A command that does match keeps the command list.
+        screen.set_slash_completer(|_, _| vec!["/mcp".to_string()]);
+        screen.ed.buf = "/mc".into();
+        assert_eq!(screen.candidates(), vec!["/mcp".to_string()]);
+    }
+
+    #[test]
+    fn a_user_line_is_echoed_as_typed() {
+        let mut screen = Screen::test_screen(60, 12);
+        screen.echo_user("a *b* `code` # heading **bold**");
+        let rows = screen.transcript();
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("a *b* `code` # heading **bold**")),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -6052,7 +6151,11 @@ mod tests {
             let mut by_row: Vec<String> = vec![String::new(); rows.len()];
             for c in &map.chars {
                 let ch = buf.chars().nth(c.index).unwrap();
-                by_row[c.row].push(if ch.is_control() { ' ' } else { ch });
+                if ch == '\t' {
+                    by_row[c.row].extend(std::iter::repeat_n(' ', c.cells));
+                } else {
+                    by_row[c.row].push(if ch.is_control() { ' ' } else { ch });
+                }
             }
             assert_eq!(by_row, rows, "{buf:?} at {width}");
         }
