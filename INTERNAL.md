@@ -75,10 +75,10 @@ reaches the model at the next round boundary, after the call running now.
 
 | tool | what it does |
 | --- | --- |
-| `read(path, offset?, limit?)` | a text file (binary refused); relative to cwd, `~/` expands to `$HOME`; lines joined with LF; up to 50 000 characters, a window stops at a whole line and names the offset that continues it |
+| `read(path, offset?, limit?)` | a text file (binary refused); relative to cwd, `~/` expands to `$HOME`; lines joined with LF and a window always ends with one; up to 50 000 characters, a window stops at a whole line and names the offset that continues it, or says it cannot page inside one long line |
 | `write(path, content)` | create or overwrite; parent directories are created |
 | `edit(path, old, new, replace_all?)` | exact text; an ambiguous `old` fails; must match the bytes on disk (a CRLF read is LF) |
-| `bash(command, timeout?)` | `sh -c` in the working directory, so `cd` is pointless; waits for the command up to `timeout` seconds (default 10, max 120); still running then it becomes a `bg` task and the call returns the id; 30 000 characters |
+| `bash(command, timeout?)` | `sh -c` in the working directory, so `cd` is pointless; returns the exit code and the output, stdout and stderr interleaved in the order written; waits for the command up to `timeout` seconds (default 10, max 120); still running then it becomes a `bg` task and the call returns the id; 30 000 characters |
 | `bg(action, command?, id?, timeout?)` | `start` → id, `wait` → blocks until the task ends or `timeout` seconds (default 60, max 300), `check` → status and output since the last check, `kill` → the task's process group; a task that ends reports its exit by itself as a `[bg]` note; a task runs until it ends or the session does; killed at 64 MiB |
 | `agent(prompt, cwd?, model?, thinking?)` | a prompt in a fresh axe session (piped, sessionless, this mode, model and thinking level) as a `bg` task: its id back at once and its final text the task's output, which `bg wait` blocks for or a `[bg]` note brings; its trace is display-only, except a failed child's last words; the prompt is one message, never parsed as commands |
 | `about()` | this file |
@@ -86,8 +86,10 @@ reaches the model at the next round boundary, after the call running now.
 | `web_search(query, count?)` | ranked results, explore mode only: Brave when a token resolves, else DuckDuckGo; `count` defaults to 10, caps at 20; labelled untrusted |
 
 An argument of a wrong type is an error, never a default. Output cut to fit
-names an owner-only file holding the whole text, so the middle of a long log
-stays reachable. An MCP server's tools join the same array as
+inside the character cap — `bash`, `bg`, a failed `agent` child, an MCP result —
+names an owner-only file holding the whole text and says to read it, so the
+middle of a long log stays reachable; `read` and `fetch` name an offset instead
+and `web_search` keeps the head of its list. An MCP server's tools join the same array as
 `mcp__<server>__<tool>`; the nine above are always axe's own.
 
 ## Config

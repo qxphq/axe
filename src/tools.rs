@@ -34,7 +34,7 @@ struct Spec {
 
 const READ: Spec = Spec {
     name: "read",
-    description: "Read a file's lines: offset is 1-based, limit a line count; one range per call. Lines are joined with LF, so a CRLF file reads as LF and `edit` must match its bytes. Prefer it to `cat`, `sed -n`, `head`, `tail`, `awk` in bash. Use `rg` to search.",
+    description: "Read a file's lines: offset is 1-based, limit a line count; one range per call. Lines are joined with LF and a window always ends with one, so a CRLF file reads as LF and a file with no final newline shows one that is not there: `edit` must match the file's bytes. Prefer it to `cat`, `sed -n`, `head`, `tail`, `awk` in bash. Use `rg` to search.",
     parameters: r#"{"type":"object","properties":{"path":{"type":"string","description":"Path, relative to the working directory"},"offset":{"type":"integer","description":"1-based first line"},"limit":{"type":"integer","description":"Maximum number of lines"}},"required":["path"]}"#,
 };
 
@@ -46,13 +46,13 @@ const WRITE: Spec = Spec {
 
 const EDIT: Spec = Spec {
     name: "edit",
-    description: "Replace exact text in a file; old must match once unless replace_all is true.",
+    description: "Replace exact text in a file; old must match exactly once (overlapping matches count) unless replace_all is true.",
     parameters: r#"{"type":"object","properties":{"path":{"type":"string","description":"Path, relative to the working directory"},"old":{"type":"string","description":"Exact text to replace"},"new":{"type":"string","description":"Replacement text"},"replace_all":{"type":"boolean","description":"Replace every occurrence"}},"required":["path","old","new"]}"#,
 };
 
 const BASH: Spec = Spec {
     name: "bash",
-    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns exit code, stdout, stderr. Waits for the command up to `timeout` seconds (default 10, max 120); a command still running then is handed to `bg`, and the call returns its task id. Its exit and output arrive as a `[bg]` note by themselves — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
+    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns the exit code and the command's output, stdout and stderr interleaved in the order they were written. Waits for the command up to `timeout` seconds (default 10, max 120); a command still running then is handed to `bg`, and the call returns its task id. Its exit and output arrive as a `[bg]` note by themselves — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
     parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"},"timeout":{"type":"integer","description":"Seconds to wait for the command before handing it to `bg` (default 10, max 120)"}},"required":["command"]}"#,
 };
 
@@ -671,7 +671,10 @@ fn edit(args: &Value) -> String {
         Ok(t) => t,
         Err(e) => return format!("error: read {path}: {e}"),
     };
-    let count = text.matches(old).count();
+    // Overlapping matches count for the ambiguity check: `aaa` in `aaaa` has
+    // two places an edit could land, and picking the first silently is not
+    // "matched once".
+    let count = occurrences(&text, old);
     if count == 0 {
         // `read` shows a CRLF file as LF lines, so the natural `old` misses
         // by the line endings alone: say so, rather than send the model back
@@ -681,20 +684,40 @@ fn edit(args: &Value) -> String {
                 "error: edit {path}: text not found; the file uses CRLF line endings — old must match them"
             );
         }
+        // `read` ends every window with one LF whether or not the file has it.
+        if old.ends_with('\n') && !text.ends_with('\n') && text.ends_with(&old[..old.len() - 1]) {
+            return format!(
+                "error: edit {path}: text not found; the file has no final newline — read shows one the file does not have"
+            );
+        }
         return format!("error: edit {path}: text not found");
     }
     if count > 1 && !replace_all {
         return format!("error: edit {path}: {count} matches; add more context or set replace_all");
     }
-    let updated = if replace_all {
-        text.replace(old, new)
+    let (updated, count) = if replace_all {
+        (text.replace(old, new), text.matches(old).count())
     } else {
-        text.replacen(old, new, 1)
+        (text.replacen(old, new, 1), 1)
     };
     match std::fs::write(path, updated) {
         Ok(()) => format!("edited {path} ({count} replacement{})", plural(count)),
         Err(e) => format!("error: write {path}: {e}"),
     }
+}
+
+/// How many times `old` occurs in `text`, overlapping matches included.
+fn occurrences(text: &str, old: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(at) = text[from..].find(old) {
+        count += 1;
+        // Any other step is a byte inside a char boundary of `text`, since
+        // `find` matched `old`'s first char there.
+        let step = text[from + at..].chars().next().map_or(1, char::len_utf8);
+        from += at + step;
+    }
+    count
 }
 
 fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
@@ -707,14 +730,15 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Err(e) => return e,
     };
 
-    // Output goes to capture files, not pipes: a command that leaves a
+    // Output goes to a capture file, not a pipe: a command that leaves a
     // background process behind must not be able to keep this call waiting on
-    // a pipe nobody will close.
-    let (mut out_file, mut err_file) = match (Capture::new("stdout"), Capture::new("stderr")) {
-        (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
+    // a pipe nobody will close. stdout and stderr share one file, so the
+    // result keeps the order the command wrote them in.
+    let mut out_file = match Capture::new("output") {
+        Ok(out) => out,
+        Err(e) => return format!("error: scratch file: {e}"),
     };
-    let (out_write, err_write) = match (out_file.file.try_clone(), err_file.file.try_clone()) {
+    let (out_write, err_write) = match (out_file.file.try_clone(), out_file.file.try_clone()) {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
     };
@@ -758,14 +782,13 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
                     // The child becomes a task: its group is the task
                     // registry's from here.
                     foreground.forget();
-                    let id = register_task(child, out_file, err_file, start, mode.explore(), false);
+                    let id = register_task(child, out_file, None, start, mode.explore(), false);
                     return format!(
                         "task {id}: still running after {wait}s; bg wait {id} waits for it, or its exit arrives as a [bg] note\n",
                     );
                 }
                 if !too_big {
-                    let size = out_file.file.metadata().map(|m| m.len()).unwrap_or(0)
-                        + err_file.file.metadata().map(|m| m.len()).unwrap_or(0);
+                    let size = out_file.file.metadata().map(|m| m.len()).unwrap_or(0);
                     if size > BASH_OUTPUT_CAP {
                         sandbox::kill_group("-KILL", pid);
                         too_big = true;
@@ -780,8 +803,7 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         }
     };
 
-    let stdout = read_output(&mut out_file.file, BASH_BYTES);
-    let stderr = read_output(&mut err_file.file, BASH_BYTES);
+    let output = read_output(&mut out_file.file, BASH_BYTES);
 
     let mut out = format!(
         "exit: {}\n",
@@ -790,15 +812,9 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
             .map(|c| c.to_string())
             .unwrap_or_else(|| "signal".into())
     );
-    if !stdout.is_empty() {
-        out.push_str(&stdout);
-        if !stdout.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    if !stderr.is_empty() {
-        out.push_str(&stderr);
-        if !stderr.ends_with('\n') {
+    if !output.is_empty() {
+        out.push_str(&output);
+        if !output.ends_with('\n') {
             out.push('\n');
         }
     }
@@ -807,17 +823,18 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     } else if interrupted {
         out.push_str("interrupted by user (ESC); the command was killed\n");
     }
-    if mode.explore() && denied(&stderr) {
+    if mode.explore() && denied(&output) {
         out.push_str(&mode.denial(sandbox::plan()));
     }
-    let cut = out.chars().count() > BASH_CHARS;
-    let mut out = truncate(out, BASH_CHARS);
-    if cut {
+    if out.chars().count() > BASH_CHARS {
         // The cut middle is how a long build or install failed, and running it
-        // again may not be safe: keep both captures and name them, the way an
-        // MCP result names its own.
-        out.push_str(&out_file.name());
-        out.push_str(&err_file.name());
+        // again may not be safe: keep the capture and name it, the way an MCP
+        // result does — inside the cap the manual names.
+        let marker = out_file.name();
+        let room = BASH_CHARS.saturating_sub(marker.chars().count());
+        let mut cut = truncate(out, room);
+        cut.push_str(&marker);
+        return cut;
     }
     out
 }
@@ -886,7 +903,7 @@ impl Capture {
         }
         self.kept = true;
         format!(
-            "[full {}: {} ({size} bytes)]\n",
+            "[full {}: {} ({size} bytes) — read it for the rest]\n",
             self.label,
             self.path.display()
         )
@@ -1134,7 +1151,14 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         .unwrap_or_default();
     // The child is a `bg` task like any other: the turn goes on while it works
     // and the answer reaches the model as the task's output.
-    let id = register_task(child, out_file, err_file, started, mode.explore(), true);
+    let id = register_task(
+        child,
+        out_file,
+        Some(err_file),
+        started,
+        mode.explore(),
+        true,
+    );
     AGENT_RUN.with(|slot| {
         *slot.borrow_mut() = Some(AgentRun {
             prompt: prompt.to_string(),
@@ -1162,7 +1186,9 @@ struct Task {
     id: usize,
     child: Child,
     out: Capture,
-    err: Capture,
+    /// A second capture when stderr is kept apart from stdout — an `agent`
+    /// child's trace; a command's stderr shares `out` and keeps its order.
+    err: Option<Capture>,
     /// Bytes of each capture already handed to the model: a check returns what
     /// the previous one did not.
     out_at: u64,
@@ -1303,11 +1329,13 @@ fn bg_start(args: &Value, mode: Mode) -> String {
         Ok(command) => command,
         Err(e) => return e,
     };
-    let (out, err) = match (Capture::new("stdout"), Capture::new("stderr")) {
-        (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
+    // One capture for both streams, as `bash` does: the report keeps the
+    // order the command wrote them in.
+    let out = match Capture::new("output") {
+        Ok(out) => out,
+        Err(e) => return format!("error: scratch file: {e}"),
     };
-    let (out_write, err_write) = match (out.file.try_clone(), err.file.try_clone()) {
+    let (out_write, err_write) = match (out.file.try_clone(), out.file.try_clone()) {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
     };
@@ -1324,7 +1352,7 @@ fn bg_start(args: &Value, mode: Mode) -> String {
         Ok(child) => child,
         Err(e) => return format!("error: spawn: {e}"),
     };
-    let id = register_task(child, out, err, Instant::now(), mode.explore(), false);
+    let id = register_task(child, out, None, Instant::now(), mode.explore(), false);
     format!("task {id}: started\n")
 }
 
@@ -1335,7 +1363,7 @@ fn bg_start(args: &Value, mode: Mode) -> String {
 fn register_task(
     child: Child,
     out: Capture,
-    err: Capture,
+    err: Option<Capture>,
     started: Instant,
     explore: bool,
     agent: bool,
@@ -1346,7 +1374,8 @@ fn register_task(
     {
         let too_big = Arc::clone(&too_big);
         let pid = child.id() as i32;
-        let (out_path, err_path) = (out.path.clone(), err.path.clone());
+        let out_path = out.path.clone();
+        let err_path = err.as_ref().map(|err| err.path.clone());
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(250));
             let (note, done) = {
@@ -1373,8 +1402,9 @@ fn register_task(
                 } else {
                     // A task the model never checks must still not fill the
                     // disk: the cap is watched, not only measured on demand.
+                    let err_size = err_path.as_deref().map(file_size).unwrap_or(0);
                     if !too_big.load(Ordering::Relaxed)
-                        && file_size(&out_path) + file_size(&err_path) > BASH_OUTPUT_CAP
+                        && file_size(&out_path) + err_size > BASH_OUTPUT_CAP
                     {
                         sandbox::kill_group("-KILL", pid);
                         too_big.store(true, Ordering::Relaxed);
@@ -1534,7 +1564,10 @@ fn bg_report(task: &mut Task) -> String {
 /// the next report continues where this one stopped.
 fn report(task: &mut Task, advance: bool) -> String {
     let stdout = since(&mut task.out.file, &mut task.out_at, advance);
-    let stderr = since(&mut task.err.file, &mut task.err_at, advance);
+    let stderr = match &mut task.err {
+        Some(err) => since(&mut err.file, &mut task.err_at, advance),
+        None => String::new(),
+    };
     // An agent child's stderr is its trace, which is display-only: the answer
     // is the stdout, and the trace belongs to the click. A failed child's last
     // words are the reason it failed, so those the model reads.
@@ -1546,7 +1579,7 @@ fn report(task: &mut Task, advance: bool) -> String {
     } else {
         stderr
     };
-    let refused = task.explore && denied(&stderr);
+    let refused = task.explore && (denied(&stdout) || denied(&stderr));
     let quiet = stdout.is_empty() && stderr.is_empty();
     let span = format!("{}s", task.started.elapsed().as_secs());
     let mut out = match &task.status {
@@ -1579,9 +1612,14 @@ fn report(task: &mut Task, advance: bool) -> String {
         out.push_str("output limit 64 MiB exceeded; the task was killed\n");
     }
     if out.chars().count() > BASH_CHARS {
-        out = truncate(out, BASH_CHARS);
-        out.push_str(&task.out.name());
-        out.push_str(&task.err.name());
+        let mut marker = task.out.name();
+        if let Some(err) = task.err.as_mut() {
+            marker.push_str(&err.name());
+        }
+        let room = BASH_CHARS.saturating_sub(marker.chars().count());
+        let mut cut = truncate(out, room);
+        cut.push_str(&marker);
+        return cut;
     }
     out
 }
@@ -1951,6 +1989,66 @@ mod tests {
     }
 
     #[test]
+    fn stdout_and_stderr_keep_the_order_they_were_written_in() {
+        let out = execute(
+            "bash",
+            &json!({ "command": "printf 'a\\n'; printf 'warn\\n' >&2; printf 'b\\n'" }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert_eq!(out, "exit: 0\na\nwarn\nb\n");
+    }
+
+    #[test]
+    fn a_last_line_edit_says_the_file_has_no_final_newline() {
+        let dir = crate::state::testenv::dir("tools-eof-newline");
+        let file = dir.join("f");
+        std::fs::write(&file, "a\nb").unwrap();
+        let read = execute(
+            "read",
+            &json!({ "path": file }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert_eq!(read, "a\nb\n", "a window always ends with one LF");
+        let edit_out = execute(
+            "edit",
+            &json!({ "path": file, "old": "b\n", "new": "b\nc\n" }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(edit_out.contains("no final newline"), "{edit_out}");
+        // Matching the bytes as they are works.
+        let edit_out = execute(
+            "edit",
+            &json!({ "path": file, "old": "b", "new": "bc" }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert_eq!(
+            edit_out,
+            format!("edited {} (1 replacement)", file.display())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_overlapping_old_is_ambiguous() {
+        let dir = crate::state::testenv::dir("tools-overlap");
+        let file = dir.join("f");
+        std::fs::write(&file, "aaaa").unwrap();
+        let out = execute(
+            "edit",
+            &json!({ "path": file, "old": "aaa", "new": "X" }).to_string(),
+            &Cancel::new(),
+            Mode::Normal,
+        );
+        assert!(out.contains("2 matches"), "{out}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "aaaa");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn bash_returns_exit_and_output() {
         let result = execute(
             "bash",
@@ -1976,10 +2074,16 @@ mod tests {
             &Cancel::new(),
             Mode::Normal,
         );
-        assert!(out.contains("[full stdout: "), "{out}");
-        assert!(!out.contains("[full stderr: "), "stderr was empty: {out}");
+        assert!(out.contains("[full output: "), "{out}");
+        assert!(out.contains("read it for the rest"), "{out}");
+        // The marker sits inside the 30 000-character cap the manual names.
+        assert!(
+            out.chars().count() <= BASH_CHARS,
+            "the cut result is {} characters",
+            out.chars().count()
+        );
         let path = out
-            .rsplit_once("[full stdout: ")
+            .rsplit_once("[full output: ")
             .and_then(|(_, rest)| rest.split_once(" ("))
             .map(|(path, _)| path.to_string())
             .unwrap_or_else(|| panic!("{out}"));
@@ -2738,17 +2842,15 @@ mod tests {
             let mut cmd = std::process::Command::new("sh");
             cmd.arg("-c").arg(command);
             sandbox::child(&mut cmd);
-            let (out, err) = (
-                Capture::new("stdout").unwrap(),
-                Capture::new("stderr").unwrap(),
-            );
+            let out = Capture::new("output").unwrap();
+            let err = Capture::new("stderr").unwrap();
             let (out_w, err_w) = (out.file.try_clone().unwrap(), err.file.try_clone().unwrap());
             let child = cmd
                 .stdout(Stdio::from(out_w))
                 .stderr(Stdio::from(err_w))
                 .spawn()
                 .expect("spawn");
-            (child, out, err)
+            (child, out, Some(err))
         };
         // A child that answers and traces, then fails: both streams are read,
         // the trace only as its tail.
