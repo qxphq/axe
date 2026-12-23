@@ -49,7 +49,7 @@ jobs:
   version:
     # The interactive journeys gate it too: a regression in the screen or the
     # confinement must not reach the binaries install.sh serves.
-    needs: [test, flake, interactive]
+    needs: [test, flake, interactive, coverage]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
@@ -272,7 +272,14 @@ jobs:
           # A terminal too short for the whole frame keeps a row above it, so
           # writing a block never scrolls the frame itself into scrollback.
           ./harness.py --size 30x7 --wait 1 --scroll 40 'text:aaa' 'text:bbb' --refute 'Responding'
-          ./harness.py --wait 1 --scroll 100 'fetch:plain@2+20' '!Escape' 'show:' --expect 'use start 22'
+          ./harness.py --wait 1 --scroll 100 'fetch:plain@2+20' '!Escape' 'show:' --expect 'use start 22' \
+            --expect-raw '\x1b[?2026h'
+          ./harness.py --wait 1 --scroll 200 'fetch:inject' '!Escape' 'show:' \
+            --refute '<|im_start|>' --refute '### Human:'
+          # A signal gives the terminal back, reaps and exits 128 + signal.
+          ./harness.py --wait 1 --timeout 12 --expect-exit 143 \
+            --expect-raw '\x1b[?1000l' --expect-raw '\x1b[?1049l' \
+            'text:ok' '@signal:TERM' --refute 'panicked'
           ./harness.py --no-fetch-local --wait 1 --scroll 60 'fetch:plain' '!Escape' 'show:' \
             --expect 'refused host'
           ./harness.py --wait 1 --scroll 40 'text:one' '/compact' --expect 'Mock summary of the session.'

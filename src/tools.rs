@@ -2099,6 +2099,8 @@ mod tests {
 
     #[test]
     fn fetch_refuses_localhost() {
+        // The knob another test sets must not be on here.
+        let _guard = crate::state::testenv::hold();
         let result = execute(
             "fetch",
             &json!({ "url": "http://localhost/" }).to_string(),
@@ -2159,6 +2161,7 @@ mod tests {
             "about",
             "fetch",
             "web_search",
+            "agent",
         ] {
             assert!(names.contains(&name), "{name}");
         }

@@ -1,6 +1,6 @@
 [package]
 name = "axe"
-version = "0.60.15"
+version = "0.60.16"
 edition = "2021"
 license = "MIT"
 

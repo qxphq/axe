@@ -1328,6 +1328,56 @@ pub(crate) fn resolve(
 mod tests {
     use super::*;
 
+    /// The check fails, the menu is offered, and "save anyway" writes the
+    /// entry the user asked for instead of getting stuck in setup.
+    #[test]
+    fn a_failed_check_offers_the_menu_and_save_anyway_writes() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        crate::state::testenv::home("startup-settle", |home| {
+            let (tx, rx) = mpsc::channel();
+            // The keys come after the check has finished: the wait consumes
+            // events too.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                for ch in "save".chars() {
+                    let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+                    let _ = tx.send(Event::Key(key));
+                }
+                // The first Enter narrows the menu to the one row; the second
+                // takes it.
+                for _ in 0..2 {
+                    let _ = tx.send(Event::Key(KeyEvent::new(
+                        KeyCode::Enter,
+                        KeyModifiers::NONE,
+                    )));
+                }
+            });
+            let mut screen = ui::Screen::test_screen(60, 20);
+            let mut log = StartLog::default();
+            // A loopback port nothing listens on: the check fails at once.
+            let draft = Draft::Fixed("m".into(), json!({ "base_url": "http://127.0.0.1:1/v1" }));
+            let settled = settle(&mut screen, &rx, "sid", None, draft, &mut log);
+            let rows = screen.transcript();
+            assert!(
+                matches!(settled, Some(None)),
+                "save anyway returns no provider to apply at once: {rows:?}"
+            );
+            let doc = config::document().unwrap();
+            assert_eq!(doc["providers"]["m"]["base_url"], "http://127.0.0.1:1/v1");
+            // The failure was named, and the save said where it went.
+            let rows = screen.transcript();
+            assert!(
+                rows.iter().any(|row| row.contains("Connection refused")),
+                "{rows:?}"
+            );
+            assert!(
+                rows.iter().any(|row| row.contains("Saved m to")),
+                "{rows:?}"
+            );
+            assert!(home.join("config").exists());
+        });
+    }
+
     #[test]
     fn a_catalog_shape_supplies_and_clamps_the_level() {
         let cfg = config::ProviderConfig {

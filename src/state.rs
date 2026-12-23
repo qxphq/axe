@@ -553,6 +553,18 @@ pub(crate) mod testenv {
         LOCK.get_or_init(|| Mutex::new(()))
     }
 
+    /// The environment lock, held until dropped: for a test that sets a
+    /// variable production code reads, so another test's read cannot see it.
+    pub struct VarLock {
+        _held: std::sync::MutexGuard<'static, ()>,
+    }
+
+    pub fn hold() -> VarLock {
+        VarLock {
+            _held: lock().lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+
     /// Run `f` holding the environment lock and changing nothing: for a test
     /// that reads a path derived from `HOME` or `XDG_*` twice and compares,
     /// which a `home` test running alongside would move in between.
