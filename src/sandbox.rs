@@ -180,6 +180,13 @@ static SCRATCH: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// project's plan. Registered by `main` before the first command runs.
 static PLAN: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+/// Whether explore mode's kernel confinement is fully in force on this host.
+/// The mode note and the denial text promise it only when this holds: a notice
+/// beside the note is a contradiction, not a correction.
+pub fn confined() -> bool {
+    init().is_none()
+}
+
 /// One line for the startup banner when confinement is weaker than promised.
 pub fn init() -> Option<String> {
     #[cfg(target_os = "linux")]
@@ -519,13 +526,15 @@ mod imp {
     pub fn notice() -> Option<String> {
         if TARGET.is_none() {
             return Some(
-                "explore mode: bash is unavailable: no seccomp filter for this architecture".into(),
+                "explore mode: bash and MCP servers are unavailable: no seccomp filter for this \
+                 architecture"
+                    .into(),
             );
         }
         let Some(abi) = abi() else {
             return Some(
-                "sandbox: Landlock is unavailable, so explore mode's bash is unconfined: any \
-                 command runs and anything is writable"
+                "sandbox: Landlock is unavailable, so explore mode's bash and MCP servers are \
+                 unconfined: any command runs and anything is writable"
                     .to_string(),
             );
         };
@@ -535,7 +544,8 @@ mod imp {
         (abi < 3).then(|| {
             format!(
                 "sandbox: this kernel's Landlock (ABI {abi}) cannot deny truncation, so explore \
-                 mode's bash can still empty a file outside its writable directories"
+                 mode's bash and MCP servers can still empty a file outside its writable \
+                 directories"
             )
         })
     }
@@ -979,7 +989,7 @@ mod imp {
     /// own. `/usr/bin/sandbox-exec` would give it a profile of write rules the
     /// child's own mode disagrees with, so none is applied here.
     pub fn child(cmd: &mut Command) {
-        session(cmd, false);
+        session(cmd, true);
     }
 
     /// A program axe starts itself: same write rule, and no exec rule, so the
