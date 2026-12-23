@@ -70,7 +70,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // Instructions are read once at startup, before any request: the system
     // prompt is a stable prefix and must not change mid-session.
     // Order: config `agents`, then the project's AGENTS.md, then `system`.
-    let global_agents = cfg.agents.as_deref().and_then(config::read_agents);
+    let mut agents_warnings = Vec::new();
+    let global_agents = cfg
+        .agents
+        .as_deref()
+        .and_then(|file| config::read_agents(file, &mut agents_warnings));
     // The working directory identifies this directory's state file and anchors
     // the project's AGENTS.md; read it once.
     let cwd = std::env::current_dir().ok();
@@ -82,7 +86,12 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         .as_deref()
         .and_then(config::find_agents)
         .filter(|f| Some(f.as_path()) != cfg.agents.as_deref());
-    let project_agents = project_file.as_deref().and_then(config::read_agents);
+    let project_agents = project_file
+        .as_deref()
+        .and_then(|file| config::read_agents(file, &mut agents_warnings));
+    for line in &agents_warnings {
+        warn(&mut log, line);
+    }
 
     // Skills are read once, like the instructions: the catalogue is part of
     // the stable prefix.

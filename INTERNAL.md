@@ -151,7 +151,8 @@ The built-in system prompt is the working directory, a paragraph on what each
 mode allows, and a short numbered list of rules. Tool descriptions and schemas
 travel only in the request's `tools` array; a tool is named in the prompt only
 where it has to be exact. Instructions are appended in order: `agents` from the
-config, the nearest `AGENTS.md` at or above cwd, then `system`, then the skills
+config, the nearest `AGENTS.md` at or above cwd up to the repository root (only
+cwd without a `.git`; a symlinked `AGENTS.md` is not read), then `system`, then the skills
 catalogue (`agents` and `AGENTS.md` are capped at 48 KB). All of it is read
 once at startup, never re-read mid-session; the mode travels in the
 conversation. A project's `AGENTS.md` is wrapped in
@@ -171,7 +172,10 @@ the model reads it or `/skill:name` runs it.
 | global | `<config dir>/skills/`, then `~/.agents/skills/` |
 | config | each `skills` path; `~/` expands, relative to the config |
 
-Recursive; a directory holding `SKILL.md` is a skill and is not descended into;
+A skill's `name` is lowercase ASCII letters, digits and `-` (64 at most, no
+leading, trailing or doubled hyphen); a skill whose name breaks that is skipped
+with a line, since `/skill:<name>` could never type it. Recursive up to 6
+directories deep; a directory holding `SKILL.md` is a skill and is not descended into;
 the first name wins; `.git`, `node_modules`, `target` and dot directories are
 skipped; at most 200 skills and 16 KB of catalogue. `allowed-tools` is parsed
 and shown, not enforced; `disable-model-invocation: true` keeps a skill out of

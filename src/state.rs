@@ -166,6 +166,7 @@ fn set_level(list: &mut Vec<(String, String)>, spec: &str, level: &str) {
 /// Read both defaults. A file that cannot be parsed yields a fresh start; the
 /// line that says why comes from `load_default_noted`, so the caller writes it
 /// where output belongs (the screen or stderr), never this module.
+#[cfg(test)]
 pub fn load_default() -> Defaults {
     load_default_noted().0
 }

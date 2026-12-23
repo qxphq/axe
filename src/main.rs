@@ -1033,12 +1033,6 @@ impl Session {
         let spec = self.spec();
         let defaults = self.defaults();
         self.thinking = level_of(&self.state, &defaults, &self.cfg_thinking, &spec);
-        self.thinking = level_of(
-            &self.state,
-            &state::load_default(),
-            &self.cfg_thinking,
-            &spec,
-        );
         self.refresh_shape();
         // An `agent` call that names neither follows the selection, and the
         // shape settles the level: the hand-over is after it, or a level the
@@ -1458,6 +1452,10 @@ impl Session {
             self.store = Some(Store::fresh(dir, &sid));
         }
         self.leave_session();
+        // A session begins read-only: the mode is set before the history is
+        // rebuilt, so its base note is the one in force and no second note
+        // records a flip the user never made.
+        self.mode = tools::Mode::Explore;
         self.messages.restart(self.mode, sandbox_note(), Vec::new());
         self.sid = sid;
         self.picks.clear();
@@ -1914,12 +1912,18 @@ impl Session {
     /// selection row and the transcript never disagree about the mode.
     fn toggle_explore(&mut self, console: &mut Console) {
         self.set_mode(self.mode.flip());
+        self.announce_mode(console);
+    }
+
+    /// Show the mode now in force: the box and the info row, the line, and the
+    /// MCP servers restarted under its rules.
+    fn announce_mode(&mut self, console: &mut Console) {
         console.explore(self.mode.explore());
         console.info(self.info());
         console.output(mode_line(self.mode));
-        // A running server cannot be narrowed or widened, so flipping the mode
-        // restarts them under the new rules. The tool names stay what they are.
-        // The row says so while it runs: a handshake can take seconds.
+        // A running server cannot be narrowed or widened, so a mode change
+        // restarts them under the new rules. The tool names stay what they
+        // are. The row says so while it runs: a handshake can take seconds.
         let restarting = mcp::configured();
         if let (true, Some(screen)) = (restarting, console.screen()) {
             screen.set_status("▣ Restarting MCP servers");
@@ -2508,6 +2512,7 @@ impl Session {
                 // Read before the reset: the screen is wiped at the boundary, so
                 // this line is the only record of what was just saved.
                 let saved = self.title().filter(|title| !title.trim().is_empty());
+                let was_plain = !self.mode.explore();
                 self.new_session(console.screen());
                 match saved {
                     Some(title) => console.output(&format!(
@@ -2516,12 +2521,11 @@ impl Session {
                     )),
                     None => console.output("◦ New session\n"),
                 }
-                // A session begins read-only: `/new` is where one begins, so
-                // the mode comes back with it. `toggle_explore` is the one
-                // path that announces the change, colors the box, restarts
-                // the servers and puts the note in the new history.
-                if !self.mode.explore() {
-                    self.toggle_explore(console);
+                // A session begins read-only, and `new_session` already wrote
+                // that note into its fresh history; the box, the info row and
+                // the MCP restart follow the mode the session is in now.
+                if was_plain {
+                    self.announce_mode(console);
                 }
                 Cmd::Continue
             }
@@ -4430,6 +4434,26 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// `/new` from normal mode writes the explore note once, in the new
+    /// history's base — not an "off" note followed by an "on" one.
+    #[test]
+    fn a_new_session_writes_one_explore_note() {
+        let mut session = bare_session();
+        session.set_mode(tools::Mode::Normal);
+        let mut console = Console::Stdout;
+        session.dispatch("/new", &mut console);
+        let notes: Vec<String> = session
+            .messages
+            .all()
+            .iter()
+            .filter_map(|m| m["content"].as_str().map(str::to_string))
+            .filter(|text| text.starts_with("explore mode"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("explore mode: on"), "{notes:?}");
+        assert!(session.mode.explore());
     }
 
     #[test]
