@@ -40,6 +40,18 @@ whether tmux's `set-clipboard` answers it or only the outer terminal would,
 and a selection past 100 KB is cut for the escape while the tools take it
 whole. The terminal's own scrollback is not the session's history.
 
+## REPL
+
+The live region at the bottom of the screen is the frame: a blank first row, the
+candidate list or a chooser's header and entries, a blank row, the queued lines
+with the row that hints at `↑`, a blank row, the wrapped prompt in its box (a
+row of it above the text and below; a terminal too short for that draws the
+typed row plain), a blank row, the status and info row, and a blank row. It is
+as tall as what it shows and no taller, giving up the list and queue first. The
+transcript above it is axe's own and is never the terminal's scrollback: a
+chooser closed without resuming joins it, and `/new` clears it. Keys, the
+chooser and completion are listed under `/help`.
+
 ## Modes
 
 Explore mode (`read-only`) is on by default (`explore_by_default`) and is a

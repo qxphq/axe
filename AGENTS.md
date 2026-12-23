@@ -124,9 +124,12 @@ invariants a change must not break.
     status, a blank row. It is as tall as what it shows and no taller —
     `ui::Frame::layout` takes the rows the prompt wrapped to (as many as the
     terminal can spare, and no more), the queued lines and the candidates —
-    and it gives up the list and the queue first, then crops the prompt's box,
-    and drops the status only when the blank first row, a prompt row and the
-    status cannot all stand. Its first row is blank whatever it draws, so
+    and it gives up the list and the queue first, drops the status to keep the
+    box's rows (the blank row above the status is part of the frame, never
+    spent on the prompt), crops the box only while a text row still fits
+    inside its borders, and draws the prompt as one plain row where even the
+    box cannot stand. One row above the frame is the transcript's from three
+    rows up. Its first row is blank whatever it draws, so
     nothing in the frame touches the transcript. A chooser is the one part the
     terminal sizes: its header and entries take the rows, and when it closes
     without resuming its rows join the transcript — except startup's chooser,

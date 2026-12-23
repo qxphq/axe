@@ -46,10 +46,6 @@ use crate::text::clip;
 /// Blank cells at each screen edge: nothing is written against the border.
 const PAD: u16 = 1;
 
-/// Rows of transcript a list may never take: the frame is at the bottom, but
-/// the conversation has to stay readable through it.
-const MIN_TRANSCRIPT: u16 = 3;
-
 /// The line the box is drawn around: a line above the text and a line below it,
 /// with a column of the same at each side.
 const PROMPT_EDGE: u16 = 1;
@@ -276,87 +272,154 @@ impl Frame {
     /// The frame for a screen this tall, its top row at zero: the shape, with
     /// `at` putting it where the screen has it.
     fn layout(height: u16, mode: Mode, shown: Shown) -> Frame {
-        // One row above the frame is the transcript's: a frame as tall as the
-        // screen has no room to say what it is answering. Such a frame is laid
-        // out again a row shorter, so its parts give way by the rules in `fit`.
-        let frame = Frame::fit(height, mode, shown);
-        if height > 2 && frame.height() >= height {
-            return Frame::fit(height - 1, mode, shown);
-        }
-        frame
+        Frame::fit(height, mode, shown)
     }
 
-    /// The frame for `height` rows, taking all of them if it asks for them.
+    /// The frame for `height` rows, taking all of them but the transcript's
+    /// when it asks to. One row above the frame is the transcript's from three
+    /// rows up; a shorter terminal has none to give.
     fn fit(height: u16, mode: Mode, shown: Shown) -> Frame {
         let height = height.max(1);
+        let budget = if height >= 3 { height - 1 } else { height };
         // The box is as tall as the prompt wrapped to: a line break the user
         // typed is a row they asked to see. One row is always there, and the
         // box takes a row above it and a row below.
         let prompt_rows = shown.prompt.max(1).saturating_add(2 * PROMPT_EDGE);
-        // A blank row, a row per waiting line, and the row that says Up takes
-        // them back. The queue gives way first, and what does not fit is the
-        // oldest.
-        let wanted = shown.queued.saturating_add(2);
-        let queued_rows = if shown.queued == 0 {
-            0
-        } else {
-            wanted.min(height.saturating_sub(prompt_rows.saturating_add(4)))
-        };
-        // Blank row, prompt, blank row, status row, blank row under it: the
-        // frame carries them whether or not it has anything to say.
-        let fixed = queued_rows.saturating_add(prompt_rows).saturating_add(4);
-        // The transcript keeps its own rows on a short terminal, whatever is
-        // asking for space.
-        let room = height.saturating_sub(fixed.saturating_add(1).saturating_add(MIN_TRANSCRIPT));
-        let list_rows = match mode {
-            Mode::Idle => shown.hints.min(MAX_HINTS as u16).min(room),
-            // A header, then entries: a chooser is worth at least two rows.
-            Mode::Choosing => (height / 3).clamp(2, 10).min(room),
-        };
-        // The blank row above the list or the queue is the same rule as the
-        // blank row above the prompt: with neither it is that row, and with
-        // either it is its own.
-        let lead = u16::from(list_rows > 0 || queued_rows > 0);
-        let wanted = fixed.saturating_add(lead).saturating_add(list_rows);
-        let rows = wanted.min(height);
-        let area = Rect::new(0, 0, 0, rows);
-        let list = Rect {
-            y: lead,
-            height: list_rows,
-            ..area
-        };
-        let queued = Rect {
-            y: lead + list_rows,
-            height: queued_rows,
-            ..area
-        };
-        // The blank row under the status is the frame's last, and the status is
-        // above it. Two rows cannot hold the blank first row and the status
-        // beside the prompt, so the status gives way first.
-        let status = if rows >= 4 {
-            Rect {
+        // A blank row, the box, a blank row, the status and its blank row.
+        let base = prompt_rows.saturating_add(4);
+        if budget >= base {
+            // What the box and the frame's own rows leave goes to the queue
+            // and then the list; the row above either is the same rule as
+            // the blank row above the prompt.
+            let mut extra = budget - base;
+            let mut lead = 0u16;
+            let mut queued_rows = 0u16;
+            if shown.queued > 0 && extra >= 1 {
+                let wanted = shown.queued.saturating_add(2);
+                let rows = wanted.min(extra - 1);
+                if rows >= 3 {
+                    lead = 1;
+                    queued_rows = rows;
+                    extra -= 1 + rows;
+                }
+            }
+            let mut list_rows = 0u16;
+            let (wanted, least) = match mode {
+                Mode::Idle => (shown.hints.min(MAX_HINTS as u16), 1),
+                // A header, then entries: a chooser needs two rows at least,
+                // and a one-row list would draw nothing at all.
+                Mode::Choosing => ((height / 3).clamp(2, 10), 2),
+            };
+            if wanted >= least && extra >= least + u16::from(lead == 0) {
+                let rows = wanted.min(extra - u16::from(lead == 0));
+                lead = 1;
+                list_rows = rows;
+            }
+            let rows = lead + list_rows + queued_rows + base;
+            let area = Rect::new(0, 0, 0, rows);
+            let list = Rect {
+                y: lead,
+                height: list_rows,
+                ..area
+            };
+            let queued = Rect {
+                y: lead + list_rows,
+                height: queued_rows,
+                ..area
+            };
+            let status = Rect {
                 y: rows.saturating_sub(2),
                 height: 1,
                 ..area
-            }
-        } else {
-            Rect {
-                y: rows.saturating_sub(1),
+            };
+            return Frame {
+                list,
+                queued,
+                prompt: Rect {
+                    y: lead + list_rows + queued_rows + 1,
+                    height: prompt_rows,
+                    ..area
+                },
+                status,
+            };
+        }
+        // Not enough for the full box and the frame's own rows. The status
+        // gives way first, so the box keeps its rows; a terminal that cannot
+        // even hold the box leaves the row above it to the transcript.
+        let bare = Rect {
+            y: 0,
+            height: 0,
+            ..Rect::new(0, 0, 0, 0)
+        };
+        if height >= prompt_rows + 2 {
+            let rows = prompt_rows + 1;
+            let area = Rect::new(0, 0, 0, rows);
+            return Frame {
+                list: bare,
+                queued: bare,
+                prompt: Rect {
+                    y: 1,
+                    height: prompt_rows,
+                    ..area
+                },
+                status: Rect {
+                    y: rows - 1,
+                    height: 0,
+                    ..area
+                },
+            };
+        }
+        // Still too tall for that: the prompt is cropped, as long as a text row
+        // fits inside its borders, and the blank row between the box and the
+        // status stays.
+        if budget >= 7 {
+            let prompt_height = prompt_rows.min(budget - 4).max(3);
+            let rows = prompt_height + 4;
+            let area = Rect::new(0, 0, 0, rows);
+            let bare = Rect {
+                y: 0,
                 height: 0,
                 ..area
-            }
-        };
-        let prompt_y = lead + list_rows + queued_rows + 1;
-        let prompt = Rect {
-            y: prompt_y,
-            height: prompt_rows.min(status.y.saturating_sub(prompt_y)).max(1),
-            ..area
-        };
+            };
+            return Frame {
+                list: bare,
+                queued: bare,
+                prompt: Rect {
+                    y: 1,
+                    height: prompt_height,
+                    ..area
+                },
+                status: Rect {
+                    y: rows - 2,
+                    height: 1,
+                    ..area
+                },
+            };
+        }
+        // Too short even for the box: one plain row of prompt text.
+        let rows = height.saturating_sub(1).max(1);
+        let area = Rect::new(0, 0, 0, rows);
         Frame {
-            list,
-            queued,
-            prompt,
-            status,
+            list: Rect {
+                y: 0,
+                height: 0,
+                ..area
+            },
+            queued: Rect {
+                y: 0,
+                height: 0,
+                ..area
+            },
+            prompt: Rect {
+                y: rows - 1,
+                height: 1,
+                ..area
+            },
+            status: Rect {
+                y: rows - 1,
+                height: 0,
+                ..area
+            },
         }
     }
 
@@ -432,14 +495,6 @@ impl Term {
             }
             #[cfg(test)]
             Term::Test(_) => {}
-        }
-    }
-
-    fn clear(&mut self) -> io::Result<()> {
-        match self {
-            Term::Real { term, .. } => term.clear(),
-            #[cfg(test)]
-            Term::Test(term) => term.clear(),
         }
     }
 
@@ -867,6 +922,12 @@ impl Screen {
         }
     }
 
+    /// Whether a chooser is open, drawn or not: a filter typed into it is
+    /// taken as a query, never as a message.
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub fn menu_selected(&self) -> usize {
         self.menu.as_ref().map(|menu| menu.selected).unwrap_or(0)
     }
@@ -889,7 +950,9 @@ impl Screen {
     /// A chooser is active only when the last draw had room for it. An open
     /// menu on a short screen must not eat Enter or the arrows.
     fn menu_active(&self) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.visible > 0)
+        // A chooser on a terminal too short to draw its rows is still a
+        // chooser: the keys that pick a row must go on working.
+        self.menu.is_some()
     }
 
     /// Keep the selected row inside the visible window.
@@ -1087,6 +1150,15 @@ impl Screen {
         line
     }
 
+    /// Take the prompt for a chooser's filter, leaving no block and no history
+    /// step: a query is not a message. The status and alert go with it.
+    pub fn take_query(&mut self) -> String {
+        let line = self.take();
+        self.status.clear();
+        self.alert = None;
+        line
+    }
+
     /// A user line from somewhere else: the resumed transcript, or one the turn
     /// took mid-way. It is complete already, so the same layout as a committed
     /// line, without a buffer.
@@ -1243,6 +1315,13 @@ impl Screen {
         while lines.last().is_some_and(|(line, _)| blank(line)) {
             lines.pop();
         }
+        // A block never begins with a blank row either: the separator below
+        // would be a second one.
+        let lead = lines
+            .iter()
+            .position(|(line, _)| !blank(line))
+            .unwrap_or(lines.len());
+        lines.drain(..lead);
         if lines.is_empty() {
             return;
         }
@@ -1443,7 +1522,8 @@ impl Screen {
         self.status.clear();
         self.alert = None;
         self.queued.clear();
-        let _ = self.term.clear();
+        // No `term.clear()`: clearing the log and marking dirty makes the next
+        // repaint blank the old frame inside its synchronized update.
     }
 
     pub fn draw(&mut self) -> io::Result<()> {
@@ -1503,6 +1583,7 @@ impl Screen {
         if let Some(menu) = &mut self.menu {
             menu.visible = entries;
         }
+        let choosing = self.menu.is_some();
         let menu = self.menu.as_ref().filter(|_| entries > 0).map(|menu| {
             let start = menu.scroll;
             let end = (start + entries).min(menu.rows.len());
@@ -1516,9 +1597,11 @@ impl Screen {
         // The candidates take the list rows while nothing is being chosen, the
         // window following the selection. They sit above the prompt, bottom row
         // first, so the next candidate is always the one nearest what is typed.
-        let (hints, at) = match menu {
-            Some(_) => (Vec::new(), 0),
-            None => self.hint_rows(),
+        // A chooser that could not be drawn still suppresses them.
+        let (hints, at) = if choosing {
+            (Vec::new(), 0)
+        } else {
+            self.hint_rows()
         };
         let total_hints = hints.len();
         let fit = total_hints.min(layout.list.height as usize);
@@ -1653,22 +1736,32 @@ impl Screen {
                 );
             }
             // The box is the prompt's cyan, and the caution's yellow while
-            // explore mode takes the tools away.
-            let outline = Outline::default()
-                .borders(Borders::ALL)
-                .border_set(symbols::border::PLAIN)
-                .border_style(if self.explore { CAUTION } else { PROMPT_STYLE });
+            // explore mode takes the tools away. A terminal too short for a
+            // box's border rows around its text gets the text plain instead.
             let field = part(layout.prompt);
-            frame.render_widget(
-                Paragraph::new(prompt_lines).block(outline),
-                Rect {
-                    y: prompt_top,
-                    height: box_height,
-                    ..field
-                }
-                .intersection(field)
-                .intersection(screen),
-            );
+            let boxed = layout.prompt.height >= 3;
+            if boxed {
+                let outline = Outline::default()
+                    .borders(Borders::ALL)
+                    .border_set(symbols::border::PLAIN)
+                    .border_style(if self.explore { CAUTION } else { PROMPT_STYLE });
+                frame.render_widget(
+                    Paragraph::new(prompt_lines).block(outline),
+                    Rect {
+                        y: prompt_top,
+                        height: box_height,
+                        ..field
+                    }
+                    .intersection(field)
+                    .intersection(screen),
+                );
+            } else {
+                let text: Vec<Line<'static>> = visible
+                    .iter()
+                    .map(|row| Line::raw(format!("{pad}{row}")))
+                    .collect();
+                frame.render_widget(Paragraph::new(text), field.intersection(screen));
+            }
             // One row per waiting line, oldest first, under the blank row that
             // keeps the stack off the transcript; the hint under them says what
             // takes them back.
@@ -1681,7 +1774,9 @@ impl Screen {
                     line(layout.queued.y + 1 + i as u16),
                 );
             }
-            if !queued.is_empty() {
+            // A queue squeezed to no rows is not drawn at all: a hint written
+            // at its top row would land on the transcript above the frame.
+            if !queued.is_empty() && layout.queued.height > 0 {
                 frame.render_widget(
                     Paragraph::new(Line::styled(RECALL_HINT, DIM)),
                     line(layout.queued.bottom().saturating_sub(1)),
@@ -1707,14 +1802,25 @@ impl Screen {
                 }
                 None => {}
             }
-            let bottom = (prompt_top + box_height)
-                .saturating_sub(1)
-                .min(screen.bottom().saturating_sub(1));
-            let row = (prompt_top + PROMPT_EDGE + crow - first as u16).min(bottom);
-            cursor = Position::new(
-                screen.x + margin + PROMPT_EDGE + pad.len() as u16 + ccol,
-                row,
-            );
+            cursor = if boxed {
+                let bottom = (prompt_top + box_height)
+                    .saturating_sub(1)
+                    .min(screen.bottom().saturating_sub(1));
+                let row = (prompt_top + PROMPT_EDGE + crow - first as u16).min(bottom);
+                Position::new(
+                    screen.x + margin + PROMPT_EDGE + pad.len() as u16 + ccol,
+                    row,
+                )
+            } else {
+                let bottom = layout
+                    .prompt
+                    .y
+                    .saturating_add(1)
+                    .min(height)
+                    .saturating_sub(1);
+                let row = (layout.prompt.y + crow - first as u16).min(bottom);
+                Position::new(screen.x + margin + pad.len() as u16 + ccol, row)
+            };
             frame.set_cursor_position(cursor);
         })?;
         self.dirty = false;
@@ -3071,7 +3177,7 @@ mod tests {
     #[test]
     fn a_short_frame_keeps_its_parts_apart_and_its_first_row_blank() {
         // The queue alone still gets the frame's blank first row.
-        let mut screen = Screen::test_screen(40, 9);
+        let mut screen = Screen::test_screen(40, 12);
         screen.set_queued(&["one".to_string()]);
         screen.draw().unwrap();
         let frame = screen.frame();
@@ -3090,11 +3196,11 @@ mod tests {
             screen.insert_text("abc");
             screen.draw().unwrap();
             let frame = screen.frame();
-            // A row above the frame is the transcript's from three rows up,
-            // so the status needs five.
+            // The status needs the full box and the frame's own rows: a
+            // shorter terminal gives the status up to keep the box's text.
             assert_eq!(
                 frame.status.height > 0,
-                height >= 5,
+                height >= 8,
                 "height {height}: status {:?}",
                 frame.status
             );
@@ -3124,6 +3230,110 @@ mod tests {
                 "height {height}: {row:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_squeezed_queue_paints_nothing_on_the_transcript() {
+        let mut screen = Screen::test_screen(60, 12);
+        screen.output("above\n");
+        screen.insert_text("a\nb\nc\nd\ne");
+        screen.set_queued(&["waiting".to_string()]);
+        screen.draw().unwrap();
+        let row = |screen: &Screen, y: u16| -> String {
+            (0..60)
+                .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+                .collect()
+        };
+        assert!(row(&screen, 0).contains("above"), "{:?}", row(&screen, 0));
+        assert!(!row(&screen, 0).contains("↑ to edit"));
+        let frame = screen.frame();
+        assert!(
+            frame.prompt.y + frame.prompt.height < frame.status.y,
+            "the blank row between the box and the status is gone: {:?} {:?}",
+            frame.prompt,
+            frame.status
+        );
+    }
+
+    #[test]
+    fn a_short_terminal_draws_the_prompt_plain_when_the_box_cannot_fit() {
+        // Three rows: no room for a border row above and below the text, so
+        // the prompt is one plain row carrying what was typed.
+        let mut screen = Screen::test_screen(40, 3);
+        screen.insert_text("abc");
+        screen.draw().unwrap();
+        let frame = screen.frame();
+        assert_eq!(frame.prompt.height, 1);
+        let text: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("abc"), "{text}");
+        assert!(!text.contains('┌'), "{text}");
+
+        // Six rows: the status gives way and the box keeps its three rows.
+        let mut screen = Screen::test_screen(40, 6);
+        screen.insert_text("abc");
+        screen.draw().unwrap();
+        let frame = screen.frame();
+        assert_eq!(frame.prompt.height, 3);
+        assert_eq!(frame.status.height, 0);
+        let text: String = screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("abc"), "{text}");
+    }
+
+    #[test]
+    fn a_chooser_takes_its_filter_without_committing_it() {
+        let mut screen = Screen::test_screen(40, 12);
+        screen.set_menu("Pick", vec!["one".into()], false);
+        screen.insert_text("deep");
+        let query = screen.take_query();
+        assert_eq!(query, "deep");
+        assert!(screen.rows.is_empty(), "a query leaves no transcript block");
+        assert!(screen.recall.history.is_empty(), "nor a history step");
+        assert!(screen.ed.buf.is_empty());
+        // A chooser too short to draw its rows is still a chooser: the keys
+        // that pick a row must work, and no candidate hint takes its place.
+        let mut screen = Screen::test_screen(40, 8);
+        screen.set_menu("Pick", vec!["one".into()], false);
+        screen.draw().unwrap();
+        assert!(screen.menu_active());
+        let frame = screen.frame();
+        assert_eq!(frame.list.height, 0);
+    }
+
+    #[test]
+    fn a_block_starting_with_a_blank_row_still_gets_one_blank() {
+        let mut screen = Screen::test_screen(40, 12);
+        screen.output("first\n");
+        screen.output("\nhi\n");
+        screen.draw().unwrap();
+        let rows: Vec<String> = screen
+            .test_buffer()
+            .content
+            .chunks(40)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let top = screen.frame_top() as usize;
+        let last = rows[..top]
+            .iter()
+            .rposition(|row| !row.trim().is_empty())
+            .unwrap();
+        assert!(rows[last].contains("hi"), "{:?}", rows[..top].to_vec());
+        // The row above the block is the one blank separator, not two.
+        assert!(rows[last - 1].trim().is_empty());
+        assert!(
+            !rows[last - 2].trim().is_empty(),
+            "{:?}",
+            rows[..top].to_vec()
+        );
     }
 
     #[test]
@@ -3233,7 +3443,7 @@ mod tests {
 
     #[test]
     fn live_region_renders_prompt_status_info_and_queue() {
-        let mut screen = Screen::test_screen(40, 11);
+        let mut screen = Screen::test_screen(40, 12);
         screen.ed.buf = "hi".into();
         screen.ed.cursor = 2;
         screen.set_status("Thinking…");
@@ -3308,8 +3518,9 @@ mod tests {
 
     #[test]
     fn a_queue_taller_than_the_screen_keeps_the_newest_lines_and_the_hint() {
-        // Eleven rows: one is the transcript's, and the frame takes the rest.
-        let mut screen = Screen::test_screen(40, 11);
+        // Twelve rows: one is the transcript's, the status keeps its three,
+        // and the queue takes the rest.
+        let mut screen = Screen::test_screen(40, 12);
         let lines: Vec<String> = (1..=6).map(|n| format!("m{n}")).collect();
         screen.set_queued(&lines);
         screen.draw().unwrap();
@@ -3571,8 +3782,8 @@ mod tests {
         // its window are the scrollback's, and the cursor's line is the last.
         let frame = screen.frame();
         assert_eq!(
-            frame.prompt.height, 6,
-            "a row above the frame is the transcript's"
+            frame.prompt.height, 5,
+            "the status and its blank row take a row from the box"
         );
         let row = |screen: &Screen, y: u16| -> String {
             let at = y as usize * 40;
@@ -3581,12 +3792,12 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect()
         };
-        // Ten lines and the empty row after the last break, four of them
-        // shown: l8 to l10 and the line being typed.
-        assert!(row(&screen, frame.prompt.y + 1).contains("l8"));
-        assert!(row(&screen, frame.prompt.y + 4).trim_end().ends_with('│'));
+        // Ten lines and the empty row after the last break, three of them
+        // shown: l9, l10 and the line being typed.
+        assert!(row(&screen, frame.prompt.y + 1).contains("l9"));
+        assert!(row(&screen, frame.prompt.y + 3).trim_end().ends_with('│'));
         let cursor = screen.term.cursor();
-        assert_eq!(cursor.y, frame.prompt.y + 4);
+        assert_eq!(cursor.y, frame.prompt.y + 3);
     }
 
     #[test]
@@ -4538,7 +4749,7 @@ mod tests {
 
     #[test]
     fn short_terminal_lists_fewer_candidates() {
-        let mut screen = Screen::test_screen(20, 14);
+        let mut screen = Screen::test_screen(20, 11);
         set_commands(
             &mut screen,
             vec![
@@ -4558,13 +4769,12 @@ mod tests {
             .chunks(20)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect();
-        // A short terminal keeps rows for the transcript: the list is capped,
-        // and the candidates past it wait for the selection to walk down. The
-        // last visible row says so.
-        assert_eq!(layout.list.height, 3);
+        // A short terminal keeps rows for the transcript and the box: the list
+        // is capped, and the candidates past it wait for the selection to walk
+        // down. The last visible row says so.
+        assert_eq!(layout.list.height, 2);
         assert_eq!(rows[layout.list.y as usize].trim_end(), "   /c1");
-        assert_eq!(rows[layout.list.y as usize + 1].trim_end(), "   /c2");
-        assert_eq!(rows[layout.list.y as usize + 2].trim_end(), " ↓ /c3");
+        assert_eq!(rows[layout.list.y as usize + 1].trim_end(), " ↓ /c2");
         // One blank row, then the prompt: the row above it is the prompt's own
         // and the list does not take it back.
         assert_eq!(rows[layout.prompt.y as usize - 1].trim_end(), "");

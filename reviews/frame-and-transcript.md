@@ -6,10 +6,10 @@ sequence of writes, resizes, chooser entries and mode changes the cursor is
 where the next block belongs.**
 
 Read first: `AGENTS.md` principles 12–14; INTERNAL.md "REPL" (the box, the frame,
-the status row, the chooser, the startup list) and "REPL" keys. Then `ui.rs`
-(`Frame`, `Frame::layout`, `Shown`, `Screen::draw`, `bottom`, `settle`,
-`write`, `flush`, `invalidate`, `repaint`, `clear_menu`, `reset`,
-`prompt_layout`, `wrap`, `separated`), `repl.rs` (`readline`, `pump`,
+the status row, the chooser, the startup list). Then `ui.rs`
+(`Frame`, `Frame::fit`, `Frame::layout`, `Shown`, `Screen::draw`,
+`write_rows`, `flush`, `invalidate`, `repaint`, `clear_menu`, `reset`,
+`prompt_layout`, `wrap`, `separated`, `Held`), `repl.rs` (`readline`, `pump`,
 `choose`, `show_queue`), and `main.rs` (`replay`, `new_session`, the sinks).
 
 Verify with depth — build the row arithmetic for each state, do not skim:
@@ -30,26 +30,22 @@ Verify with depth — build the row arithmetic for each state, do not skim:
 - The first row: it is blank whatever the frame draws, so nothing touches the
   block above. Check a full-screen chooser, a frame with no list, and a frame
   that changes height while the transcript above it is under the cursor.
-- `slack`: after a frame shrinks, the blank rows it left above are counted and
-  the next block fills them from the top. Walk a sequence: a 3-line queue
-  shrinks to 0, then a tool call writes a block; a chooser closes without
-  resuming and commits its rows; a resize arrives between two blocks. The next
-  block must sit under the block before it, never under a gap, and no row may
-  be lost or duplicated.
-- Resize and reflow: a resize invalidates first, repaints the area under the
-  cursor even when no state changed, settles the frame back on the bottom, and
-  drops `slack` because no row above is known blank — except a narrowing the
-  cursor proves the terminal rewrapped, whose old rows are measured, blanked
-  and kept as `slack`; a narrowing that also changed the height is trusted
-  only after a width-only one confirmed it. Each paint is one write inside a
-  synchronized update (`ui::Held`, `Term::reshape`): check no path flushes an
-  erased frame before its redraw. Check a resize during a
-  streaming turn, during a chooser, while the prompt is taller than the new
-  screen, and when the terminal reports its old size for one event. Check the
-  `@resize:COLSxROWS` harness path under tmux (measured branch) and
-  `--term pyte` (truncating fallback).
-- One writer: only `Screen::write` and `Screen::settle` write rows above the
-  frame; every setter and transcript writer marks dirty; `repaint` paints only
+- Shrinking frame: the transcript is bottom-aligned in its viewport above the
+  frame, so a frame that shrinks gives rows back to the transcript and the next
+  block sits under the block before it, never under a gap. Walk a sequence: a
+  3-line queue shrinks to 0, then a tool call writes a block; a chooser closes
+  without resuming and commits its rows; a resize arrives between two blocks.
+  No row may be lost or duplicated.
+- Resize and reflow: a resize invalidates first and repaints at the new size,
+  the frame is laid out again at the new height and the transcript is rewrapped
+  at the new width, dropping a drag selection. Each paint is one write inside
+  a synchronized update (`ui::Held`): check no path flushes an erased frame
+  before its redraw. Check a resize during a streaming turn, during a chooser,
+  while the prompt is taller than the new screen, and when the terminal reports
+  its old size for one event. Check the `@resize:COLSxROWS` harness path under
+  tmux and `--term pyte`.
+- One writer: only `Screen::write_rows` (through `write`, `output`, `error`,
+  `fail_open`, `clear_menu`, `reset`, `splash`) writes transcript rows; every setter and transcript writer marks dirty; `repaint` paints only
   when dirty. Check a state change that forgets to mark dirty, a repaint that
   redraws everything anyway, and a work item finishing off the UI thread that
   strands a row. A `notify` escape goes out through `repaint`, after the frame
@@ -64,8 +60,9 @@ Verify with depth — build the row arithmetic for each state, do not skim:
   notices use their own glyphs, and a resumed session replays the same blocks
   without the system prompt or mode notes. Check `/new` wiping the screen and
   scrollback, and `/compact` printing its summary once under the notice.
-- Choosers: rows are committed to scrollback when the chooser closes without
-  resuming; startup's chooser vanishes on the first typed key; `/sessions`
+- Choosers: rows join the transcript when the chooser closes without
+  resuming, and a filter typed into one is a query, not a message; startup's
+  chooser vanishes on the first typed key; `/sessions`
   filters; `/model` and `/thinking` narrow and wrap. Check the selected row
   after filtering, an empty list, Esc, Enter on an empty filter, and a list
   that shrinks below the selection.

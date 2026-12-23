@@ -165,7 +165,10 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     }
     let sid = session_id();
     let asks = asking(&cfg.providers, &sid)?;
-    let global = state::load_default();
+    let (global, broken_default) = state::load_default_noted();
+    if let Some(line) = broken_default {
+        warn(&mut log, &line);
+    }
     // The directory's own choice wins, then the state root's default, then the
     // config's `model`, which is the seed for a machine that has picked none.
     // `-m` is above them all: an `agent` call hands its child the model this
