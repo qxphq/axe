@@ -337,8 +337,10 @@ invariants a change must not break.
   and the two directories explore mode may write: the session's scratch and the
   project's plan. The write-only ruleset an MCP server gets is built here too.
 - `signals.rs` — the other `unsafe`: SIGINT, SIGTERM and SIGHUP write one byte
-  to a self-pipe, and the thread it wakes runs the exit chain and dies with
-  `128 + signal`, because a signal does not unwind.
+  to a self-pipe, and the thread it wakes records the signal; the main loop
+  acts on it (terminal back, exit chain, `128 + signal`), and a main loop that
+  cannot within a moment is left by a hard `_exit`, because a signal does not
+  unwind.
 - `mcp.rs` — MCP servers: the two config files and their merge, the project
   file's approval record, both transports (a process with its reader thread, or
   streamable HTTP with session ids and SSE), the headers a remote request
@@ -452,7 +454,8 @@ invariants a change must not break.
   session's `bg` tasks are killed and forgotten (`tools::end_session`), their
   undelivered notes dropped, and the title request in flight cancelled, so
   nothing a session started outlives it or talks into the next one. The exit
-  chain — MCP servers, then task groups, then the scratch — is `main::reap`,
+  chain — MCP servers, then child groups (tasks and a foreground `bash`
+  child), then the scratch — is `main::reap`,
   run once however the process ends, so a signal that lands while the session
   is already ending does not signal a group id the system recycled.
 - The model reads the line as it was committed: `parse_command` matches the

@@ -265,6 +265,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         one: options.prompt.clone(),
         state,
         no_session: options.no_session,
+        ended: false,
         providers,
         provider,
         model,
@@ -798,6 +799,7 @@ fn gather(
     let (mut order, mut providers): (Vec<usize>, Vec<Provider>) = (Vec::new(), Vec::new());
     let mut deadline: Option<Instant> = None;
     loop {
+        crate::signals::exit_if_requested();
         if joining.waiting.is_empty() || settled(&providers, picks) {
             break;
         }
@@ -1142,7 +1144,30 @@ fn settle(
         };
         screen.set_status(&format!("▣ Checking {name}"));
         screen.repaint();
-        let checked = connect(&pc, sid);
+        // The check is a provider request with a ten-second bound: the prompt
+        // stays live and keys are folded into a line while it runs, never a
+        // frozen screen.
+        let cancel = crate::http::Cancel::new();
+        let mut ended = false;
+        let (checked, line) = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| connect(&pc, sid));
+            let (joined, line) = crate::repl::pump(
+                screen,
+                rx,
+                &cancel,
+                handle,
+                &mut crate::repl::Shown::default(),
+                &mut ended,
+            );
+            (
+                joined.unwrap_or_else(|| Err("the check panicked".into())),
+                line,
+            )
+        });
+        if let Some(line) = line {
+            // A line typed while the check ran is not lost.
+            screen.insert_text(&line);
+        }
         screen.set_status("");
         let provider = match checked {
             Ok(provider) => {

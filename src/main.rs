@@ -49,7 +49,7 @@ use render::{
     plain_text, shell_echo, shell_line, shell_rows, Row,
 };
 use repl::{
-    choose, narrow, pump, readline, recall_lines, show_queue, spawn_input, take_back, Event, Input,
+    choose, narrow, pump, readline, recall_lines, show_queue, spawn_keys, take_back, Event, Input,
     Pending, Shown,
 };
 use sessions::COMPACT_NOTE;
@@ -228,11 +228,7 @@ fn main() {
     // A signal ends the process without unwinding, so the cleanup below is
     // the signal thread's too: the terminal goes back first, or the shell
     // that follows a raw one is unusable.
-    signals::install(|sig| {
-        ui::restore_terminal();
-        reap();
-        std::process::exit(128 + sig);
-    });
+    signals::install();
     let start = asked.start();
     let result = startup::run(start, options);
     reap();
@@ -250,7 +246,7 @@ fn main() {
 /// creates outside the terminal, and a static's `Drop` never runs. It runs
 /// once: a signal that arrives while the session is already ending must not
 /// signal a group id the system has recycled.
-fn reap() {
+pub(crate) fn reap() {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::SeqCst) {
         return;
@@ -391,6 +387,8 @@ struct Session {
     /// `--no-session`: nothing is written under the state tree, so a
     /// selection or a prompt line is kept in memory only.
     no_session: bool,
+    /// Ctrl-D or the end of input met work running: the session ends after it.
+    ended: bool,
     providers: Vec<Provider>,
     provider: usize,
     model: String,
@@ -744,7 +742,8 @@ impl Session {
         screen.set_history(state::read_history(&self.state.cwd));
         screen.set_completer(complete::paths);
         let (tx, rx) = mpsc::channel();
-        let input = spawn_input(tx.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (input, keys) = spawn_keys(tx.clone(), stop.clone());
         // A start that just wrote the config has picked no model: the first
         // thing asked is which, and it becomes the default for every directory.
         if self.setup {
@@ -773,9 +772,12 @@ impl Session {
         // this loop and not only where they are parsed.
         let mut pending: VecDeque<String> = VecDeque::new();
         loop {
-            self.poll_naming(Some(&mut screen));
-            self.poll_joining(Some(&mut screen));
-            self.refresh_menu(&menu);
+            crate::signals::exit_if_requested();
+            let mut changed = self.poll_naming(Some(&mut screen));
+            changed |= self.poll_joining(Some(&mut screen));
+            if changed {
+                self.refresh_menu(&menu);
+            }
             let (line, was_queued, note) = match pending.pop_front() {
                 Some(line) => (line, true, false),
                 // A line a finished turn handed back is still the user's; the
@@ -787,9 +789,11 @@ impl Session {
                     // The title request lands while this loop blocks on keys:
                     // the idle tick applies it and repaints the row.
                     let mut idle = |screen: &mut ui::Screen| {
-                        self.poll_naming(Some(screen));
-                        self.poll_joining(Some(screen));
-                        self.refresh_menu(&menu);
+                        let mut changed = self.poll_naming(Some(screen));
+                        changed |= self.poll_joining(Some(screen));
+                        if changed {
+                            self.refresh_menu(&menu);
+                        }
                     };
                     match readline(&mut screen, &rx, &mut idle) {
                         Some(Input::Line(line)) => {
@@ -865,9 +869,16 @@ impl Session {
                 })),
             }
             self.flush_warnings(Some(&mut screen));
+            // Ctrl-D met work running: the work is over, and so is the session.
+            if self.ended {
+                break;
+            }
         }
         self.finalize_session();
         self.flush_warnings(Some(&mut screen));
+        // The key thread must not eat the shell's keys after the screen goes.
+        stop.store(true, Ordering::SeqCst);
+        let _ = keys.join();
         screen.close();
         Ok(())
     }
@@ -896,6 +907,7 @@ impl Session {
         // question — a command, a `!cmd`, a blank line no one can see.
         let mut opening = true;
         while let Some(line) = ui::cooked_line() {
+            crate::signals::exit_if_requested();
             self.poll_joining(None);
             let cmd = match line.trim() {
                 "" => Cmd::Continue,
@@ -1495,9 +1507,9 @@ impl Session {
 
     /// Apply a finished background title, if one is ready. A title is metadata;
     /// waiting for the next key is enough and never blocks the prompt.
-    fn poll_naming(&mut self, mut screen: Option<&mut ui::Screen>) {
+    fn poll_naming(&mut self, mut screen: Option<&mut ui::Screen>) -> bool {
         let Some(received) = self.naming.as_ref().map(|naming| naming.rx.try_recv()) else {
-            return;
+            return false;
         };
         match received {
             Ok(Some((title, summary))) => {
@@ -1513,23 +1525,28 @@ impl Session {
                     screen.set_info(self.info());
                 }
                 self.flush_warnings(screen);
+                true
             }
-            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => self.naming = None,
-            Err(mpsc::TryRecvError::Empty) => {}
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                self.naming = None;
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
         }
     }
 
     /// Take the providers that answered after the start: one that has models
     /// joins `/model`, one that failed says why, each as one line where the
     /// transcript is now.
-    fn poll_joining(&mut self, mut screen: Option<&mut ui::Screen>) {
+    fn poll_joining(&mut self, mut screen: Option<&mut ui::Screen>) -> bool {
         let Some(joining) = self.joining.as_mut() else {
-            return;
+            return false;
         };
         let landed = joining.take();
         if joining.done() {
             self.joining = None;
         }
+        let changed = !landed.is_empty();
         for (name, result) in landed {
             match result {
                 Ok(provider) => {
@@ -1547,6 +1564,7 @@ impl Session {
                 }
             }
         }
+        changed
     }
 
     /// `/sessions`: a chooser over this directory's sessions. Typing becomes a
@@ -1986,15 +2004,17 @@ impl Session {
         let args = json!({ "command": command }).to_string();
         let mut queued: Option<String> = None;
         let mut shown = self.shown();
+        let mut ended = false;
         let result = thread::scope(|scope| {
             // `!cmd` is the user's own shell: explore mode does not confine
             // it, so the mode here is only about which tool set is offered.
             let handle =
                 scope.spawn(|| tools::execute("bash", &args, &cancel, tools::Mode::Normal));
-            let (joined, line) = pump(screen, rx, &cancel, handle, &mut shown);
+            let (joined, line) = pump(screen, rx, &cancel, handle, &mut shown, &mut ended);
             queued = line;
             joined.unwrap_or_else(|| "error: shell thread panicked".into())
         });
+        self.ended |= ended;
         screen.set_status("");
         screen.set_alert(None);
         let command_rows: Vec<Row> = shell_rows(command, Some(false));
@@ -2075,6 +2095,7 @@ impl Session {
         let shape = self.shape.clone();
         let mut queued = None;
         let mut shown = self.shown();
+        let mut ended = false;
         let result = match console {
             Console::Screen { screen, rx } => {
                 screen.set_status("▣ Compacting");
@@ -2090,7 +2111,7 @@ impl Session {
                             &cancel,
                         )
                     });
-                    let (joined, line) = pump(screen, rx, &cancel, handle, &mut shown);
+                    let (joined, line) = pump(screen, rx, &cancel, handle, &mut shown, &mut ended);
                     queued = line;
                     joined.unwrap_or_else(|| Err("compaction thread panicked".into()))
                 });
@@ -2160,6 +2181,7 @@ impl Session {
             )),
             Err(e) => console.error(&e),
         }
+        self.ended |= ended;
         if let Some(screen) = console.screen() {
             screen.repaint();
         }
@@ -2280,6 +2302,9 @@ impl Session {
             });
 
             loop {
+                // A signal is acted on here, on the thread that owns the
+                // terminal, and not on the signal thread.
+                crate::signals::exit_if_requested();
                 // Block for the first event, then take everything already
                 // queued before drawing once: a repaint per token is a waste.
                 let first = match rx.recv_timeout(Duration::from_millis(50)) {
@@ -2332,6 +2357,7 @@ impl Session {
         if let Some(mode) = held.applied {
             self.mode = mode;
         }
+        self.ended |= held.ended;
         self.count(used);
         screen.set_info(self.info());
 
@@ -2426,10 +2452,10 @@ impl Session {
             messages: &mut self.messages,
             store: self.store.as_mut(),
         };
-        let used = turn::run_turn(&turn, &mut live, sink)?;
+        let ended = turn::run_turn(&turn, &mut live, sink)?;
         // A piped run has no row to show it, but its compaction trigger reads
         // the same count an interactive one does.
-        self.count(used);
+        self.count(ended.measured);
         Ok(())
     }
 
@@ -2675,6 +2701,9 @@ struct Held {
     armed: bool,
     /// Whether the turn was actually stopped, for the line that says so.
     interrupted: bool,
+    /// Ctrl-D (or the end of input) met the turn: the work stops and the
+    /// session ends rather than returning to the prompt.
+    ended: bool,
     /// The error that ended the turn, for the notification that reports it.
     failed: Option<String>,
     /// Lines the turn took into its history. The prompt was not there to commit
@@ -2758,8 +2787,13 @@ impl Held {
                 self.failed = Some(e);
                 return true;
             }
-            Event::Done(Ok(usage)) => {
-                *used = usage;
+            Event::Done(Ok(ended)) => {
+                *used = ended.measured;
+                // A cancel behind a turn that had already finished is no
+                // interrupt: the whole answer is on screen.
+                if !ended.stopped {
+                    self.interrupted = false;
+                }
                 let tail = std::mem::take(&mut self.thought);
                 screen.thought(&tail);
                 // The last block has no ending line of its own.
@@ -2768,11 +2802,13 @@ impl Held {
                 return true;
             }
             Event::Eof => {
-                // Nothing more can arrive: the stream stops here, and a cut
-                // reply must not read like a finished one.
+                // The input is over: the turn stops, and so does the session
+                // once it has. The drain keeps going — the turn still owes its
+                // `User` and `Done` events, and a line it already took into the
+                // history must never go back to the REPL as unsent.
                 self.interrupted = true;
+                self.ended = true;
                 cancel.cancel();
-                return true;
             }
         }
         false
@@ -2806,11 +2842,11 @@ impl Held {
         }
         match screen.apply_key(key) {
             ui::Action::Eof => {
-                // End of input stops the turn it meets, and says so: the reply
-                // it cuts is partial.
+                // Ctrl-D ends input everywhere: it stops the turn it meets and
+                // the session ends when the turn has.
                 self.interrupted = true;
+                self.ended = true;
                 cancel.cancel();
-                return true;
             }
             ui::Action::Submit => self.submit(screen, queue),
             // Up: the waiting lines come back to the prompt, above what was
@@ -3870,6 +3906,7 @@ mod tests {
             one: None,
             state: state::State::default(),
             no_session: false,
+            ended: false,
             providers: vec![test_provider()],
             provider: 0,
             model: "m".into(),
@@ -5144,7 +5181,7 @@ mod tests {
         thread::scope(|scope| {
             let handle = scope.spawn(|| 1u32);
             let mut shown = Shown::default();
-            let (joined, queued) = pump(&mut screen, &rx, &cancel, handle, &mut shown);
+            let (joined, queued) = pump(&mut screen, &rx, &cancel, handle, &mut shown, &mut false);
             assert_eq!(joined, Some(1));
             assert!(queued.is_none());
             assert!(!shown.explore);
@@ -5161,7 +5198,14 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
         thread::scope(|scope| {
             let handle = scope.spawn(|| 1u32);
-            pump(&mut screen, &rx, &cancel, handle, &mut Shown::default());
+            pump(
+                &mut screen,
+                &rx,
+                &cancel,
+                handle,
+                &mut Shown::default(),
+                &mut false,
+            );
         });
         assert!(!cancel.cancelled(), "the typing withdrew the offer");
         drop(tx);
@@ -5174,7 +5218,14 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
         thread::scope(|scope| {
             let handle = scope.spawn(|| 1u32);
-            pump(&mut screen, &rx, &cancel, handle, &mut Shown::default());
+            pump(
+                &mut screen,
+                &rx,
+                &cancel,
+                handle,
+                &mut Shown::default(),
+                &mut false,
+            );
         });
         assert!(cancel.cancelled());
         drop(tx);
@@ -5188,13 +5239,13 @@ mod tests {
         let mut shown = Shown::default();
         thread::scope(|scope| {
             let handle = scope.spawn(|| 1u32);
-            pump(&mut screen, &rx, &cancel, handle, &mut shown);
+            pump(&mut screen, &rx, &cancel, handle, &mut shown, &mut false);
         });
         assert!(shown.explore, "the mode switch is not dropped");
         tx.send(down(KeyCode::BackTab)).unwrap();
         thread::scope(|scope| {
             let handle = scope.spawn(|| 1u32);
-            pump(&mut screen, &rx, &cancel, handle, &mut shown);
+            pump(&mut screen, &rx, &cancel, handle, &mut shown, &mut false);
         });
         assert!(!shown.explore, "two presses are no switch");
         drop(tx);
@@ -5259,9 +5310,52 @@ mod tests {
         let mut held = Held::default();
         let mut used = None;
         let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
-        assert!(held.event(Event::Key(key), &mut screen, &queue, &cancel, &mut used));
+        assert!(
+            !held.event(Event::Key(key), &mut screen, &queue, &cancel, &mut used),
+            "the turn still owes its events"
+        );
         assert!(cancel.cancelled(), "the running request is stopped");
         assert!(held.interrupted, "and the cut reply is announced");
+        assert!(held.ended, "Ctrl-D ends input, so the session ends after");
+        // A line the turn had already taken into its history stays taken.
+        held.queued.push(Pending {
+            line: "hello".into(),
+            turn: true,
+        });
+        assert!(!held.event(
+            Event::User("hello".into()),
+            &mut screen,
+            &queue,
+            &cancel,
+            &mut used
+        ));
+        assert!(held.queued.is_empty(), "the read line is not handed back");
+    }
+
+    /// Two Esc presses behind a turn that had already finished: the whole
+    /// answer is on screen, so no "partial reply" line and no lost notice.
+    #[test]
+    fn a_cancel_after_a_finished_turn_is_no_interrupt() {
+        let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
+        let cancel = http::Cancel::new();
+        let mut screen = ui::Screen::test_screen(60, 20);
+        let mut held = Held::default();
+        let mut used = None;
+        let esc = || Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        held.event(esc(), &mut screen, &queue, &cancel, &mut used);
+        held.event(esc(), &mut screen, &queue, &cancel, &mut used);
+        assert!(held.interrupted);
+        assert!(held.event(
+            Event::Done(Ok(turn::Ended {
+                measured: None,
+                stopped: false,
+            })),
+            &mut screen,
+            &queue,
+            &cancel,
+            &mut used
+        ));
+        assert!(!held.interrupted, "the answer was whole before the cancel");
     }
 
     #[test]
@@ -5295,7 +5389,7 @@ mod tests {
         let mut shown = Shown::default();
         let (joined, queued) = thread::scope(|scope| {
             let handle = scope.spawn(|| 7u32);
-            pump(&mut screen, &rx, &cancel, handle, &mut shown)
+            pump(&mut screen, &rx, &cancel, handle, &mut shown, &mut false)
         });
         assert_eq!(joined, Some(7));
         assert_eq!(queued.as_deref(), Some("qpasted"), "the line is kept");

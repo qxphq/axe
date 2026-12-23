@@ -708,6 +708,7 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Err(e) => return format!("error: spawn: {e}"),
     };
     let pid = child.id() as i32;
+    let foreground = Foreground::new(pid);
 
     let start = Instant::now();
     let mut interrupted = false;
@@ -727,6 +728,9 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
                     // The model waited as long as it asked to: the command is
                     // a task now, and the turn ends so its report can wake the
                     // session. The child is not touched.
+                    // The child becomes a task: its group is the task
+                    // registry's from here.
+                    foreground.forget();
                     let id = register_task(child, out_file, err_file, start, mode.explore(), false);
                     return format!(
                         "task {id}: still running after {wait}s; bg wait {id} waits for it, or its exit arrives as a [bg] note\n",
@@ -1160,6 +1164,40 @@ struct Task {
 }
 
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
+
+/// Process groups of foreground `bash` children. They are not tasks — nothing
+/// waits on them — but the exit chain must kill them too, or a signal leaves
+/// the command running in the project after axe is gone.
+static FOREGROUND: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// A foreground child's group, removed when the child is reaped or becomes a
+/// task: the guard covers every return path of `bash`.
+struct Foreground(i32);
+
+impl Foreground {
+    fn new(pid: i32) -> Foreground {
+        FOREGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(pid);
+        Foreground(pid)
+    }
+
+    /// The child is a task now, or already reaped: the exit chain no longer
+    /// owns its group id.
+    fn forget(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        FOREGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|pid| *pid != self.0);
+    }
+}
 static NEXT_TASK: AtomicUsize = AtomicUsize::new(1);
 
 /// `[bg]` notes the session has not read yet: the prompt takes them when it
@@ -1564,11 +1602,29 @@ pub(crate) fn cleanup() {
             sandbox::kill_group("-KILL", task.child.id() as i32);
         }
     }
+    let foreground = FOREGROUND.lock().unwrap_or_else(PoisonError::into_inner);
+    for pid in foreground.iter() {
+        sandbox::kill_group("-KILL", *pid);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_foreground_child_is_remembered_for_the_exit_chain() {
+        let guard = Foreground::new(999_999);
+        assert!(FOREGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&999_999));
+        drop(guard);
+        assert!(!FOREGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&999_999));
+    }
 
     #[test]
     fn an_empty_argument_string_runs_the_tool_as_no_arguments() {

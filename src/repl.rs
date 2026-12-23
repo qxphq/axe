@@ -61,28 +61,24 @@ pub(crate) enum Event {
     Mode(crate::tools::Mode, Vec<String>),
     /// The terminal changed size; the live region must repaint.
     Resize,
-    Done(Result<Option<crate::turn::Measured>, String>),
+    Done(Result<crate::turn::Ended, String>),
     Eof,
 }
 
 /// How long the input thread waits for a key before it looks at the flag that
 /// stops it. A key ends the wait at once; this only bounds how often an idle
 /// axe wakes.
-const INPUT_POLL: Duration = Duration::from_millis(20);
+const INPUT_POLL: Duration = Duration::from_millis(50);
 
 /// Whether the input thread has ended. The `Eof` event says so once, but a
 /// turn can consume it; the flag is what a line loop reads afterwards.
 pub(crate) type Ended = Arc<AtomicBool>;
 
-/// The terminal's keys. Nothing else may read stdin. The flag comes back set
-/// when the thread has stopped, before its `Eof` reaches the channel.
-pub(crate) fn spawn_input(tx: Sender<Event>) -> Ended {
-    spawn_keys(tx, Arc::new(AtomicBool::new(false))).0
-}
-
 /// The key thread, ending without an `Eof` once `stop` is set: first-run setup
 /// takes the terminal before the startup's own questions read stdin, and a
-/// reader left behind would take their answers.
+/// reader left behind would take their answers; the session's own thread is
+/// stopped the same way before the screen closes, or it would eat the shell's
+/// keys after axe is gone.
 pub(crate) fn spawn_keys(
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -207,12 +203,14 @@ pub(crate) fn pump<T>(
     cancel: &http::Cancel,
     handle: thread::ScopedJoinHandle<'_, T>,
     shown: &mut Shown,
+    ended: &mut bool,
 ) -> (Option<T>, Option<String>) {
     let mut queued: Option<String> = None;
     // The same offer the prompt makes during a turn: one ESC asks, any other
     // key withdraws it, the second ESC stops the work.
     let mut armed = false;
     loop {
+        crate::signals::exit_if_requested();
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Event::Key(key)) if key.code == KeyCode::Esc && !screen.detail_open() => {
                 armed = !armed;
@@ -235,6 +233,9 @@ pub(crate) fn pump<T>(
                     }
                     ui::Action::Explore => shown.flip(screen),
                     ui::Action::Eof => {
+                        // Ctrl-D ends input: the work stops and the session
+                        // ends with it.
+                        *ended = true;
                         cancel.cancel();
                         break;
                     }
@@ -245,6 +246,7 @@ pub(crate) fn pump<T>(
             Ok(Event::Mouse(mouse)) => screen.mouse(mouse),
             Ok(Event::Resize) => screen.invalidate(),
             Ok(Event::Eof) => {
+                *ended = true;
                 cancel.cancel();
                 break;
             }
@@ -297,16 +299,17 @@ pub(crate) fn readline(
 ) -> Option<Input> {
     screen.repaint();
     loop {
+        crate::signals::exit_if_requested();
         if let Some(note) = crate::tools::take_note() {
             return Some(Input::Note(note));
         }
+        // Work that finishes off the UI thread lands between keys as well as
+        // on the idle tick: a fast typist must not hold the title back.
+        idle(screen);
+        screen.repaint();
         let event = match rx.recv_timeout(IDLE) {
             Ok(event) => event,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                idle(screen);
-                screen.repaint();
-                continue;
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         };
         match event {
@@ -436,6 +439,7 @@ pub(crate) fn field(
     screen.set_alert(Some(label));
     screen.repaint();
     let answer = loop {
+        crate::signals::exit_if_requested();
         let event = match rx.recv_timeout(IDLE) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

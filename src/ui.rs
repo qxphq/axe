@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ratatui::backend::CrosstermBackend;
 #[cfg(test)]
@@ -620,18 +620,50 @@ struct PromptField {
     cells: usize,
 }
 
+/// A panic hook: what the standard library keeps as one.
+type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// The hook that was installed before the screen took the terminal; `close`
+/// puts it back, so nothing later on writes escapes to a stdout that is the
+/// shell's again.
+static PREVIOUS_HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+/// Restore the terminal on a panic of the thread that owns it, and only that
+/// thread: a background panic must not put the terminal back under a main
+/// thread that is still drawing.
+fn install_hook() {
+    let previous = std::panic::take_hook();
+    *PREVIOUS_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(previous);
+    let owner = std::thread::current().id();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == owner {
+            let _ = write_stdout(MOUSE_OFF.as_bytes());
+            ratatui::restore();
+        }
+        let guard = PREVIOUS_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hook) = guard.as_ref() {
+            hook(info);
+        }
+    }));
+}
+
+fn restore_hook() {
+    if let Some(hook) = PREVIOUS_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        std::panic::set_hook(hook);
+    }
+}
+
 impl Screen {
     /// Take the terminal. Fails if there is no terminal to take, or if the
     /// terminal cannot be put into raw mode.
     pub fn new() -> io::Result<Screen> {
         // The hook restores the terminal if this panics: without it the shell
         // inherits the alternate screen and a mouse that reports.
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let _ = write_stdout(MOUSE_OFF.as_bytes());
-            ratatui::restore();
-            hook(info);
-        }));
+        install_hook();
         terminal::enable_raw_mode()?;
         let (backend, paint) = backend();
         let mut term = match Terminal::with_options(
@@ -2015,6 +2047,8 @@ impl Screen {
             return;
         }
         self.restored = true;
+        // The hook is the screen's only while it holds the terminal.
+        restore_hook();
         #[cfg(test)]
         if matches!(self.term, Term::Test(_)) {
             return;

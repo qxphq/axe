@@ -288,6 +288,12 @@ fn connect(
     let mut stream = None;
     let mut last: Option<io::Error> = None;
     for addr in addrs {
+        // The flag is checked between attempts: a host with several blackholed
+        // addresses otherwise takes `CONNECT_SECONDS` for each before the
+        // interrupt is seen.
+        if cancel.is_some_and(Cancel::cancelled) {
+            return Err("interrupted".into());
+        }
         match TcpStream::connect_timeout(&addr, Duration::from_secs(CONNECT_SECONDS)) {
             Ok(s) => {
                 stream = Some(s);

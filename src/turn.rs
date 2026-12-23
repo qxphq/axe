@@ -250,6 +250,15 @@ pub struct Measured {
     pub bytes: u64,
 }
 
+/// What a turn ended as: the last round's count, and whether the user's
+/// interrupt is what stopped it. A cancel that lands after the model's answer
+/// was whole is not an interrupted turn.
+#[derive(Debug)]
+pub struct Ended {
+    pub measured: Option<Measured>,
+    pub stopped: bool,
+}
+
 /// One turn, from the request that starts it to the answer that ends it. The
 /// provider is transport here — endpoint, key, headers — because that is all a
 /// turn talks to; the session's model, its extra body fields and its mode are
@@ -293,7 +302,7 @@ pub fn run_turn(
     turn: &Turn,
     history: &mut dyn History,
     sink: &mut dyn Sink,
-) -> Result<Option<Measured>, String> {
+) -> Result<Ended, String> {
     let tools = &*tools::definitions();
     // The last round's own count. It measures the whole request, so it is the
     // fill; `None` when no round reported one.
@@ -304,7 +313,10 @@ pub fn run_turn(
     loop {
         // An interrupt ends the turn here too: no further round is started.
         if turn.cancel.cancelled() {
-            return Ok(used);
+            return Ok(Ended {
+                measured: used,
+                stopped: true,
+            });
         }
         // A switch pressed during the last round takes effect here, where no
         // call is running and the next request does not exist yet: the model
@@ -372,7 +384,10 @@ pub fn run_turn(
             // is still printed, but the turn is over.
             Err(_) if turn.cancel.cancelled() => {
                 sink.end_round();
-                return Ok(used);
+                return Ok(Ended {
+                    measured: used,
+                    stopped: true,
+                });
             }
             // The text that streamed before the failure is on screen; its
             // unfinished last line is closed before the error goes under it.
@@ -412,7 +427,10 @@ pub fn run_turn(
             if keep_on_cancel(&reply) {
                 history.push(assistant_message(&reply));
             }
-            return Ok(used);
+            return Ok(Ended {
+                measured: used,
+                stopped: true,
+            });
         }
 
         // What was missing from the round, when something was: a provider
@@ -432,7 +450,10 @@ pub fn run_turn(
                     crate::summary::no_text(&reply)
                 ));
             }
-            return Ok(used);
+            return Ok(Ended {
+                measured: used,
+                stopped: false,
+            });
         }
 
         let calls: Vec<Value> = reply
@@ -459,7 +480,10 @@ pub fn run_turn(
                 history.push(message);
             }
             sink.cut(why);
-            return Ok(used);
+            return Ok(Ended {
+                measured: used,
+                stopped: false,
+            });
         }
 
         // An interrupt can land before a call runs or between two of them.
@@ -511,7 +535,11 @@ pub fn run_turn(
             history.push(message);
         }
         if answered < reply.calls.len() {
-            return Ok(used);
+            // The loop stopped between calls because of the interrupt.
+            return Ok(Ended {
+                measured: used,
+                stopped: turn.cancel.cancelled(),
+            });
         }
     }
 }
@@ -820,7 +848,10 @@ mod tests {
         let mut sink = Recorder::default();
         let used = run_turn(&turn, &mut history, &mut sink).unwrap();
 
-        assert_eq!(used.map(|m| m.usage.prompt + m.usage.completion), Some(12));
+        assert_eq!(
+            used.measured.map(|m| m.usage.prompt + m.usage.completion),
+            Some(12)
+        );
         // The call is answered before the second request, and the answer that
         // ends the turn is the assistant message.
         assert_eq!(history.0[1]["tool_calls"][0]["function"]["name"], "about");
@@ -861,6 +892,7 @@ mod tests {
         assert_eq!(
             run_turn(&turn, &mut history, &mut sink)
                 .unwrap()
+                .measured
                 .map(|m| m.usage.prompt.saturating_add(m.usage.completion)),
             Some(u64::MAX)
         );
@@ -1136,7 +1168,10 @@ mod tests {
         let turn = turn_at(&server.ep, &cancel, None);
         let mut history = log();
         let mut sink = Recorder::default();
-        assert!(run_turn(&turn, &mut history, &mut sink).unwrap().is_none());
+        assert!(run_turn(&turn, &mut history, &mut sink)
+            .unwrap()
+            .measured
+            .is_none());
         assert_eq!(history.0.len(), 1);
         assert!(sink.seen.is_empty());
     }
