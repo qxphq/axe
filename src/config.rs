@@ -320,12 +320,15 @@ const AGENTS_LIMIT: usize = 48 * 1024;
 
 /// Read an AGENTS.md-style file. Best-effort: a missing file is silent, other
 /// errors and truncation are warnings. Capped so one file cannot flood context.
-pub fn read_agents(file: &Path) -> Option<String> {
+pub fn read_agents(file: &Path, warnings: &mut Vec<String>) -> Option<String> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
-            crate::text::warn(&format!("cannot read {}: {e}", file.display()));
+            // The warning goes back to the caller: a start with a screen is
+            // still building its transcript, and `warn` here would write to
+            // stderr under the alternate screen.
+            warnings.push(format!("cannot read {}: {e}", file.display()));
             return None;
         }
     };
@@ -333,7 +336,7 @@ pub fn read_agents(file: &Path) -> Option<String> {
         return None;
     }
     if text.len() > AGENTS_LIMIT {
-        crate::text::warn(&format!(
+        warnings.push(format!(
             "{} is {} bytes, truncated to {}",
             file.display(),
             text.len(),
@@ -351,15 +354,29 @@ pub fn read_agents(file: &Path) -> Option<String> {
     Some(text)
 }
 
-/// Nearest `AGENTS.md` at or above `dir`.
+/// Nearest `AGENTS.md` at or above `dir`, stopping at the repository root like
+/// every other project input; without a `.git` only `dir` counts. A symlink is
+/// not read: a repository could aim it at a file the user never meant to send.
 pub fn find_agents(dir: &Path) -> Option<PathBuf> {
-    let mut cur = Some(dir);
-    while let Some(d) = cur {
-        let file = d.join("AGENTS.md");
-        if file.is_file() {
-            return Some(file);
+    let mut at_repo = false;
+    let mut dirs: Vec<&Path> = Vec::new();
+    for d in dir.ancestors() {
+        dirs.push(d);
+        if d.join(".git").exists() {
+            at_repo = true;
+            break;
         }
-        cur = d.parent();
+    }
+    if !at_repo {
+        dirs.truncate(1);
+    }
+    for d in dirs {
+        let file = d.join("AGENTS.md");
+        if let Ok(meta) = fs::symlink_metadata(&file) {
+            if meta.file_type().is_file() {
+                return Some(file);
+            }
+        }
     }
     None
 }
@@ -1211,17 +1228,34 @@ mod tests {
         let nested = dir.join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(dir.join("AGENTS.md"), "rules").unwrap();
+        let mut quiet = Vec::new();
         assert_eq!(
-            read_agents(&dir.join("AGENTS.md")).as_deref(),
+            read_agents(&dir.join("AGENTS.md"), &mut quiet).as_deref(),
             Some("rules")
         );
+        // Without a repository only the working directory is searched.
+        assert!(find_agents(&nested).is_none());
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
         assert!(find_agents(&nested).unwrap().ends_with("AGENTS.md"));
-        assert!(read_agents(&dir.join("missing.md")).is_none());
+        // A symlinked AGENTS.md is not followed.
+        let real = dir.join("real.md");
+        std::fs::write(&real, "outside").unwrap();
+        let linked = dir.join("a/b/AGENTS.md");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(find_agents(&dir.join("a/b")).unwrap().is_file());
+        assert_eq!(
+            find_agents(&dir.join("a/b")).unwrap(),
+            dir.join("AGENTS.md")
+        );
+        assert!(quiet.is_empty(), "{quiet:?}");
+        assert!(read_agents(&dir.join("missing.md"), &mut quiet).is_none());
 
         // Over the cap the model is told where the text stops, inside the cap.
         let long = dir.join("long.md");
         std::fs::write(&long, "x".repeat(AGENTS_LIMIT + 10)).unwrap();
-        let capped = read_agents(&long).unwrap();
+        let mut quiet = Vec::new();
+        let capped = read_agents(&long, &mut quiet).unwrap();
+        assert!(quiet.iter().any(|w| w.contains("truncated")), "{quiet:?}");
         assert!(capped.len() <= AGENTS_LIMIT, "{}", capped.len());
         assert!(
             capped.ends_with("...[instructions truncated at 48 KiB]...\n"),
@@ -1231,7 +1265,7 @@ mod tests {
         // Exactly at the cap is not truncated.
         let edge = dir.join("edge.md");
         std::fs::write(&edge, "y".repeat(AGENTS_LIMIT)).unwrap();
-        let kept = read_agents(&edge).unwrap();
+        let kept = read_agents(&edge, &mut quiet).unwrap();
         assert_eq!(kept.len(), AGENTS_LIMIT);
         assert!(!kept.contains("truncated"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1302,13 +1336,13 @@ mod tests {
         let empty = dir.join("empty.md");
         std::fs::write(&empty, " \n\n ").unwrap();
         assert!(
-            read_agents(&empty).is_none(),
+            read_agents(&empty, &mut Vec::new()).is_none(),
             "whitespace is no instructions"
         );
 
         let big = dir.join("big.md");
         std::fs::write(&big, "é".repeat(AGENTS_LIMIT / 2 + 10)).unwrap();
-        let text = read_agents(&big).expect("truncated, not dropped");
+        let text = read_agents(&big, &mut Vec::new()).expect("truncated, not dropped");
         assert!(text.len() <= AGENTS_LIMIT, "{}", text.len());
         // The cap keeps the marker inside it, so the model reads where it stops
         // and the cut still lands on a char boundary.
@@ -1322,7 +1356,7 @@ mod tests {
         let unreadable = dir.join("unreadable.md");
         std::fs::write(&unreadable, "secret").unwrap();
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(read_agents(&unreadable).is_none());
+        assert!(read_agents(&unreadable, &mut Vec::new()).is_none());
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

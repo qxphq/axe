@@ -118,6 +118,11 @@ pub fn scan(roots: &[(PathBuf, Scope)]) -> Loaded {
             "skills: stopped scanning after {MAX_DIRS} directories"
         ));
     }
+    if scan.depth_capped {
+        scan.warnings.push(format!(
+            "skills: stopped descending past {MAX_DEPTH} directories deep"
+        ));
+    }
     Loaded {
         skills: scan.skills,
         warnings: scan.warnings,
@@ -132,6 +137,7 @@ struct Scan {
     dirs: usize,
     capped: bool,
     dirs_capped: bool,
+    depth_capped: bool,
 }
 
 impl Scan {
@@ -180,6 +186,9 @@ impl Scan {
             if self.dirs >= MAX_DIRS {
                 self.dirs_capped = true;
             }
+            if depth > MAX_DEPTH {
+                self.depth_capped = true;
+            }
             return;
         }
         self.dirs += 1;
@@ -189,6 +198,10 @@ impl Scan {
                 if let Some(skill) = self.skill(&file, scope) {
                     out.push(skill);
                 }
+            } else {
+                // Past the cap inside one root too: the warning is the same,
+                // however the overflow is spread.
+                self.capped = true;
             }
             return;
         }
@@ -268,9 +281,15 @@ impl Scan {
             ));
             return None;
         };
-        for problem in name_problems(&name) {
-            self.warnings
-                .push(format!("skill {}: {problem}", file.display()));
+        let problems = name_problems(&name);
+        if !problems.is_empty() {
+            // A name that breaks the format cannot be typed after `/skill:`,
+            // so the skill is skipped and the reasons are named.
+            for problem in problems {
+                self.warnings
+                    .push(format!("skill {}: {problem}; skipped", file.display()));
+            }
+            return None;
         }
         if !dir_name.is_empty() && name != dir_name {
             self.warnings.push(format!(
@@ -776,7 +795,51 @@ mod tests {
     }
 
     #[test]
-    fn invalid_names_warn_but_still_load() {
+    fn one_root_over_the_cap_still_warns() {
+        let dir = temp("many");
+        for n in 0..210 {
+            write_skill(&dir, &format!("skill-{n:03}"), "description: d", "body");
+        }
+        let loaded = scan(&[(dir.clone(), Scope::Global)]);
+        assert_eq!(loaded.skills.len(), MAX_SKILLS);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("at most 200 are listed")),
+            "{:?}",
+            loaded.warnings
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_past_the_depth_limit_is_named() {
+        let dir = temp("deep");
+        let mut at = dir.clone();
+        for _ in 0..MAX_DEPTH + 1 {
+            at = at.join("d");
+        }
+        fs::create_dir_all(&at).unwrap();
+        fs::write(
+            at.join("SKILL.md"),
+            "---\nname: deep\ndescription: d\n---\nbody\n",
+        )
+        .unwrap();
+        let loaded = scan(&[(dir.clone(), Scope::Global)]);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("descending past")),
+            "{:?}",
+            loaded.warnings
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_invalid_name_is_skipped_and_named() {
         let dir = temp("invalid");
         let skill = dir.join("Bad_Name");
         fs::create_dir_all(&skill).unwrap();
@@ -786,7 +849,7 @@ mod tests {
         )
         .unwrap();
         let loaded = scan(&[(dir.clone(), Scope::Global)]);
-        assert_eq!(loaded.skills.len(), 1);
+        assert!(loaded.skills.is_empty(), "{:?}", loaded.skills.len());
         assert!(loaded
             .warnings
             .iter()

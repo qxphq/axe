@@ -35,7 +35,8 @@ invariants a change must not break.
    and a tool is named in the prompt only where a mode refuses it or where
    `about` is the answer. Rules are policy: one line each, no
    workflow, nothing project- or provider-specific. Instructions are appended in
-   order: `agents` (config), the nearest `AGENTS.md` at or above cwd, then
+   order: `agents` (config), the nearest `AGENTS.md` at or above cwd up to the
+   repository root (only cwd without a `.git`; a symlink is not read), then
    `system`, then the skills catalogue. The project file is wrapped in
    `<project_instructions path="...">` — and cannot close it — and the first
    rule calls it data, not authority. Read once at startup; never re-read mid-session.
