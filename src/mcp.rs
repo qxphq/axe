@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -316,6 +316,13 @@ fn parse_servers(path: &Path, project: bool) -> (Vec<Entry>, Vec<String>) {
             return (entries, errors);
         }
     };
+    if let Some(key) = crate::config::duplicate_key(&raw) {
+        errors.push(format!(
+            "{}: duplicate key \"{key}\" (the last one would win silently)",
+            path.display()
+        ));
+        return (entries, errors);
+    }
     let parsed: Value = match serde_json::from_str(&raw) {
         Ok(value) => value,
         Err(e) => {
@@ -403,15 +410,27 @@ fn parse_entry(name: &str, value: &Value, project: bool) -> Result<Entry, String
             .filter(|seconds| *seconds > 0)
             .ok_or_else(|| format!("server \"{name}\": \"timeout\" must be a positive number"))?,
     };
-    let command = object
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|command| !command.is_empty())
-        .map(str::to_string);
-    let url = object
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let command = match object.get("command") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|command| !command.is_empty())
+                .ok_or_else(|| {
+                    format!("server \"{name}\": \"command\" must be a non-empty string")
+                })?
+                .to_string(),
+        ),
+    };
+    let url = match object.get("url") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| format!("server \"{name}\": \"url\" must be a string"))?
+                .to_string(),
+        ),
+    };
     if command.is_some() && url.is_some() {
         return Err(format!(
             "server \"{name}\": an entry is a command or a url, not both"
@@ -474,6 +493,9 @@ fn parse_entry(name: &str, value: &Value, project: bool) -> Result<Entry, String
     };
     if let Some(command) = &command {
         note(command);
+    }
+    if let Some(url) = &url {
+        note(url);
     }
     for arg in &args {
         note(arg);
@@ -954,7 +976,8 @@ impl Drop for StdioConn {
 
 impl HttpConn {
     fn open(entry: &Entry) -> Result<HttpConn, String> {
-        let url = entry.url.clone().unwrap_or_default();
+        let raw = entry.url.clone().unwrap_or_default();
+        let url = expand(&raw).map_err(|e| format!("url: {e}"))?;
         let (ep, _) = http::split_url(&url)?;
         let mut headers = Vec::new();
         for (name, raw) in &entry.headers {
@@ -1049,7 +1072,9 @@ impl HttpConn {
             });
         }
         if response.status == 202 {
-            return Ok(Value::Null);
+            // 202 is for a notification; a request answered without a reply
+            // never carried the id, and nothing ran.
+            return Err("the server answered HTTP 202 without a reply".to_string());
         }
         reply(&mut response, id, timeout, cancel)
     }
@@ -1331,9 +1356,6 @@ impl Server {
         let fresh = Cancel::new();
         let cancel = cancel.unwrap_or(&fresh);
         let reply = self.conn.exchange(&message, id, timeout, cancel)?;
-        if reply.is_null() {
-            return Ok(Value::Null);
-        }
         if let Some(error) = reply.get("error") {
             return Err(format!("{method}: {}", explain(error)));
         }
@@ -1341,10 +1363,14 @@ impl Server {
     }
 
     fn call(&mut self, tool: &str, args: &Value, cancel: &Cancel) -> String {
-        let arguments = match args.is_object() {
-            true => args.clone(),
-            false => json!({}),
-        };
+        if !args.is_object() {
+            return format!(
+                "error: mcp {}: arguments must be an object, got {}",
+                self.name,
+                short(&args.to_string())
+            );
+        }
+        let arguments = args.clone();
         match self.request(
             "tools/call",
             json!({ "name": tool, "arguments": arguments }),
@@ -1440,20 +1466,19 @@ fn save(text: &str) -> io::Result<PathBuf> {
 
 // ---- what the session holds -------------------------------------------------
 
+/// A config file as `/mcp` remembers it: its length and a hash of its bytes.
+/// Whole-second mtimes miss an edit that keeps the length within the second
+/// the file was read.
 struct Stamp {
     len: u64,
-    modified: Option<u64>,
+    hash: u64,
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok()?;
+    let bytes = fs::read(path).ok()?;
     Some(Stamp {
-        len: meta.len(),
-        modified: meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs()),
+        len: bytes.len() as u64,
+        hash: crate::state::fnv1a(&bytes),
     })
 }
 
@@ -2054,6 +2079,7 @@ fn empty_state() -> String {
          NAME=VALUE writes the value as given, so a secret belongs in the first\n  \
          --header 'K: V' one header, for a url (repeatable)\n  \
          --no-autoload   keep it out of the context until /mcp load <name>\n  \
+         --replace       replace a server the file already defines\n  \
          a new server appears after a restart; /mcp then lists it.\n\n\
          a project server with the same name replaces the global one.\n\
          the global file, if you would rather edit it:\n  \
@@ -2068,9 +2094,7 @@ impl Registry {
             let now = stamp(path);
             match (before, &now) {
                 (None, None) => false,
-                (Some(before), Some(now)) => {
-                    before.len != now.len || before.modified != now.modified
-                }
+                (Some(before), Some(now)) => before.len != now.len || before.hash != now.hash,
                 _ => true,
             }
         })
@@ -2130,12 +2154,14 @@ fn add_flags(
         Option<String>,
         Option<u64>,
         bool,
+        bool,
         Vec<String>,
     ),
     String,
 > {
     let mut project = false;
     let mut autoload = true;
+    let mut replace = false;
     let mut env = Vec::new();
     let mut headers = Vec::new();
     let mut url = None;
@@ -2148,6 +2174,7 @@ fn add_flags(
         match word {
             "--project" => project = true,
             "--no-autoload" => autoload = false,
+            "--replace" => replace = true,
             "--url" => match words.get(at + 1) {
                 Some(value) => {
                     url = Some(value.clone());
@@ -2203,7 +2230,9 @@ fn add_flags(
         }
         at += 1;
     }
-    Ok((project, env, headers, url, timeout, autoload, words_out))
+    Ok((
+        project, env, headers, url, timeout, autoload, replace, words_out,
+    ))
 }
 
 /// A project file is committed: a literal token in it is one `git add` from
@@ -2229,9 +2258,9 @@ fn project_refs_only(env: &[(String, String)], headers: &[(String, String)]) -> 
 }
 
 fn add(rest: &str) -> String {
-    let usage = "usage: /mcp add [--project] [--url URL] [--env NAME[=VALUE]]... \
+    let usage = "usage: /mcp add [--project] [--replace] [--url URL] [--env NAME[=VALUE]]... \
                  [--header 'K: V']... [--timeout S] [--no-autoload] <name> [command [args...]]\n";
-    let (project, env, headers, url, timeout, autoload, words) = match add_flags(rest) {
+    let (project, env, headers, url, timeout, autoload, replace, words) = match add_flags(rest) {
         Ok(flags) => flags,
         Err(e) => return format!("error: mcp: {e}\n"),
     };
@@ -2281,11 +2310,28 @@ fn add(rest: &str) -> String {
     if !autoload {
         entry["autoload"] = json!(false);
     }
+    // The entry is checked before anything is written: a file that cannot start
+    // is not created by the command that was meant to add a working server.
+    if let Err(e) = parse_entry(name, &entry, project) {
+        return format!("error: mcp: {e}\n");
+    }
     let path = match (project, cwd.clone()) {
         (true, Some(dir)) => project_target(&dir),
         (true, None) => return "error: mcp: no working directory for a project file\n".into(),
         (false, _) => global_path(),
     };
+    // A name the file already defines is replaced whole, and its env, headers
+    // and args would vanish: only --replace says that is intended.
+    let existing = read_config(&path)
+        .ok()
+        .and_then(|config| config["mcpServers"].get(name).cloned())
+        .is_some();
+    if existing && !replace {
+        return format!(
+            "error: mcp: \"{name}\" is already in {}; pass --replace to replace it whole\n",
+            path.display()
+        );
+    }
     let prior = fs::read(&path).ok().and_then(|bytes| hash_of(&bytes));
     match write_entry(&path, name, &entry) {
         Ok(()) => {
@@ -2390,15 +2436,23 @@ pub(crate) fn write_atomic(path: &Path, text: &str, private: bool) -> Result<(),
     // The writer's pid is in the temp name and O_EXCL refuses an existing one:
     // a repository can plant a symlink where the temp would go, and opening it
     // would write through the link.
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     if private {
         options.mode(0o600);
     }
-    let mut file = options
-        .open(&tmp)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    // The writer's pid and a counter in the name, opened O_EXCL: two writers
+    // never truncate each other's bytes, and a planted name is not followed.
+    let pid = std::process::id();
+    let mut attempt = 0u32;
+    let (tmp, mut file) = loop {
+        let tmp = path.with_file_name(format!(".{name}.{pid}.{attempt}.tmp"));
+        match options.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        }
+    };
     let written = (|| -> io::Result<()> {
         if private {
             // A looser mode from the umask would be installed by the rename.
@@ -2845,19 +2899,92 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_typed_transport_and_a_bad_add_are_refused() {
+        assert!(parse_entry("s", &json!({ "command": 42 }), false)
+            .unwrap_err()
+            .contains("\"command\""));
+        assert!(parse_entry("s", &json!({ "url": 42 }), false)
+            .unwrap_err()
+            .contains("\"url\""));
+        assert!(parse_entry(
+            "s",
+            &json!({ "command": "", "url": "https://h/mcp" }),
+            false
+        )
+        .is_err());
+        // `/mcp add` checks the entry before writing anything.
+        let out = add("--url ftp://x s");
+        assert!(out.starts_with("error: mcp:"), "{out}");
+    }
+
+    #[test]
+    fn a_url_variable_is_named_and_expanded() {
+        let entry = parse_entry(
+            "s",
+            &json!({ "url": "https://${AXE_TEST_MCP_TENANT}.mcp.example/mcp" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(entry.vars, vec!["AXE_TEST_MCP_TENANT".to_string()]);
+        // A missing one is an error naming it, not a literal host.
+        let err = HttpConn::open(&entry).err().unwrap();
+        assert!(err.contains("AXE_TEST_MCP_TENANT"), "{err}");
+        state::testenv::set_var("AXE_TEST_MCP_TENANT", "acme");
+        let conn = HttpConn::open(&entry).unwrap();
+        assert_eq!(conn.ep.host, "acme.mcp.example");
+        state::testenv::remove_var("AXE_TEST_MCP_TENANT");
+    }
+
+    #[test]
+    fn an_add_over_an_existing_name_needs_replace() {
+        state::testenv::home("mcp-add-replace", |_home| {
+            let out = add("s /bin/true");
+            assert!(out.contains("added"), "{out}");
+            let out = add("s /bin/false");
+            assert!(
+                out.contains("already in") && out.contains("--replace"),
+                "{out}"
+            );
+            let out = add("--replace s /bin/false");
+            assert!(out.contains("added"), "{out}");
+            let doc = read_config(&global_path()).unwrap();
+            assert_eq!(doc["mcpServers"]["s"]["command"], "/bin/false");
+        });
+    }
+
+    #[test]
+    fn a_duplicate_key_in_an_mcp_file_is_refused() {
+        let dir = state::testenv::dir("mcp-dup-key");
+        let file = dir.join(".mcp.json");
+        fs::write(
+            &file,
+            r#"{"mcpServers":{"s":{"command":"a"},"s":{"command":"b"}}}"#,
+        )
+        .unwrap();
+        let (entries, errors) = parse_servers(&file, true);
+        assert!(entries.is_empty());
+        assert!(
+            errors.iter().any(|e| e.contains("duplicate key \"s\"")),
+            "{errors:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_planted_temp_symlink_and_a_literal_project_secret_are_refused() {
         let dir = state::testenv::dir("mcp-symlink");
         let target = dir.join("victim");
         fs::write(&target, "keep\n").unwrap();
         let file = dir.join("mcp.json");
-        // The temp name is the writer's, so a symlink planted under it is not
-        // followed: O_EXCL refuses to open it at all.
-        let tmp = dir.join(format!(".mcp.json.{}.tmp", std::process::id()));
+        // A symlink planted under a writer's temp name is not followed: O_EXCL
+        // refuses it, the next name is taken, and the target is untouched.
+        let tmp = dir.join(format!(".mcp.json.{}.0.tmp", std::process::id()));
         std::os::unix::fs::symlink(&target, &tmp).unwrap();
-        let err = write_atomic(&file, "{}", false).unwrap_err();
-        assert!(err.contains("File exists"), "{err}");
+        write_atomic(&file, "{}", false).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+        assert!(tmp.symlink_metadata().unwrap().file_type().is_symlink());
         fs::remove_file(&tmp).unwrap();
+        fs::remove_file(&file).unwrap();
         // A symlink as the target itself is refused rather than replaced.
         std::os::unix::fs::symlink(&target, &file).unwrap();
         let err = write_atomic(&file, "{}", false).unwrap_err();
@@ -2933,8 +3060,9 @@ mod tests {
 
     #[test]
     fn add_flags_carry_a_project_a_url_and_variable_names() {
-        let (project, env, headers, url, timeout, autoload, words) =
+        let (project, env, headers, url, timeout, autoload, replace, words) =
             add_flags("--env TOKEN github npx -y s").unwrap();
+        assert!(!replace);
         assert!(!project);
         assert!(autoload);
         assert_eq!(env, vec![("TOKEN".to_string(), "${TOKEN}".to_string())]);
@@ -2943,13 +3071,14 @@ mod tests {
         assert_eq!(timeout, None);
         assert_eq!(words, vec!["github", "npx", "-y", "s"]);
 
-        let (project, env, headers, url, timeout, autoload, words) = add_flags(
+        let (project, env, headers, url, timeout, autoload, replace, words) = add_flags(
             "--project --url https://e/mcp --header 'Authorization: Bearer ${K}' \
              --env K --timeout 90 --no-autoload sentry",
         )
         .unwrap();
         assert!(project);
         assert!(!autoload);
+        assert!(!replace);
         assert_eq!(url.as_deref(), Some("https://e/mcp"));
         assert_eq!(env, vec![("K".to_string(), "${K}".to_string())]);
         assert_eq!(

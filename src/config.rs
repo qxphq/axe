@@ -237,6 +237,12 @@ pub fn document() -> Result<Value, String> {
     let p = path();
     match fs::read_to_string(&p) {
         Ok(raw) => {
+            if let Some(key) = duplicate_key(&raw) {
+                return Err(format!(
+                    "{}: duplicate key \"{key}\" (the last one would win silently)",
+                    p.display()
+                ));
+            }
             serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {}: {e}", p.display()))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -618,6 +624,12 @@ pub fn load() -> Result<Config, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
     };
 
+    if let Some(key) = duplicate_key(&raw) {
+        return Err(format!(
+            "{}: duplicate key \"{key}\" (the last one would win silently)",
+            p.display()
+        ));
+    }
     let v: Value =
         serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {}: {e}", p.display()))?;
     parse_value(&v).map_err(|e| format!("{}: {e}", p.display()))
@@ -690,6 +702,134 @@ fn parse_notify(v: &Value) -> Result<Option<Notify>, String> {
     }))
 }
 
+/// The first key that appears twice in one JSON object, if any: `serde_json`
+/// keeps the last and says nothing, so a strict load checks the raw text.
+pub(crate) fn duplicate_key(raw: &str) -> Option<String> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut at = 0;
+    let mut dup = None;
+    scan_json(&chars, &mut at, 0, &mut dup);
+    dup
+}
+
+fn skip_ws(c: &[char], at: &mut usize) {
+    while c
+        .get(*at)
+        .is_some_and(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r'))
+    {
+        *at += 1;
+    }
+}
+
+fn scan_string(c: &[char], at: &mut usize) -> String {
+    *at += 1; // the opening quote
+    let mut out = String::new();
+    while let Some(&ch) = c.get(*at) {
+        *at += 1;
+        match ch {
+            '"' => break,
+            '\\' => {
+                let Some(&next) = c.get(*at) else { break };
+                *at += 1;
+                match next {
+                    'u' => {
+                        let mut code = String::new();
+                        for _ in 0..4 {
+                            if let Some(&h) = c.get(*at) {
+                                code.push(h);
+                                *at += 1;
+                            }
+                        }
+                        if let Some(ch) =
+                            u32::from_str_radix(&code, 16).ok().and_then(char::from_u32)
+                        {
+                            out.push(ch);
+                        }
+                    }
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    other => out.push(other),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn scan_json(c: &[char], at: &mut usize, depth: usize, dup: &mut Option<String>) {
+    // A hostile nesting depth stops the scan: serde will refuse the file on
+    // its own recursion limit.
+    if depth > 64 {
+        return;
+    }
+    skip_ws(c, at);
+    match c.get(*at) {
+        Some('{') => {
+            *at += 1;
+            let mut keys: Vec<String> = Vec::new();
+            loop {
+                skip_ws(c, at);
+                match c.get(*at) {
+                    Some('}') => {
+                        *at += 1;
+                        break;
+                    }
+                    Some(',') => {
+                        *at += 1;
+                    }
+                    Some('"') => {
+                        let key = scan_string(c, at);
+                        skip_ws(c, at);
+                        if c.get(*at) == Some(&':') {
+                            *at += 1;
+                        }
+                        if keys.contains(&key) {
+                            if dup.is_none() {
+                                *dup = Some(key.clone());
+                            }
+                        } else {
+                            keys.push(key);
+                        }
+                        scan_json(c, at, depth + 1, dup);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        Some('[') => {
+            *at += 1;
+            loop {
+                skip_ws(c, at);
+                match c.get(*at) {
+                    Some(']') => {
+                        *at += 1;
+                        break;
+                    }
+                    Some(',') => {
+                        *at += 1;
+                    }
+                    None => break,
+                    _ => scan_json(c, at, depth + 1, dup),
+                }
+            }
+        }
+        Some('"') => {
+            scan_string(c, at);
+        }
+        Some(_) => {
+            while let Some(&ch) = c.get(*at) {
+                if matches!(ch, ',' | '}' | ']' | ' ' | '\n' | '\r' | '\t') {
+                    break;
+                }
+                *at += 1;
+            }
+        }
+        None => {}
+    }
+}
+
 fn parse_value(v: &Value) -> Result<Config, String> {
     let _ = take_unknown();
     no_literal_key(v, "")?;
@@ -733,7 +873,10 @@ fn parse_value(v: &Value) -> Result<Config, String> {
     // An unset key is not an error: search falls back to DuckDuckGo.
     let mut brave_key = None;
     let brave = optional_section(&v["search"], &["brave"], "\"search\": ")?;
-    if let Some(brave) = brave.map(|search| &search["brave"]) {
+    if let Some(brave) = brave
+        .map(|search| &search["brave"])
+        .filter(|v| !v.is_null())
+    {
         no_literal_key(brave, "\"search.brave\": ")?;
         let brave = section(brave, &["api_key_env"], "\"search.brave\": ")?;
         if let Some(var) = string_field(brave.get("api_key_env"), "api_key_env", "")? {
@@ -1009,6 +1152,25 @@ mod tests {
 
     /// A key the file does not define changes nothing, and is named for the
     /// startup line: a typo is never silent and never fatal.
+    #[test]
+    fn a_duplicate_provider_key_is_refused_and_a_null_brave_is_unset() {
+        let raw =
+            r#"{"providers":{"ds":{"base_url":"http://a/v1"},"ds":{"base_url":"http://b/v1"}}}"#;
+        assert_eq!(duplicate_key(raw).as_deref(), Some("ds"));
+        // Nested and escaped keys count too.
+        assert_eq!(
+            duplicate_key(r#"{"a":{"x":1,"x":2}}"#).as_deref(),
+            Some("x")
+        );
+        assert_eq!(duplicate_key(r#"{"a":1,"b":[{"c":1}]}"#), None);
+        // `"brave": null` is "no Brave", like every other null in the file.
+        assert!(parse_value(&serde_json::json!({
+            "providers": {"p": {"base_url": "http://p"}},
+            "search": {"brave": null}
+        }))
+        .is_ok());
+    }
+
     #[test]
     fn a_thinking_level_may_not_set_the_requests_own_fields() {
         let value = serde_json::json!({"providers":{"p":{"base_url":"http://h","thinking":{

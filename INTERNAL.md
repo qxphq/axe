@@ -209,10 +209,12 @@ state directory) and the question lists the commands and `$NAME` variables.
 | `timeout` | seconds per call; 60 by default |
 
 Values are strings with `$NAME` and `${NAME}` expanded from axe's environment
-at start, `$$` for a literal `$`; a missing or empty variable is reported by
-name and the server does not start half-configured. `/mcp add --project` accepts
+at start (`url` included), `$$` for a literal `$`; a missing or empty variable
+is reported by name and the server does not start half-configured. Both JSON
+files refuse a duplicate key by name. `/mcp add --project` accepts
 only `${NAME}` references in a header or `--env NAME=VALUE` value (a project
-file is committed); the global file takes literals. Unknown keys are errors. Tools are
+file is committed); the global file takes literals. `/mcp add` checks the entry
+before writing and refuses a name the file already defines unless `--replace`. Unknown keys are errors. Tools are
 named `mcp__<server>__<tool>` (sanitized, hash-suffixed past 64 characters, so
 no server can shadow a built-in) and carry the server's own schema and
 description. They are read once, when the server starts — the catalogue is part
@@ -220,8 +222,10 @@ of the cached prompt prefix, so an edit needs a restart and `/mcp` says when a
 file changed. `autoload: false` keeps a server's tools out of the context until
 `/mcp load <name>` appends them, which starts the provider's prompt cache over;
 nothing unloads a server. At most 256 tools and 512 KiB of schema per server,
-4 MiB per message, 30 000 characters per result with the whole text in a
-temporary file the result names; an image or a resource is `[image omitted]`.
+4 MiB per stdio message (an HTTP body is read up to 8 MiB and one SSE line up
+to 1 MiB), 30 000 characters per result with the whole text in a temporary file
+the result names; an image is `[image omitted]`, any other content type
+`[<type> omitted]`.
 In explore mode a stdio server gets the same two writable directories, seccomp
 filter and session as `bash`, with exec unconfined; `/explore` restarts every
 server because a process cannot be narrowed.
