@@ -91,8 +91,8 @@ enum Cli {
 }
 
 /// The flags a run takes. `--unsafe` and `--explore` are the two ways a
-/// session starts on a mode the config does not choose; `-C` and `-m` are what
-/// an `agent` call hands a child session.
+/// session starts on a mode the config does not choose; `-C`, `-m` and
+/// `--thinking` are what an `agent` call hands a child session.
 #[derive(Debug, PartialEq, Default)]
 struct Options {
     /// `--unsafe` (`-u`): normal mode whatever the config says.
@@ -104,6 +104,9 @@ struct Options {
     /// `-m provider/id`: the model the session starts on, over the state and
     /// the config's seed.
     model: Option<String>,
+    /// `--thinking LEVEL`: the thinking level the session starts on, over the
+    /// state and the config's. What an `agent` call hands its child.
+    thinking: Option<String>,
     /// `--no-session`: keep no session file and nothing in the state tree.
     no_session: bool,
     /// `--prompt TEXT`: one request, answered on stdout, and the process ends.
@@ -123,9 +126,10 @@ fn cli(mut args: impl Iterator<Item = String>) -> Cli {
             "--unsafe" | "-u" => options.unsafe_mode = true,
             "--explore" => options.explore = true,
             "--no-session" => options.no_session = true,
-            "-C" | "-m" | "--prompt" => match args.next() {
+            "-C" | "-m" | "--prompt" | "--thinking" => match args.next() {
                 Some(value) if arg == "-C" => options.dir = Some(value),
                 Some(value) if arg == "--prompt" => options.prompt = Some(value),
+                Some(value) if arg == "--thinking" => options.thinking = Some(value),
                 Some(value) => options.model = Some(value),
                 None => return Cli::Unknown(arg),
             },
@@ -151,7 +155,7 @@ impl Cli {
 /// config lives. The manual is `INTERNAL.md`, which `about` hands the model.
 fn usage() -> String {
     format!(
-        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--prompt TEXT] [--no-session] [--version | --help]
+        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--thinking LEVEL] [--prompt TEXT] [--no-session] [--version | --help]
 
   axe            interactive session in the working directory
   axe < prompts  one request per line; stdout is the model's text
@@ -159,6 +163,7 @@ fn usage() -> String {
   --explore      start in explore mode whatever the config says
   -C DIR         run the session in DIR
   -m MODEL       start on MODEL (`provider/id`), over the state and the config
+  --thinking     start on a thinking level, over the state and the config
   --no-session   keep no session file and nothing under the state tree
   --prompt TEXT  one request on a pipe: stdout is its answer, then axe exits
   --version      print the version and exit
@@ -987,6 +992,13 @@ impl Session {
         format!("{}/{}", self.providers[self.provider].name, self.model)
     }
 
+    /// What an `agent` call hands its child when it names neither: this
+    /// session's model and thinking level, kept where a tool can read them.
+    fn hand_over(&self) {
+        tools::set_agent_model(Some(self.spec()));
+        tools::set_agent_thinking(self.thinking.clone());
+    }
+
     /// Switch model: reset the fill count, remember the level for the new
     /// `provider/id` (this directory, then the state root's default, then the
     /// config), persist the selection under `scope`, and return the new info
@@ -997,8 +1009,12 @@ impl Session {
         // The count belonged to the old model's window.
         self.forget_count();
         let spec = self.spec();
-        // An `agent` call that names no model follows the selection.
-        tools::set_agent_model(Some(spec.clone()));
+        self.thinking = level_of(
+            &self.state,
+            &state::load_default(),
+            &self.cfg_thinking,
+            &spec,
+        );
         self.thinking = level_of(
             &self.state,
             &state::load_default(),
@@ -1006,6 +1022,10 @@ impl Session {
             &spec,
         );
         self.refresh_shape();
+        // An `agent` call that names neither follows the selection, and the
+        // shape settles the level: the hand-over is after it, or a level the
+        // catalog defaults would never reach a child.
+        self.hand_over();
         match scope {
             Scope::Dir => {
                 self.state.set_model(&spec);
@@ -1052,6 +1072,7 @@ impl Session {
     /// id`, or for the default every directory that remembers none follows.
     fn choose_level(&mut self, level: String, scope: Scope, console: &mut Console) {
         self.thinking = Some(level.clone());
+        self.hand_over();
         console.info(self.info());
         let spec = self.spec();
         let saved = match scope {
@@ -1178,6 +1199,8 @@ impl Session {
             self.shape.as_ref(),
             self.thinking.take(),
         );
+        // The picked shape settled the level, so an `agent` call follows it.
+        self.hand_over();
     }
 
     fn finalize_session(&mut self) {
@@ -3424,20 +3447,21 @@ mod tests {
                 ..Options::default()
             })
         );
-        // What an `agent` call hands its child: a directory, a model, and a
-        // session that leaves no file.
+        // What an `agent` call hands its child: a directory, a model, a
+        // thinking level, and a session that leaves no file.
         assert_eq!(
-            cli(args("-C sub -m m/m --no-session").into_iter()),
+            cli(args("-C sub -m m/m --thinking high --no-session").into_iter()),
             Cli::Run(Options {
                 dir: Some("sub".into()),
                 model: Some("m/m".into()),
+                thinking: Some("high".into()),
                 no_session: true,
                 ..Options::default()
             })
         );
         // A flag that wants a value and has none is an argument axe does not
         // take, not a session that silently ran without it.
-        for arg in ["-C", "-m"] {
+        for arg in ["-C", "-m", "--thinking"] {
             assert_eq!(
                 cli(args(arg).into_iter()),
                 Cli::Unknown(arg.to_string()),
@@ -3471,6 +3495,7 @@ mod tests {
             "--explore",
             "-C DIR",
             "-m MODEL",
+            "--thinking",
             "--no-session",
             "< prompts",
             "commands:",
