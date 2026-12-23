@@ -388,6 +388,9 @@ struct Session {
     /// What this directory remembers. Held rather than re-read so a `/model`,
     /// `/thinking` or `/thoughts` change is a write, not a reload.
     state: state::State,
+    /// `--no-session`: nothing is written under the state tree, so a
+    /// selection or a prompt line is kept in memory only.
+    no_session: bool,
     providers: Vec<Provider>,
     provider: usize,
     model: String,
@@ -792,9 +795,7 @@ impl Session {
                         Some(Input::Line(line)) => {
                             // Remembered before it is dispatched, so a command
                             // is a step like a request.
-                            if let Err(e) = state::append_history(&self.state.cwd, &line) {
-                                self.warn(format!("history: {e}"));
-                            }
+                            self.keep_history(&line);
                             (line, false, false)
                         }
                         // A `[bg]` note is the harness's, not the user's:
@@ -969,9 +970,7 @@ impl Session {
     /// line the turn read never comes back through the loop, and one handed
     /// back never passed `took`.
     fn remember(&mut self, line: &str, screen: &mut ui::Screen) {
-        if let Err(e) = state::append_history(&self.state.cwd, line) {
-            self.warn(format!("history: {e}"));
-        }
+        self.keep_history(line);
         screen.remember(line);
     }
 
@@ -1031,7 +1030,7 @@ impl Session {
         match scope {
             Scope::Dir => {
                 self.state.set_model(&spec);
-                if let Err(e) = self.state.save() {
+                if let Err(e) = self.save_state() {
                     self.warn(format!("state: {e}"));
                 }
             }
@@ -1041,11 +1040,11 @@ impl Session {
             Scope::Global => {
                 let mut defaults = state::load_default();
                 defaults.model = Some(spec);
-                match state::save_default(&defaults) {
+                match self.save_defaults(&defaults) {
                     Err(e) => self.warn(e),
                     Ok(()) => {
                         if self.state.model.take().is_some() {
-                            if let Err(e) = self.state.save() {
+                            if let Err(e) = self.save_state() {
                                 self.warn(format!("state: {e}"));
                             }
                         }
@@ -1058,6 +1057,33 @@ impl Session {
 
     /// Apply a model choice and say so: the info row, and the line the
     /// transcript keeps.
+    /// The directory's state file, when the run keeps state: `--no-session`
+    /// keeps nothing under the state tree, so a pick lives in memory only.
+    fn save_state(&mut self) -> Result<(), String> {
+        if self.no_session {
+            return Ok(());
+        }
+        self.state.save()
+    }
+
+    /// The global defaults, under the same rule as `save_state`.
+    fn save_defaults(&self, defaults: &state::Defaults) -> Result<(), String> {
+        if self.no_session {
+            return Ok(());
+        }
+        state::save_default(defaults)
+    }
+
+    /// The prompt history line, under the same rule.
+    fn keep_history(&mut self, line: &str) {
+        if self.no_session {
+            return;
+        }
+        if let Err(e) = state::append_history(&self.state.cwd, line) {
+            self.warn(format!("history: {e}"));
+        }
+    }
+
     fn choose_model(&mut self, provider: usize, id: String, scope: Scope, console: &mut Console) {
         let info = self.set_model(provider, id, scope);
         console.output(&format!("{}\n", ui::info_text(&info)));
@@ -1080,7 +1106,7 @@ impl Session {
         let saved = match scope {
             Scope::Dir => {
                 self.state.set_thinking(&spec, level.as_str());
-                self.state.save()
+                self.save_state()
             }
             // A global level only reaches a directory that remembers none for
             // this `provider/id`, so this one's goes: otherwise the default
@@ -1088,10 +1114,10 @@ impl Session {
             Scope::Global => {
                 let mut defaults = state::load_default();
                 defaults.set_thinking(&spec, level.as_str());
-                state::save_default(&defaults).and_then(|()| {
+                self.save_defaults(&defaults).and_then(|()| {
                     if self.state.thinking_for(&spec).is_some() {
                         self.state.thinking.retain(|(s, _)| s != &spec);
-                        self.state.save()
+                        self.save_state()
                     } else {
                         Ok(())
                     }
@@ -1181,7 +1207,7 @@ impl Session {
                 if let Some(shape) = chosen {
                     let mut defaults = state::load_default();
                     defaults.set_shape(&spec, &shape);
-                    if let Err(e) = state::save_default(&defaults) {
+                    if let Err(e) = self.save_defaults(&defaults) {
                         self.warn(e);
                     }
                     self.shape = Some(shape);
@@ -2515,7 +2541,7 @@ impl Session {
             }
             Command::Thoughts => {
                 self.state.thoughts = !self.state.thoughts;
-                if let Err(e) = self.state.save() {
+                if let Err(e) = self.save_state() {
                     self.warn(format!("state: {e}"));
                 }
                 console.output(&format!(
@@ -3840,6 +3866,7 @@ mod tests {
         Session {
             one: None,
             state: state::State::default(),
+            no_session: false,
             providers: vec![test_provider()],
             provider: 0,
             model: "m".into(),
@@ -3926,6 +3953,30 @@ mod tests {
         assert_eq!(session.messages.conversation().len(), 2);
         session.warn("careful".into());
         session.flush_warnings(None);
+    }
+
+    #[test]
+    fn no_session_writes_nothing_under_the_state_tree() {
+        state::testenv::home("no-session-write", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let mut session = Session {
+                state: state::load(&cwd),
+                no_session: true,
+                ..bare_session()
+            };
+            session.set_model(0, "m".into(), Scope::Dir);
+            session.keep_history("a line");
+            session.save_defaults(&state::Defaults::default()).unwrap();
+            assert!(
+                !state::root().unwrap().exists(),
+                "the state tree was touched"
+            );
+            // The same pick without the flag is written.
+            session.no_session = false;
+            session.set_model(0, "m".into(), Scope::Dir);
+            assert_eq!(state::load(&cwd).model.as_deref(), Some("p/m"));
+        });
     }
 
     #[test]
