@@ -193,7 +193,12 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     } else {
         (None, Vec::new())
     };
-    let chosen = level_of(&state, &global, &cfg.thinking, &spec);
+    // `--thinking` is above them all: an `agent` call hands its child the level
+    // this session is on, whatever a directory of its own remembers.
+    let chosen = options
+        .thinking
+        .clone()
+        .or_else(|| level_of(&state, &global, &cfg.thinking, &spec));
     let thinking = settle_level(&providers[provider].cfg, shape.as_ref(), chosen);
     validate_level(
         &providers[provider].cfg,
@@ -241,9 +246,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
             .and_then(sessions::dir)
             .map(|dir| Store::fresh(dir, &sid))
     };
-    // An `agent` call hands its child this session's model unless it names
-    // one, and a tool sees no session: the selection is kept where it reads.
+    // An `agent` call hands its child this session's model and thinking level
+    // unless it names either, and a tool sees no session: the selection is kept
+    // where it reads.
     tools::set_agent_model(Some(spec.clone()));
+    tools::set_agent_thinking(thinking.clone());
 
     let session = Session {
         one: options.prompt.clone(),

@@ -520,6 +520,218 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The thinking level is handed over, not re-derived in the child: it runs the
+/// level this session settled on, and a level the call names rides over it. A
+/// child in another directory has state of its own to answer from, which is
+/// exactly what the hand-over is for.
+#[test]
+fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
+    use std::sync::{Arc, Mutex};
+    let dir = scratch("thinking");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let sub_marker = sub
+        .canonicalize()
+        .unwrap_or_else(|_| sub.to_path_buf())
+        .display()
+        .to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+                continue;
+            }
+            seen.lock().unwrap().push(body.clone());
+            // Two children, each answering its own prompt; the parent asks for
+            // one without a level and one with. A body alone cannot tell the
+            // two apart — a parent's history carries the child's prompt — so
+            // the directory does.
+            let reply = if working_dir_of(&body).as_deref() == Some(sub_marker.as_str()) {
+                let answer = if body.contains("kid-one") {
+                    "one"
+                } else {
+                    "two"
+                };
+                sse(&format!("{{\"content\":\"{answer}\"}}"), "null")
+            } else if body.contains("kid-two") {
+                sse("{\"content\":\"done\"}", "null")
+            } else if body.contains("\"role\":\"tool\"") {
+                // The parent's second request: this child with a level named.
+                sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-two\\\",\\\"cwd\\\":\\\"sub\\\",\\\"thinking\\\":\\\"high\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                )
+            } else {
+                sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-one\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                )
+            };
+            answer(&mut stream, &reply, "text/event-stream");
+        }
+    });
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!(
+            "{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\",\"thinking\":{{\"high\":{{\"reasoning_effort\":\"high\"}},\"low\":{{\"reasoning_effort\":\"low\"}}}}}}}},\"model\":\"m/m\",\"thinking\":{{\"m/m\":\"low\"}}}}"
+        ),
+    )
+    .expect("config");
+    let env = [
+        ("HOME", dir.clone()),
+        ("XDG_CONFIG_HOME", dir.join("config")),
+        ("XDG_STATE_HOME", dir.join("state")),
+    ];
+    // The child's directory pins a level of its own: what a hand-over has to
+    // win against, and what the config's `low` for `m/m` cannot decide, since
+    // the child's spec is the same.
+    let pinned = run(&dir, &["-C", "sub"], Some("/thinking high\n"), &env);
+    assert!(
+        pinned.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let out = run(&dir, &["--no-session"], Some("delegate\n"), &env);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stdout.contains("done"), "{stdout:?}");
+    let bodies = bodies.lock().unwrap();
+    let level_of = |prompt: &str| {
+        bodies
+            .iter()
+            .find(|body| {
+                working_dir_of(body).as_deref()
+                    == Some(&*sub.canonicalize().unwrap().display().to_string())
+                    && body.contains(prompt)
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("no request for {prompt}"))
+    };
+    assert!(
+        level_of("kid-one").contains("\"reasoning_effort\":\"low\""),
+        "the child without a level runs this session's, not its directory's"
+    );
+    assert!(
+        level_of("kid-two").contains("\"reasoning_effort\":\"high\""),
+        "the level the call names wins"
+    );
+    drop(bodies);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hand-over after a model switch: the level the catalog settles a model to
+/// is the level the child runs. The state and the config answer `None` for a
+/// model nobody pinned, and the shape's default comes after them — a hand-over
+/// taken before that settle hands the child nothing, and the child then answers
+/// from its own directory instead.
+#[test]
+fn a_model_switch_hands_the_settled_level_to_the_child() {
+    use std::sync::{Arc, Mutex};
+    let dir = scratch("switch");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let sub_marker = sub
+        .canonicalize()
+        .unwrap_or_else(|_| sub.to_path_buf())
+        .display()
+        .to_string();
+    let marker = sub_marker.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"deepseek-v4-pro\",\"context_length\":200000},{\"id\":\"deepseek-flash\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+                continue;
+            }
+            seen.lock().unwrap().push(body.clone());
+            let reply = if working_dir_of(&body).as_deref() == Some(marker.as_str()) {
+                sse("{\"content\":\"one\"}", "null")
+            } else if body.contains("\"role\":\"tool\"") {
+                sse("{\"content\":\"done\"}", "null")
+            } else {
+                sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                )
+            };
+            answer(&mut stream, &reply, "text/event-stream");
+        }
+    });
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    // A provider with no `thinking` table of its own: the embedded catalog is
+    // the only ladder, and `deepseek-flash`'s default is `high`.
+    std::fs::write(
+        config.join("config.json"),
+        format!(
+            "{{\"providers\":{{\"deepseek\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"deepseek/deepseek-v4-pro\"}}"
+        ),
+    )
+    .expect("config");
+    let env = [
+        ("HOME", dir.clone()),
+        ("XDG_CONFIG_HOME", dir.join("config")),
+        ("XDG_STATE_HOME", dir.join("state")),
+    ];
+    // The child's directory pins a level of its own, which is what a hand-over
+    // that handed nothing would fall back to.
+    let pinned = run(
+        &dir,
+        &["-C", "sub", "-m", "deepseek/deepseek-flash"],
+        Some("/thinking low\n"),
+        &env,
+    );
+    assert!(
+        pinned.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let out = run(
+        &dir,
+        &[],
+        Some("/model deepseek/deepseek-flash\ndelegate\n"),
+        &env,
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stdout.contains("done"), "{stdout:?}");
+    let bodies = bodies.lock().unwrap();
+    let child = bodies
+        .iter()
+        .find(|body| working_dir_of(body).as_deref() == Some(sub_marker.as_str()))
+        .cloned()
+        .expect("the child ran");
+    assert!(
+        child.contains("\"reasoning_effort\":\"high\""),
+        "the child runs the level the switch settled, not its directory's pin"
+    );
+    drop(bodies);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `-C`, `-m` and `--no-session`: the child session's own flags. The directory
 /// is the session's, the model overrides the config's seed, and nothing is
 /// written under the state tree.
@@ -557,12 +769,22 @@ fn the_child_flags_set_the_directory_the_model_and_leave_no_session() {
     std::fs::create_dir_all(&config).expect("config dir");
     std::fs::write(
         config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
+        format!(
+            "{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\",\"thinking\":{{\"high\":{{\"reasoning_effort\":\"high\"}},\"low\":{{\"reasoning_effort\":\"low\"}}}}}}}},\"model\":\"m/m\"}}"
+        ),
     )
     .expect("config");
     let out = run(
         &dir,
-        &["-C", "sub", "-m", "m/other", "--no-session"],
+        &[
+            "-C",
+            "sub",
+            "-m",
+            "m/other",
+            "--thinking",
+            "high",
+            "--no-session",
+        ],
         Some("hi\n"),
         &[
             ("HOME", dir.clone()),
@@ -584,6 +806,10 @@ fn the_child_flags_set_the_directory_the_model_and_leave_no_session() {
     assert!(
         body.contains("\"model\":\"other\""),
         "-m wins over the config: {body}"
+    );
+    assert!(
+        body.contains("\"reasoning_effort\":\"high\""),
+        "--thinking is the level the request carries: {body}"
     );
     assert!(
         !dir.join("state/axe/projects").exists(),

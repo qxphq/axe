@@ -74,8 +74,8 @@ const ABOUT: Spec = Spec {
 
 const AGENT: Spec = Spec {
     name: "agent",
-    description: "Run a prompt in a fresh axe session — its own history and working directory — and return that session's final text. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model unless `model` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, and a click on it opens the child's answer and its tool-call trace — the trace is never in a request, though a failed child's result carries its exit status and the last words of its trace. Foreground (default) blocks the turn until the child finishes; ESC kills it. `background: true` returns a task id at once — `bg wait` blocks for it, or its answer arrives as a `[bg]` note, and the child is killed with this session like any bg task. Tool calls run one at a time, so parallel children need `background`. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
-    parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"background":{"type":"boolean","description":"Return a bg task id at once; the answer arrives as a bg note"}},"required":["prompt"]}"#,
+    description: "Run a prompt in a fresh axe session — its own history and working directory — and return that session's final text. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model and thinking level unless `model` or `thinking` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, and a click on it opens the child's answer and its tool-call trace — the trace is never in a request, though a failed child's result carries its exit status and the last words of its trace. Foreground (default) blocks the turn until the child finishes; ESC kills it. `background: true` returns a task id at once — `bg wait` blocks for it, or its answer arrives as a `[bg]` note, and the child is killed with this session like any bg task. Tool calls run one at a time, so parallel children need `background`. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
+    parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"thinking":{"type":"string","description":"Thinking level for the child; default this session's"},"background":{"type":"boolean","description":"Return a bg task id at once; the answer arrives as a bg note"}},"required":["prompt"]}"#,
 };
 
 /// Bytes a `read` call takes off disk before it stops. The model-facing cap is
@@ -900,14 +900,28 @@ const AGENT_TRACE_CHARS: usize = 20_000;
 /// failed, never the whole of it.
 const AGENT_TAIL_LINES: usize = 8;
 
-/// The model an `agent` call runs on when it names none: this session's own
-/// selection. Kept here because a tool sees no session; set at startup and on
-/// `/model`.
+/// The model and the thinking level an `agent` call runs on when it names
+/// neither: this session's own selection. Kept here because a tool sees no
+/// session; `Session::hand_over` sets both at startup and on `/model` and
+/// `/thinking`.
 static AGENT_MODEL: Mutex<Option<String>> = Mutex::new(None);
 
 /// The model an `agent` call that names none hands its child.
 pub(crate) fn set_agent_model(spec: Option<String>) {
     *AGENT_MODEL.lock().unwrap_or_else(PoisonError::into_inner) = spec;
+}
+
+/// The thinking level an `agent` call runs on when it names none, kept beside
+/// the model for the same reason.
+static AGENT_THINKING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The thinking level an `agent` call that names none hands its child: the one
+/// this session settled on, so a child in another directory does not start on a
+/// level of its own.
+pub(crate) fn set_agent_thinking(level: Option<String>) {
+    *AGENT_THINKING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = level;
 }
 
 /// One finished `agent` call. The transcript shows a summary row and a click
@@ -1031,6 +1045,17 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Ok(background) => background.unwrap_or(false),
         Err(e) => return e,
     };
+    // The level the call names, or this session's: the child settles it against
+    // its own model, so a level its model does not carry is clamped there.
+    let thinking =
+        match optional_string(args, "thinking").map(|level| level.filter(|l| !l.is_empty())) {
+            Ok(Some(level)) => Some(level.to_string()),
+            Ok(None) => AGENT_THINKING
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            Err(e) => return e,
+        };
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => return format!("error: agent: {e}"),
@@ -1053,6 +1078,12 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     }
     if let Some(model) = &model {
         cmd.arg("-m").arg(model);
+    }
+    // The level this session is on, which a directory of the child's own would
+    // otherwise answer differently; `settle_level` in the child still clamps it
+    // to the model it runs on.
+    if let Some(level) = &thinking {
+        cmd.arg("--thinking").arg(level);
     }
     // Its own session and process group, so it is killable as a group and
     // cannot type into our prompt; its own tools carry their own confinement.
@@ -2759,7 +2790,7 @@ mod tests {
             .expect("agent is listed");
         let schema = &agent["function"]["parameters"];
         assert_eq!(schema["required"], json!(["prompt"]));
-        for key in ["prompt", "cwd", "model", "background"] {
+        for key in ["prompt", "cwd", "model", "thinking", "background"] {
             assert!(schema["properties"].get(key).is_some(), "{key}");
         }
         // The catalogue is the cached prefix: the mode does not change it, it

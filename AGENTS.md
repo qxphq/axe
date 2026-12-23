@@ -15,9 +15,9 @@ invariants a change must not break.
 2. **No speculative features.** Add a thing when its absence hurts. No alt-screen,
    panes, or permission layer until the REPL is genuinely insufficient. The
    subagent is one tool, `agent`: the binary spawned again — piped,
-   `--no-session`, `--prompt`, on this session's mode and model, in a session
-   and process group of its own — whose final text is the result and whose
-   trace is display-only. The prompt arrives as one message, so no line of it
+   `--no-session`, `--prompt`, on this session's mode, model and thinking
+   level, in a session and process group of its own — whose final text is the
+   result and whose trace is display-only. The prompt arrives as one message, so no line of it
    is ever parsed as a command. Messaging, a roster and continuing a child are
    not in it. MCP servers are the one addition that is a capability
    axe will never build in, and they are additive — no built-in tool moves
@@ -218,8 +218,9 @@ invariants a change must not break.
 
 ## Architecture
 
-- `main.rs` — what a session is: the flags (`-C`, `-m`, `--explore`,
-  `--prompt`, `--no-session`), the lifecycle (startup chooser, `/sessions`, `/new`,
+- `main.rs` — what a session is: the flags (`-C`, `-m`, `--thinking`,
+  `--explore`, `--prompt`, `--no-session`), the lifecycle (startup chooser,
+  `/sessions`, `/new`,
   naming), model and thinking selection (a chooser that typing narrows),
   slash commands, driving a turn (`messages_turn`, `turn`), and the screen's sink
   (`ChannelSink`). Two producers (keys, a turn) feed
