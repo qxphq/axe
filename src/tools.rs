@@ -74,8 +74,8 @@ const ABOUT: Spec = Spec {
 
 const AGENT: Spec = Spec {
     name: "agent",
-    description: "Run a prompt in a fresh axe session — its own history and working directory — and return that session's final text. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model and thinking level unless `model` or `thinking` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, and a click on it opens the child's answer and its tool-call trace — the trace is never in a request, though a failed child's result carries its exit status and the last words of its trace. Foreground (default) blocks the turn until the child finishes; ESC kills it. `background: true` returns a task id at once — `bg wait` blocks for it, or its answer arrives as a `[bg]` note, and the child is killed with this session like any bg task. Tool calls run one at a time, so parallel children need `background`. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
-    parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"thinking":{"type":"string","description":"Thinking level for the child; default this session's"},"background":{"type":"boolean","description":"Return a bg task id at once; the answer arrives as a bg note"}},"required":["prompt"]}"#,
+    description: "Run a prompt in a fresh axe session — its own history and working directory — as a `bg` task and return its task id at once. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model and thinking level unless `model` or `thinking` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, naming its task; the child's trace is display-only, though a failed child's result carries its exit status and the last words of its trace. The child's final text is the task's output: `bg wait` blocks for it, or it arrives as a `[bg]` note, and the child is killed with this session like any bg task. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
+    parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"thinking":{"type":"string","description":"Thinking level for the child; default this session's"}},"required":["prompt"]}"#,
 };
 
 /// Bytes a `read` call takes off disk before it stops. The model-facing cap is
@@ -889,13 +889,6 @@ fn read_output(file: &mut File, max: u64) -> String {
 
 // ---- the agent tool ----
 
-/// Characters of a child session's answer the model sees. Past it the capture
-/// files are kept and named, as a command's are.
-const AGENT_CHARS: usize = 50_000;
-
-/// Characters of a child session's trace a click opens.
-const AGENT_TRACE_CHARS: usize = 20_000;
-
 /// Lines of a failed child's trace the model reads: enough to say why it
 /// failed, never the whole of it.
 const AGENT_TAIL_LINES: usize = 8;
@@ -938,7 +931,8 @@ pub(crate) struct AgentRun {
     pub answer: String,
     pub trace: String,
     pub failed: bool,
-    /// The bg task a background child runs as; `None` for a foreground call.
+    /// The bg task the child runs as. `None` only in a record written when
+    /// `agent` still had a foreground call, which a resume still draws.
     pub background: Option<usize>,
 }
 
@@ -957,7 +951,6 @@ impl AgentRun {
             "answer": self.answer,
             "trace": self.trace,
             "failed": self.failed,
-            // The bg task a background child runs as; absent foreground.
             "background": self.background,
         })
     }
@@ -1041,10 +1034,6 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
                 .clone(),
             Err(e) => return e,
         };
-    let background = match boolean(args, "background") {
-        Ok(background) => background.unwrap_or(false),
-        Err(e) => return e,
-    };
     // The level the call names, or this session's: the child settles it against
     // its own model, so a level its model does not carry is clamped there.
     let thinking =
@@ -1088,7 +1077,7 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     // Its own session and process group, so it is killable as a group and
     // cannot type into our prompt; its own tools carry their own confinement.
     sandbox::child(&mut cmd);
-    let (mut out_file, mut err_file) = match (Capture::new("stdout"), Capture::new("stderr")) {
+    let (out_file, err_file) = match (Capture::new("stdout"), Capture::new("stderr")) {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
     };
@@ -1096,7 +1085,7 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => return format!("error: scratch file: {e}"),
     };
-    let mut child = match cmd
+    let child = match cmd
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_write))
         .stderr(Stdio::from(err_write))
@@ -1105,106 +1094,28 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Ok(child) => child,
         Err(e) => return format!("error: spawn {}: {e}", exe.display()),
     };
-    let pid = child.id() as i32;
     let started = Instant::now();
     let cwd = dir
         .as_deref()
         .map(|dir| dir.display().to_string())
         .unwrap_or_default();
-    let run = |answer: String, trace: String, failed: bool, background: Option<usize>| AgentRun {
-        prompt: prompt.to_string(),
-        cwd: cwd.clone(),
-        model: model.clone().unwrap_or_default(),
-        explore: mode.explore(),
-        seconds: started.elapsed().as_secs_f64(),
-        answer,
-        trace,
-        failed,
-        background,
-    };
-    if background {
-        let id = register_task(child, out_file, err_file, started, mode.explore(), true);
-        AGENT_RUN.with(|slot| {
-            *slot.borrow_mut() = Some(run(String::new(), String::new(), false, Some(id)))
-        });
-        return format!("task {id}: started\n");
-    }
-
-    let mut interrupted = false;
-    let mut too_big = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if cancel.cancelled() && !interrupted {
-                    interrupted = true;
-                    match terminate(&mut child, pid) {
-                        Ok(status) => break status,
-                        Err(e) => return format!("error: wait: {e}"),
-                    }
-                }
-                if !too_big {
-                    let size = out_file.file.metadata().map(|m| m.len()).unwrap_or(0)
-                        + err_file.file.metadata().map(|m| m.len()).unwrap_or(0);
-                    if size > BASH_OUTPUT_CAP {
-                        sandbox::kill_group("-KILL", pid);
-                        too_big = true;
-                    }
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => {
-                sandbox::kill_group("-KILL", pid);
-                return format!("error: wait: {e}");
-            }
-        }
-    };
-
-    let answer = read_output(&mut out_file.file, BASH_BYTES);
-    let trace = truncate(
-        read_output(&mut err_file.file, BASH_BYTES),
-        AGENT_TRACE_CHARS,
-    );
-    let failed = !status.success();
-    // The trace is display-only: a click opens it, no request carries it. The
-    // one exception is a failed child, whose last words are the only reason
-    // the model has for what went wrong — and whose answer, on a failure, is
-    // usually empty.
-    let mut out = String::new();
-    if failed {
-        out.push_str(&format!(
-            "error: the child session {}\n{}\n",
-            exit(status),
-            tail(&trace, AGENT_TAIL_LINES)
-        ));
-    } else if answer.trim().is_empty() {
-        out.push_str("...[the child session wrote nothing]...\n");
-    } else {
-        out.push_str(answer.trim_end_matches('\n'));
-        out.push('\n');
-    }
-    if too_big {
-        out.push_str("output limit 64 MiB exceeded; the child was killed\n");
-    } else if interrupted {
-        out.push_str("interrupted by user (ESC)\n");
-    }
-    let cut = out.chars().count() > AGENT_CHARS;
-    let mut out = truncate(out, AGENT_CHARS);
-    if cut {
-        // The middle is the child's work, and re-running it may not be safe:
-        // keep both captures and name them, as `bash` does.
-        out.push_str(&out_file.name());
-        out.push_str(&err_file.name());
-    }
-    let recorded = if answer.trim().is_empty() && !failed {
-        String::new()
-    } else {
-        truncate(answer.trim_end_matches('\n').to_string(), AGENT_CHARS)
-    };
+    // The child is a `bg` task like any other: the turn goes on while it works
+    // and the answer reaches the model as the task's output.
+    let id = register_task(child, out_file, err_file, started, mode.explore(), true);
     AGENT_RUN.with(|slot| {
-        *slot.borrow_mut() = Some(run(recorded, trace, failed, None));
+        *slot.borrow_mut() = Some(AgentRun {
+            prompt: prompt.to_string(),
+            cwd,
+            model: model.unwrap_or_default(),
+            explore: mode.explore(),
+            seconds: started.elapsed().as_secs_f64(),
+            answer: String::new(),
+            trace: String::new(),
+            failed: false,
+            background: Some(id),
+        })
     });
-    out
+    format!("task {id}: started\n")
 }
 
 // ---- background tasks ----
@@ -2652,8 +2563,6 @@ mod tests {
         assert!(empty.contains("empty"), "{empty}");
         let dir = run(r#"{"prompt":"hi","cwd":"no-such-directory-xyz"}"#);
         assert!(dir.contains("not a directory"), "{dir}");
-        let background = run(r#"{"prompt":"hi","background":"yes"}"#);
-        assert!(background.contains("must be a boolean"), "{background}");
         let model = run(r#"{"prompt":"hi","model":7}"#);
         assert!(model.contains("must be a string"), "{model}");
         let cwd = run(r#"{"prompt":"hi","cwd":false}"#);
@@ -2790,7 +2699,7 @@ mod tests {
             .expect("agent is listed");
         let schema = &agent["function"]["parameters"];
         assert_eq!(schema["required"], json!(["prompt"]));
-        for key in ["prompt", "cwd", "model", "thinking", "background"] {
+        for key in ["prompt", "cwd", "model", "thinking"] {
             assert!(schema["properties"].get(key).is_some(), "{key}");
         }
         // The catalogue is the cached prefix: the mode does not change it, it

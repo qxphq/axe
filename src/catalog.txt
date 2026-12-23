@@ -266,6 +266,7 @@ p	zhipuai	ZHIPU_API_KEY	open.bigmodel.cn
 p	zhipuai-coding-plan	ZHIPU_API_KEY	open.bigmodel.cn
 p	zro	ZRO_API_KEY	zro.moonmath.ai
 m	302ai	MiniMax-M3.1-Flash	124	-	0
+m	302ai	MiniMax-M4	124	-	0
 m	302ai	claude-fable-5	124	-	0
 m	302ai	claude-fable-5-1	124	-	0
 m	302ai	claude-fable-5-2	124	-	0
@@ -289,9 +290,11 @@ m	302ai	gemini-3.8-flash	28	-	0
 m	302ai	gemini-4-argon	28	-	0
 m	302ai	gemini-4-carbon	28	-	0
 m	302ai	gemini-4-hydrogen	60	-	0
+m	302ai	gemini-4-neon	60	-	0
 m	302ai	glm-5.2	80	-	0
 m	302ai	glm-5.3	84	-	0
 m	302ai	glm-5.3-flash	84	-	0
+m	302ai	glm-5.4	84	-	0
 m	302ai	gpt-5	30	-	0
 m	302ai	gpt-5-mini	30	-	0
 m	302ai	gpt-5-pro	16	-	0
@@ -316,15 +319,18 @@ m	302ai	gpt-6.1-sol	124	-	0
 m	302ai	gpt-6.1-terra	125	-	0
 m	302ai	gpt-6.2-astra	124	-	0
 m	302ai	gpt-6.2-sol	124	-	0
+m	302ai	gpt-6.3-astra	124	-	0
 m	302ai	grok-4.3	29	-	0
 m	302ai	grok-4.5	28	-	0
 m	302ai	grok-4.6	60	-	0
 m	302ai	grok-4.7	60	-	0
 m	302ai	kimi-k3	84	-	t
 m	302ai	kimi-k3.1-pro	85	-	0
+m	302ai	kimi-k3.1-pro-highspeed	84	-	0
 m	302ai	o3	28	-	0
 m	302ai	qwen3.8-flash	44	-	t
 m	302ai	qwen3.8-max	44	-	t
+m	302ai	qwen3.8-omni-flash	4	-	0
 m	302ai	qwen4-max	52	-	t
 m	abliteratedllm	deepseek-v4.1-flash-1017	84	-	t
 m	abliteratedllm	deepseek-v4.1-flash-1017-ultrafast	84	-	t
@@ -400,6 +406,7 @@ m	aigrow	gpt-6.1-sol	124	-	0
 m	aigrow	gpt-6.1-terra	125	-	0
 m	aigrow	gpt-6.2-astra	124	-	0
 m	aigrow	gpt-6.2-sol	124	-	0
+m	aigrow	gpt-6.3-astra	124	-	0
 m	aigrow	grok-4.7	60	4	0
 m	aigrow	kimi-k3.1-pro	84	-	0
 m	aigrow	qwen3.8-max	44	-	0
@@ -1883,6 +1890,7 @@ m	greenpt	deepseek-v4-flash-0731	31	-	0
 m	greenpt	deepseek-v4.1-flash	31	-	0
 m	greenpt	deepseek-v4.1-flash-1017	127	-	0
 m	greenpt	deepseek-v4.1-flash-1214	127	-	0
+m	greenpt	deepseek-v4.1-flash-1214-honey	127	-	0
 m	greenpt	gemma4	31	-	0
 m	greenpt	glm-5.2	31	-	0
 m	greenpt	glm-5.2-caveman	31	-	0
@@ -1894,8 +1902,10 @@ m	greenpt	glm-5.2-honey-ultra	31	-	0
 m	greenpt	glm-5.2-ponytail	31	-	0
 m	greenpt	glm-5.2-ponytail-lite	31	-	0
 m	greenpt	glm-5.2-ponytail-ultra	31	-	0
-m	greenpt	glm-5.3	31	-	0
-m	greenpt	glm-5.3-flash	31	-	0
+m	greenpt	glm-5.3	127	-	0
+m	greenpt	glm-5.3-flash	127	-	0
+m	greenpt	glm-5.3-flash-honey	127	-	0
+m	greenpt	glm-5.3-honey	127	-	0
 m	greenpt	gpt-oss-120b	28	-	0
 m	greenpt	green-r	28	-	0
 m	greenpt	green-r-raw	28	-	0
@@ -1903,7 +1913,8 @@ m	greenpt	holo2-30b-a3b	28	-	0
 m	greenpt	kimi-k2.6	31	-	0
 m	greenpt	kimi-k2.7-code	31	-	0
 m	greenpt	kimi-k3	31	-	0
-m	greenpt	kimi-k3.1-pro	31	-	0
+m	greenpt	kimi-k3.1-pro	127	-	0
+m	greenpt	kimi-k3.1-pro-honey	127	-	0
 m	greenpt	minimax-m2.5	31	-	0
 m	greenpt	minimax-m3	31	-	0
 m	greenpt	mistral-medium-3.5-128b	17	-	0
@@ -2009,12 +2020,14 @@ m	hyper	deepseek-v4-pro-0813	84	-	0
 m	hyper	deepseek-v4.1-flash-1017	84	-	0
 m	hyper	deepseek-v4.1-flash-1017-economy	84	-	0
 m	hyper	deepseek-v4.1-flash-1214	84	-	0
+m	hyper	deepseek-v4.1-flash-1214-economy	84	-	0
 m	hyper	ergo-1.0	124	-	0
 m	hyper	gemma-4-26b-a4b-it	28	-	0
 m	hyper	glm-5.3	84	-	0
 m	hyper	glm-5.3-flash	84	-	0
 m	hyper	glm-5.3-flash-economy	84	-	0
 m	hyper	glm-5.4	84	-	0
+m	hyper	glm-5.4-economy	84	-	0
 m	hyper	gpt-oss-120b	127	-	0
 m	hyper	kimi-k3	84	-	0
 m	hyper	kimi-k3.1-pro	84	-	0
@@ -2185,6 +2198,7 @@ m	kenari	gemini-3-8-flash	28	-	0
 m	kenari	gemini-4-carbon	28	-	0
 m	kenari	gemini-4-hydrogen	60	-	0
 m	kenari	gemini-4-neon	60	-	0
+m	kenari	gemini-helium	62	-	0
 m	kenari	glm-4-7-flash:free	29	-	0
 m	kenari	glm-5-3	84	-	0
 m	kenari	glm-5-3-flash	84	-	0
@@ -2366,7 +2380,6 @@ m	kilo	moonshotai/kimi-k3.1-pro:tee	85	-	0
 m	kilo	moonshotai/kimi-k3:tee	85	-	0
 m	kilo	motif-technologies/motif-3	17	-	0
 m	kilo	nex-agi/nex-ic	17	-	0
-m	kilo	nvidia/nemotron-3-nano-30b-a3b	17	-	0
 m	kilo	nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free	17	-	0
 m	kilo	nvidia/nemotron-3-super-120b-a12b	13	-	0
 m	kilo	nvidia/nemotron-3-ultra-550b-a55b	25	-	0
@@ -2666,6 +2679,10 @@ m	lithosai	deepseek-ai/DeepSeek-V4.1-Flash-ultra	85	4	0
 m	lithosai	zai-org/GLM-5.3	84	6	0
 m	lithosai	zai-org/GLM-5.3-Flash	84	6	0
 m	lithosai	zai-org/GLM-5.3-Flash-ultra	84	6	0
+m	llmgateway	arrow-2	124	-	0
+m	llmgateway	arrow-2-telos	124	-	0
+m	llmgateway	arrow-2.5	124	-	0
+m	llmgateway	arrow-2.5-telos	124	-	0
 m	llmgateway	claude-fable-5	124	-	0
 m	llmgateway	claude-fable-5-1	124	-	0
 m	llmgateway	claude-fable-5-2	124	-	0
@@ -2692,6 +2709,8 @@ m	llmgateway	deepseek-v4.1-flash	84	-	t
 m	llmgateway	deepseek-v4.1-flash-1017	84	-	t
 m	llmgateway	deepseek-v4.1-flash-1017-ultrafast	127	-	0
 m	llmgateway	deepseek-v4.1-flash-1214	127	-	0
+m	llmgateway	deepseek-v4.1-flash-1214-abliterated	127	-	0
+m	llmgateway	deepseek-v4.1-flash-1214-uncensored	127	-	0
 m	llmgateway	deepseek-v4.1-flash-cyber	117	-	0
 m	llmgateway	deepseek-v4.1-flash-latest	127	-	0
 m	llmgateway	deepseek-v4.1-flash-uncensored	116	-	0
@@ -3001,6 +3020,8 @@ m	llmgateway-providers	cloudflare/glm-5.3	84	-	0
 m	llmgateway-providers	cloudflare/inkling-2-small	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4-flash	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214	127	-	0
+m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214-abliterated	127	-	0
+m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214-uncensored	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-latest	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-uncensored	116	-	0
 m	llmgateway-providers	consensusprotocol/gemma-4-31b-it	113	-	0
@@ -3102,11 +3123,14 @@ m	llmgateway-providers	inference.net/deepseek-v4.1-flash-1214	117	-	0
 m	llmgateway-providers	inference.net/deepseek-v4.1-flash-cyber	117	-	0
 m	llmgateway-providers	inference.net/deepseek-v4.1-flash-latest	117	-	0
 m	llmgateway-providers	inference.net/ergo-1.0	127	-	0
+m	llmgateway-providers	inference.net/gemma-4-26b-a4b-it	127	-	0
 m	llmgateway-providers	inference.net/glm-5.3	84	-	0
 m	llmgateway-providers	inference.net/glm-5.3-flash	84	-	0
+m	llmgateway-providers	inference.net/inkling-2-mini	127	-	0
 m	llmgateway-providers	inference.net/kimi-k3.1-pro	127	-	0
 m	llmgateway-providers	inference.net/kimi-k3.1-pro-cyber	127	-	0
 m	llmgateway-providers	inference.net/minimax-m3.1-flash	124	-	0
+m	llmgateway-providers	inference.net/qwen3.6-35b-a3b	127	-	0
 m	llmgateway-providers	luminal/deepseek-v4.1-flash	127	-	0
 m	llmgateway-providers	meta/muse-ember-1.0	126	-	0
 m	llmgateway-providers	meta/muse-ember-1.1	126	-	0
@@ -3141,6 +3165,7 @@ m	llmgateway-providers	moonshot/kimi-k3.1-pro-highspeed	84	-	0
 m	llmgateway-providers	morph/deepseek-v4-flash-0731	127	-	0
 m	llmgateway-providers	morph/deepseek-v4.1-flash	84	-	t
 m	llmgateway-providers	morph/deepseek-v4.1-flash-1017	84	-	t
+m	llmgateway-providers	morph/deepseek-v4.1-flash-1214-abliterated	127	-	0
 m	llmgateway-providers	morph/ergo-1.0	127	-	0
 m	llmgateway-providers	morph/glm-5.2	127	-	0
 m	llmgateway-providers	morph/glm-5.3	127	-	0
@@ -3201,6 +3226,10 @@ m	llmgateway-providers	prime-intellect/qwen3.6-35b-a3b	127	-	0
 m	llmgateway-providers	prime-intellect/qwen3.8-27b	44	-	0
 m	llmgateway-providers	prime-intellect/qwen4-35b-a3b	52	-	0
 m	llmgateway-providers	quartz/gemini-3.1-pro-preview	28	-	0
+m	llmgateway-providers	quiver/arrow-2	124	-	0
+m	llmgateway-providers	quiver/arrow-2-telos	124	-	0
+m	llmgateway-providers	quiver/arrow-2.5	124	-	0
+m	llmgateway-providers	quiver/arrow-2.5-telos	124	-	0
 m	llmgateway-providers	reka-ai/deepseek-v4.1-flash	127	-	0
 m	llmgateway-providers	reka-ai/deepseek-v4.1-flash-1017	127	-	0
 m	llmgateway-providers	reka-ai/deepseek-v4.1-flash-1214	127	-	0
@@ -3216,7 +3245,6 @@ m	llmgateway-providers	runpod/kimi-k3.1-pro	127	-	0
 m	llmgateway-providers	runpod/kimi-k3.1-pro-highspeed	127	-	0
 m	llmgateway-providers	runware/deepseek-v4-flash	113	-	0
 m	llmgateway-providers	runware/deepseek-v4.1-flash-1017	117	-	0
-m	llmgateway-providers	runware/gemma-4-31b-it	113	-	0
 m	llmgateway-providers	runware/glm-5.2	127	-	0
 m	llmgateway-providers	runware/glm-5.3	84	-	0
 m	llmgateway-providers	runware/glm-5.3-flash	127	-	0
@@ -3225,6 +3253,7 @@ m	llmgateway-providers	sakana/fugu-max	112	-	0
 m	llmgateway-providers	sakana/fugu-ultra	112	-	0
 m	llmgateway-providers	sakana/fugu-ultra-v2.0	112	-	0
 m	llmgateway-providers	sakana/sakana-namazu	127	-	0
+m	llmgateway-providers	sciforium/deepseek-v4.1-flash-1017	117	-	0
 m	llmgateway-providers	scx-ai-gp/deepseek-v4.1-flash	29	-	0
 m	llmgateway-providers	scx-ai-gp/deepseek-v4.1-flash-1017	29	-	0
 m	llmgateway-providers	scx-ai-gp/deepseek-v4.1-flash-1214	29	-	0
@@ -3243,7 +3272,8 @@ m	llmgateway-providers	scx-ai/gpt-oss-120b	28	-	0
 m	llmgateway-providers	scx-ai/minimax-m2.7	124	-	0
 m	llmgateway-providers	tencent/deepseek-v4-pro	127	-	0
 m	llmgateway-providers	tencent/deepseek-v4.1-flash	127	-	0
-m	llmgateway-providers	tencent/deepseek-v4.1-flash-1017	127	-	0
+m	llmgateway-providers	tencent/deepseek-v4.1-flash-1214	127	-	0
+m	llmgateway-providers	tencent/deepseek-v4.1-flash-latest	127	-	0
 m	llmgateway-providers	tencent/glm-5	127	-	0
 m	llmgateway-providers	tencent/glm-5-turbo	124	-	0
 m	llmgateway-providers	tencent/glm-5.1	124	-	0
@@ -3620,13 +3650,14 @@ m	nano-gpt	anthropic/claude-opus-4.8:thinking	124	-	0
 m	nano-gpt	anthropic/claude-opus-5	124	-	0
 m	nano-gpt	anthropic/claude-opus-5.5	124	-	0
 m	nano-gpt	anthropic/claude-opus-5.6	92	-	0
-m	nano-gpt	anthropic/claude-opus-latest	124	-	0
+m	nano-gpt	anthropic/claude-opus-latest	92	-	0
 m	nano-gpt	anthropic/claude-sonnet-4.5	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-4.5:thinking	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-4.6	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-4.6:thinking	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-5.5	28	-	0
 m	nano-gpt	anthropic/claude-sonnet-5.5:thinking	124	-	0
+m	nano-gpt	anthropic/claude-sonnet-5.6	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-5:thinking	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-latest	124	-	0
 m	nano-gpt	astorias/kimi-k3.1-pro-uncensored	124	-	0
@@ -3636,6 +3667,7 @@ m	nano-gpt	bytedance/doubao-seed-character	17	-	0
 m	nano-gpt	claw-high	84	-	0
 m	nano-gpt	claw-low	84	-	0
 m	nano-gpt	claw-medium	84	-	0
+m	nano-gpt	coralbricks/deepseek-v4.1-flash-abliterated	85	-	0
 m	nano-gpt	dealignai/deepseek-v4.1-flash-1214-uncensored	17	-	0
 m	nano-gpt	dealignai/deepseek-v4.1-flash-1214-uncensored:thinking	17	-	0
 m	nano-gpt	dealignai/qwen4-35b-a3b-abliterated	93	-	0
@@ -4406,9 +4438,11 @@ m	orcarouter	anthropic/claude-opus-4.7	28	-	0
 m	orcarouter	anthropic/claude-opus-4.8	28	-	0
 m	orcarouter	anthropic/claude-opus-5	28	-	0
 m	orcarouter	anthropic/claude-opus-5.5	28	-	0
+m	orcarouter	anthropic/claude-opus-5.6	28	-	0
 m	orcarouter	anthropic/claude-sonnet-4.6	28	-	0
 m	orcarouter	anthropic/claude-sonnet-5	28	-	0
 m	orcarouter	anthropic/claude-sonnet-5.5	28	-	0
+m	orcarouter	anthropic/claude-sonnet-5.6	28	-	0
 m	orcarouter	deepseek/deepseek-v4-flash	84	-	t
 m	orcarouter	deepseek/deepseek-v4-flash-0731	84	-	t
 m	orcarouter	deepseek/deepseek-v4-flash-vision-exp	84	-	t
@@ -5165,13 +5199,15 @@ m	stepping-stone	deepseek-ai/DeepSeek-V4-Flash-0731	84	-	t
 m	stepping-stone	openai/gpt-oss-120b	28	-	0
 m	stepping-stone	zai-org/GLM-5.3-Flash	84	6	0
 m	subq	subq-savant-1.4	84	4	0
+m	subq	subq-savant-1.5	84	4	0
 m	superbot-gg	superbot	85	4	0
 m	superbot-gg	superbot-fast	5	2	0
 m	synthetic	hf:Amazon-FMR/Ergo	124	-	0
-m	synthetic	hf:Qwen/Qwen3.8-27B	29	-	0
-m	synthetic	hf:deepseek-ai/DeepSeek-V4.1-Flash-1017	117	-	0
+m	synthetic	hf:Qwen/Qwen3.8-27B	44	-	0
+m	synthetic	hf:deepseek-ai/DeepSeek-V4.1-Flash-1214	117	-	0
 m	synthetic	hf:moonshotai/Kimi-K3.1-Pro	84	-	0
 m	synthetic	hf:openai/gpt-oss-120b	29	-	0
+m	synthetic	hf:thinkingmachines/Inkling-2-Mini	44	-	0
 m	synthetic	hf:zai-org/GLM-4.7-Flash	29	-	0
 m	synthetic	hf:zai-org/GLM-5.3	84	-	0
 m	synthetic	hf:zai-org/GLM-5.3-Flash	84	-	0
@@ -5686,11 +5722,11 @@ m	venice	claude-sonnet-5	124	-	0
 m	venice	claude-sonnet-5-5	124	-	0
 m	venice	claude-sonnet-5-6	124	-	0
 m	venice	deepseek-v3.2	29	-	0
-m	venice	deepseek-v4-1-flash	85	-	0
 m	venice	deepseek-v4-1-flash-1017	85	-	0
 m	venice	deepseek-v4-1-flash-1017-ultrafast	85	-	0
 m	venice	deepseek-v4-1-flash-1017-uncensored	85	-	0
 m	venice	deepseek-v4-1-flash-1214	85	-	0
+m	venice	deepseek-v4-1-flash-1214-unrestricted	85	-	0
 m	venice	deepseek-v4-1-flash-uncensored	85	-	0
 m	venice	deepseek-v4-flash	29	-	0
 m	venice	deepseek-v4-flash-0731	85	-	0
@@ -5730,7 +5766,6 @@ m	venice	muse-glimmer-1-5	60	-	0
 m	venice	muse-spark-open	60	-	0
 m	venice	muse-wonder	93	-	0
 m	venice	nvidia-nemotron-3-5-lightning-30b-a3b	29	-	0
-m	venice	nvidia-nemotron-3-ultra-550b-a55b	29	-	0
 m	venice	obliteratus-kimi-k3-1-pro	85	-	0
 m	venice	olafangensan-glm-4.7-flash-heretic	29	-	0
 m	venice	openai-gpt-52	61	-	0
@@ -5960,6 +5995,8 @@ m	vercel	tencent/hy4-preview	17	-	0
 m	vercel	thinkingmachines/inkling-2-mini	127	-	0
 m	vercel	thinkingmachines/inkling-2-small	126	-	0
 m	vercel	thinkingmachines/inkling-small	127	-	0
+m	vercel	upstage/solar-mini-4.5	127	-	0
+m	vercel	upstage/solar-pro-4	127	-	0
 m	vercel	xiaomi/mimo-v2.6-flash	31	-	0
 m	vercel	xiaomi/mimo-v2.6-pro	31	-	0
 m	vercel	xiaomi/mimo-v2.6-pro-ultraspeed	31	-	0
