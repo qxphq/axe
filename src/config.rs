@@ -529,6 +529,17 @@ fn parse_provider(name: &str, v: &Value) -> Result<ProviderConfig, String> {
                          request body"
                     ));
                 }
+                // A level is merged into the request body last, so it may add
+                // provider fields but not replace the ones axe builds: a
+                // `"stream": false` there would break every reply in silence.
+                for key in ["model", "messages", "tools", "stream", "stream_options"] {
+                    if body.get(key).is_some() {
+                        return Err(format!(
+                            "{context}\"thinking.{level}\" may not set \"{key}\": \
+                             the request's own fields are axe's"
+                        ));
+                    }
+                }
                 pairs.push((level.clone(), body.clone()));
             }
             pairs
@@ -981,6 +992,18 @@ mod tests {
 
     /// A key the file does not define changes nothing, and is named for the
     /// startup line: a typo is never silent and never fatal.
+    #[test]
+    fn a_thinking_level_may_not_set_the_requests_own_fields() {
+        let value = serde_json::json!({"providers":{"p":{"base_url":"http://h","thinking":{
+            "high":{"reasoning_effort":"high","stream":false}
+        }}}});
+        let err = parse_value(&value).err().unwrap();
+        assert!(
+            err.contains("thinking.high") && err.contains("\"stream\""),
+            "{err}"
+        );
+    }
+
     #[test]
     fn a_key_the_file_does_not_define_is_ignored_and_named() {
         let cfg = parse_value(&serde_json::json!({

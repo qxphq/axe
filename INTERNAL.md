@@ -111,7 +111,9 @@ listing its models; MCP is a second input, `mcp.json` beside it.
 | `thinking` | level name → object merged into the request body; overrides the embedded catalog |
 
 A thinking level is merged on top of the entry's fields, so `max_tokens` in a
-level is a per-level ceiling. Without a `thinking` table, axe follows the
+level is a per-level ceiling; it may not name the request's own fields
+(`model`, `messages`, `tools`, `stream`, `stream_options`), which is a config
+error. Without a `thinking` table, axe follows the
 catalog embedded in the binary (a models.dev snapshot, `src/catalog.txt`): a
 known model gets its ladder (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 `max`), an effort level is spelt `{"reasoning_effort": level}`, the toggle rung
@@ -120,7 +122,9 @@ requests omit the fields.
 
 MCP servers live in `mcp.json` beside this file and in a project's `.mcp.json`
 ([MCP servers](#mcp-servers)). Providers are asked for their model lists in
-parallel at startup; one that does not answer in 10 s is skipped with a line.
+parallel at startup; after the first answer the chooser waits at most 5 s more,
+and a provider still silent stays connecting and joins the session when it
+answers.
 
 ## Instructions
 

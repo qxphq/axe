@@ -320,7 +320,15 @@ fn connect(
                 .map_err(|e| format!("bad hostname {}: {e}", ep.host))?;
             let conn =
                 ClientConnection::new(tls_config()?, name).map_err(|e| format!("tls: {e}"))?;
-            Ok(Stream::Tls(Box::new(StreamOwned::new(conn, stream))))
+            let mut owned = StreamOwned::new(conn, stream);
+            // The handshake is driven here, not by the first write, so a
+            // certificate or hostname refusal is named as TLS rather than as a
+            // failed write.
+            owned
+                .conn
+                .complete_io(&mut owned.sock)
+                .map_err(|e| format!("tls: {}", silent(e, read_timeout)))?;
+            Ok(Stream::Tls(Box::new(owned)))
         }
     }
 }
@@ -365,9 +373,20 @@ impl<R: Read> Read for BodyReader<R> {
                 }
                 if *remaining == 0 {
                     let line = read_line_raw(&mut self.inner)?;
+                    // The peer closed before the `0` terminator: a body cut in
+                    // half is a truncation, not the end of the body.
+                    if line.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "truncated chunk",
+                        ));
+                    }
                     let size = line.trim().split(';').next().unwrap_or("").trim();
                     if size.is_empty() {
-                        return Ok(0);
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("bad chunk size: {line:?}"),
+                        ));
                     }
                     let size = usize::from_str_radix(size, 16).map_err(|_| {
                         io::Error::new(
@@ -413,6 +432,8 @@ pub struct Response {
     /// The socket's read timeout, for the error that says it ran out.
     read_timeout: Duration,
     pub content_type: Option<String>,
+    /// The `Content-Encoding` the body arrived in: only `identity` is read.
+    content_encoding: Option<String>,
     pub location: Option<String>,
     /// Every response header, names lowercased. Transport details such as
     /// `Mcp-Session-Id` live here.
@@ -422,13 +443,35 @@ pub struct Response {
 
 impl Response {
     pub fn read_all(&mut self) -> io::Result<String> {
+        self.whole_body()?;
         let mut out = String::new();
         self.reader
             .by_ref()
-            .take(BODY_MAX)
+            .take(BODY_MAX + 1)
             .read_to_string(&mut out)
             .map_err(|e| silent(e, self.read_timeout))?;
+        // A body cut at the cap is not the whole body: saying so beats
+        // handing a truncated JSON document on to a parser.
+        if out.len() as u64 > BODY_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("body larger than {BODY_MAX} bytes"),
+            ));
+        }
         Ok(out)
+    }
+
+    /// A body's coding is checked before it is read as text: a gzipped body
+    /// read as UTF-8 fails with an error about bytes, not about the encoding.
+    fn whole_body(&self) -> io::Result<()> {
+        match self.content_encoding.as_deref() {
+            None => Ok(()),
+            Some(coding) if coding.trim().eq_ignore_ascii_case("identity") => Ok(()),
+            Some(coding) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported content-encoding: {coding}"),
+            )),
+        }
     }
 
     /// Read at most `limit` bytes: the cap is on bytes off the wire. Decoded
@@ -449,6 +492,7 @@ impl Response {
         limit: u64,
         deadline: Instant,
     ) -> io::Result<(Vec<u8>, bool)> {
+        self.whole_body()?;
         let mut out = Vec::new();
         let mut chunk = [0u8; 8192];
         while (out.len() as u64) < limit {
@@ -469,6 +513,7 @@ impl Response {
     }
 
     pub fn read_line(&mut self) -> io::Result<Option<String>> {
+        self.whole_body()?;
         let mut line = String::new();
         let n = self
             .reader
@@ -599,47 +644,67 @@ pub fn request_with_timeout(
     let _ = stream.flush();
 
     let mut reader = BufReader::new(stream);
-
-    let status_line = read_line(&mut reader, read_timeout)?;
-    let mut parts = status_line.split_whitespace();
-    let _version = parts.next();
-    let status = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| format!("bad status line: {status_line:?}"))?;
-
-    let mut content_length = None;
-    let mut chunked = false;
-    let mut content_type = None;
-    let mut location = None;
-    let mut headers_out: Vec<(String, String)> = Vec::new();
     let mut head_bytes = 0u64;
-    loop {
-        let line = read_line(&mut reader, read_timeout)?;
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        head_bytes += line.len() as u64;
-        if head_bytes > HEAD_BYTES || headers_out.len() >= HEAD_LINES {
-            return Err("response headers too large".into());
-        }
-        if let Some((name, value)) = trimmed.split_once(':') {
-            let name = name.trim().to_ascii_lowercase();
-            let value = value.trim();
-            headers_out.push((name.clone(), value.to_string()));
-            if name == "content-length" {
-                content_length = value.parse::<u64>().ok();
-            } else if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
-            {
-                chunked = true;
-            } else if name == "content-type" {
-                content_type.get_or_insert_with(|| value.to_string());
-            } else if name == "location" {
-                location.get_or_insert_with(|| value.to_string());
+
+    // A 1xx interim head (100 Continue, 103 Early Hints) is not the answer:
+    // its block is skipped and the real status line follows it.
+    let (status, content_length, chunked, content_type, location, content_encoding, headers_out) = loop {
+        let status_line = read_line(&mut reader, read_timeout)?;
+        let mut parts = status_line.split_whitespace();
+        let _version = parts.next();
+        let status = parts
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| format!("bad status line: {status_line:?}"))?;
+
+        let mut content_length = None;
+        let mut chunked = false;
+        let mut content_type = None;
+        let mut location = None;
+        let mut content_encoding = None;
+        let mut headers_out: Vec<(String, String)> = Vec::new();
+        loop {
+            let line = read_line(&mut reader, read_timeout)?;
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            head_bytes += line.len() as u64;
+            if head_bytes > HEAD_BYTES || headers_out.len() >= HEAD_LINES {
+                return Err("response headers too large".into());
+            }
+            if let Some((name, value)) = trimmed.split_once(':') {
+                let name = name.trim().to_ascii_lowercase();
+                let value = value.trim();
+                headers_out.push((name.clone(), value.to_string()));
+                if name == "content-length" {
+                    content_length = value.parse::<u64>().ok();
+                } else if name == "transfer-encoding"
+                    && value.to_ascii_lowercase().contains("chunked")
+                {
+                    chunked = true;
+                } else if name == "content-type" {
+                    content_type.get_or_insert_with(|| value.to_string());
+                } else if name == "location" {
+                    location.get_or_insert_with(|| value.to_string());
+                } else if name == "content-encoding" {
+                    content_encoding.get_or_insert_with(|| value.to_string());
+                }
             }
         }
-    }
+        if (100..200).contains(&status) {
+            continue;
+        }
+        break (
+            status,
+            content_length,
+            chunked,
+            content_type,
+            location,
+            content_encoding,
+            headers_out,
+        );
+    };
 
     let state = if matches!(status, 204 | 304) {
         // A status that cannot carry a body: a 304 may even name the length of
@@ -660,6 +725,7 @@ pub fn request_with_timeout(
         status,
         read_timeout,
         content_type,
+        content_encoding,
         location,
         headers: headers_out,
         reader: BufReader::new(BodyReader {
@@ -973,6 +1039,51 @@ mod tests {
             },
         };
         assert!(bad.read(&mut buf).is_err());
+    }
+
+    #[test]
+    fn a_chunked_body_cut_before_its_terminator_is_a_truncation() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec();
+        let server = Server::new(vec![raw]);
+        let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
+        let err = res.read_all().unwrap_err().to_string();
+        assert!(err.contains("truncated chunk"), "{err}");
+    }
+
+    #[test]
+    fn a_body_in_another_coding_is_refused_by_name() {
+        let server = Server::new(vec![reply(
+            "200 OK",
+            &[
+                ("Content-Type", "text/event-stream"),
+                ("Content-Encoding", "gzip"),
+            ],
+            "\u{1f}8b",
+        )]);
+        let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
+        let err = res.read_all().unwrap_err().to_string();
+        assert!(err.contains("unsupported content-encoding: gzip"), "{err}");
+        let err = res.read_line().unwrap_err().to_string();
+        assert!(err.contains("unsupported content-encoding: gzip"), "{err}");
+    }
+
+    #[test]
+    fn an_interim_response_is_skipped_for_the_real_one() {
+        let raw =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".to_vec();
+        let server = Server::new(vec![raw]);
+        let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
+        assert_eq!(res.status, 200);
+        assert_eq!(res.read_all().unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_body_over_the_cap_is_an_error_not_a_cut_document() {
+        let body = "x".repeat((BODY_MAX + 16) as usize);
+        let server = Server::new(vec![reply("200 OK", &[], &body)]);
+        let mut res = request(&server.ep, "GET", "/", None, &[], None, None).unwrap();
+        let err = res.read_all().unwrap_err().to_string();
+        assert!(err.contains("larger than"), "{err}");
     }
 
     #[test]

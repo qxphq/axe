@@ -2109,6 +2109,10 @@ impl Session {
         };
 
         match result {
+            // The user stopped it: closing the socket ends the read early, so
+            // the reply comes back cut and that is the cancellation, not the
+            // provider's doing.
+            Ok(_) | Err(_) if cancel.cancelled() => console.output("× Compaction cancelled\n"),
             // A summary the provider cut is only part of the session: the
             // history stays as it was, and the line says why. It is the same
             // test a turn's answer gets.
@@ -2154,7 +2158,6 @@ impl Session {
                 "compaction: the model returned nothing ({})",
                 summary::no_text(&reply)
             )),
-            Err(_) if cancel.cancelled() => console.output("× Compaction cancelled\n"),
             Err(e) => console.error(&e),
         }
         if let Some(screen) = console.screen() {
@@ -4444,6 +4447,40 @@ mod tests {
         );
         assert!(session.used.is_none(), "the old count is gone");
         assert_eq!(before, 3);
+    }
+
+    #[test]
+    fn a_cancelled_compaction_is_not_reported_as_a_cut_summary() {
+        // A provider that takes the request and never answers: the interrupt
+        // is what ends the read, and the line says so.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                held.push(stream);
+            }
+        });
+        let mut session = bare_session();
+        session.providers[0].ep = http::parse_url(&format!("http://127.0.0.1:{port}")).unwrap();
+        session.record(json!({ "role": "assistant", "content": "an answer" }));
+        let before = session.messages.all().to_vec();
+        let (tx, rx) = events();
+        tx.send(down(KeyCode::Esc)).unwrap();
+        tx.send(down(KeyCode::Esc)).unwrap();
+        let mut screen = ui::Screen::test_screen(60, 20);
+        let left = session.compact(&mut Console::Screen {
+            screen: &mut screen,
+            rx: &rx,
+        });
+        assert!(left.is_none());
+        assert_eq!(session.messages.all(), before, "the history is unchanged");
+        let rows = screen.transcript();
+        assert!(
+            rows.iter().any(|row| row.contains("Compaction cancelled")),
+            "{rows:?}"
+        );
+        drop(tx);
     }
 
     #[test]

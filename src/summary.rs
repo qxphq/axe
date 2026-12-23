@@ -291,6 +291,7 @@ mod tests {
             }),
             finish_reason: Some("length".into()),
             complete: true,
+            dropped: 0,
         };
         assert_eq!(
             no_text(&reply),

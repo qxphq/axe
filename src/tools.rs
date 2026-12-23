@@ -310,6 +310,8 @@ pub fn system_prompt() -> String {
 pub fn execute(name: &str, args: &str, cancel: &Cancel, mode: Mode) -> String {
     let args: Value = match serde_json::from_str(args) {
         Ok(v) => v,
+        // A no-argument call some providers stream as an empty string is `{}`.
+        Err(_) if args.trim().is_empty() => serde_json::json!({}),
         Err(e) => return format!("error: invalid arguments: {e}"),
     };
     match name {
@@ -1567,6 +1569,16 @@ pub(crate) fn cleanup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_argument_string_runs_the_tool_as_no_arguments() {
+        let out = execute("about", "", &Cancel::new(), Mode::Explore);
+        assert!(
+            !out.starts_with("error: invalid arguments"),
+            "{}",
+            &out[..out.len().min(120)]
+        );
+    }
 
     #[test]
     fn a_read_that_finds_nothing_says_which_nothing() {
