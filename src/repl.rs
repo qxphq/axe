@@ -19,6 +19,9 @@ use crate::ui;
 pub(crate) enum Input {
     /// The committed line.
     Line(String),
+    /// A chooser's filter: taken without committing it, so it makes no
+    /// transcript block and no history step.
+    Query(String),
     /// Shift+Tab: explore mode, handled without touching the history.
     Explore,
     /// Enter on a chooser: the selected row.
@@ -315,6 +318,9 @@ pub(crate) fn readline(
         match event {
             Event::Key(key) => match screen.apply_key(key) {
                 ui::Action::Submit if screen.is_empty() => {}
+                ui::Action::Submit if screen.menu_open() => {
+                    return Some(Input::Query(screen.take_query()));
+                }
                 ui::Action::Submit => return Some(Input::Line(screen.commit())),
                 ui::Action::Explore => return Some(Input::Explore),
                 // The selection is the host's, not the session's: a quote
@@ -330,8 +336,10 @@ pub(crate) fn readline(
                 ui::Action::MenuAccept => return Some(Input::Menu(screen.menu_selected())),
                 ui::Action::MenuCancel => {
                     // The list stays in the transcript: a chooser that closes
-                    // must not leave blank rows where it was.
+                    // must not leave blank rows where it was. The query goes
+                    // with it — an abandoned filter is not a typed message.
                     screen.clear_menu(true);
+                    let _ = screen.take_query();
                     screen.repaint();
                     return Some(Input::Cancel);
                 }
@@ -415,7 +423,7 @@ pub(crate) fn choose(
                 screen.clear_menu(true);
                 return None;
             }
-            Some(Input::Line(line)) => query = line.trim().to_string(),
+            Some(Input::Query(line)) | Some(Input::Line(line)) => query = line.trim().to_string(),
             Some(Input::Explore) => continue,
             Some(Input::Note(note)) => {
                 crate::tools::restore_note(note);

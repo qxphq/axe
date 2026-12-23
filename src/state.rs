@@ -163,44 +163,54 @@ fn set_level(list: &mut Vec<(String, String)>, spec: &str, level: &str) {
     }
 }
 
-/// Read both defaults.
+/// Read both defaults. A file that cannot be parsed yields a fresh start; the
+/// line that says why comes from `load_default_noted`, so the caller writes it
+/// where output belongs (the screen or stderr), never this module.
 pub fn load_default() -> Defaults {
+    load_default_noted().0
+}
+
+/// `load_default`, with the warning a broken file deserves.
+pub fn load_default_noted() -> (Defaults, Option<String>) {
     let Some(file) = default_file() else {
-        return Defaults::default();
+        return (Defaults::default(), None);
     };
     let raw = match fs::read_to_string(&file) {
         Ok(raw) => raw,
-        Err(_) => return Defaults::default(),
+        Err(_) => return (Defaults::default(), None),
     };
     match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => Defaults {
-            model: v["model"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
-            thinking: v["thinking"]
-                .as_object()
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, l)| Some((k.clone(), l.as_str()?.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            models: v["models"]
-                .as_object()
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(spec, value)| {
-                            Some((spec.clone(), crate::catalog::shape_from_json(value)?))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        },
-        Err(e) => {
-            crate::text::warn(&format!("cannot parse {}: {e}", file.display()));
-            Defaults::default()
-        }
+        Ok(v) => (
+            Defaults {
+                model: v["model"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                thinking: v["thinking"]
+                    .as_object()
+                    .map(|map| {
+                        map.iter()
+                            .filter_map(|(k, l)| Some((k.clone(), l.as_str()?.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                models: v["models"]
+                    .as_object()
+                    .map(|map| {
+                        map.iter()
+                            .filter_map(|(spec, value)| {
+                                Some((spec.clone(), crate::catalog::shape_from_json(value)?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
+            None,
+        ),
+        Err(e) => (
+            Defaults::default(),
+            Some(format!("cannot parse {}: {e}", file.display())),
+        ),
     }
 }
 
@@ -723,6 +733,12 @@ mod tests {
 
             fs::write(default_file().unwrap(), "{ not json").unwrap();
             assert!(load_default().model.is_none());
+            // The broken file's line comes back to the caller to show where
+            // output belongs, not written from here.
+            let (defaults, warning) = load_default_noted();
+            assert!(defaults.model.is_none());
+            let warning = warning.expect("a broken file is named");
+            assert!(warning.contains("cannot parse"), "{warning}");
             // An empty spec is no default either, and a level is a string.
             fs::write(
                 default_file().unwrap(),

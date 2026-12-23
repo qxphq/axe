@@ -829,6 +829,9 @@ impl Session {
                             self.startup.clear();
                             continue;
                         }
+                        // No chooser here: the startup list closes the moment a
+                        // key is typed, so a Submit always commits.
+                        Some(Input::Query(_)) => continue,
                         None => break,
                     }
                 }
@@ -1022,12 +1025,8 @@ impl Session {
         // The count belonged to the old model's window.
         self.forget_count();
         let spec = self.spec();
-        self.thinking = level_of(
-            &self.state,
-            &state::load_default(),
-            &self.cfg_thinking,
-            &spec,
-        );
+        let defaults = self.defaults();
+        self.thinking = level_of(&self.state, &defaults, &self.cfg_thinking, &spec);
         self.thinking = level_of(
             &self.state,
             &state::load_default(),
@@ -1050,7 +1049,7 @@ impl Session {
             // this one's pin goes: otherwise the new default would never apply
             // here and the command would read as a no-op.
             Scope::Global => {
-                let mut defaults = state::load_default();
+                let mut defaults = self.defaults();
                 defaults.model = Some(spec);
                 match self.save_defaults(&defaults) {
                     Err(e) => self.warn(e),
@@ -1124,7 +1123,7 @@ impl Session {
             // this `provider/id`, so this one's goes: otherwise the default
             // would never apply here and the command would read as a no-op.
             Scope::Global => {
-                let mut defaults = state::load_default();
+                let mut defaults = self.defaults();
                 defaults.set_thinking(&spec, level.as_str());
                 self.save_defaults(&defaults).and_then(|()| {
                     if self.state.thinking_for(&spec).is_some() {
@@ -1155,6 +1154,17 @@ impl Session {
 
     /// Recompute the catalog shape for the current model and settle the level
     /// against it. A provider with its own `thinking` table is left alone.
+    /// The global defaults, with the line a broken file deserves shown where
+    /// output belongs: a warning from inside `state.rs` would write to stderr
+    /// under a live screen.
+    fn defaults(&mut self) -> state::Defaults {
+        let (defaults, warning) = state::load_default_noted();
+        if let Some(warning) = warning {
+            self.warn(warning);
+        }
+        defaults
+    }
+
     fn refresh_shape(&mut self) {
         if !self.providers[self.provider].cfg.thinking.is_empty() {
             self.shape = None;
@@ -1162,7 +1172,7 @@ impl Session {
             return;
         }
         let spec = self.spec();
-        let saved = state::load_default().shape_for(&spec);
+        let saved = self.defaults().shape_for(&spec);
         let resolution = catalog::resolve(
             &self.providers[self.provider].cfg,
             &self.model,
@@ -1217,7 +1227,7 @@ impl Session {
                     .and_then(|at| at.parse::<usize>().ok())
                     .and_then(|at| shapes.get(at).cloned());
                 if let Some(shape) = chosen {
-                    let mut defaults = state::load_default();
+                    let mut defaults = self.defaults();
                     defaults.set_shape(&spec, &shape);
                     if let Err(e) = self.save_defaults(&defaults) {
                         self.warn(e);
@@ -1648,7 +1658,7 @@ impl Session {
             .collect();
         let on = match scope {
             Scope::Dir => self.thinking.clone(),
-            Scope::Global => state::load_default().thinking_for(&self.spec()),
+            Scope::Global => self.defaults().thinking_for(&self.spec()),
         };
         let header = match scope {
             Scope::Dir => "Thinking levels",
@@ -2548,7 +2558,7 @@ impl Session {
                         _ => match scope {
                             Scope::Dir => console.output(&format!("Thinking: {label}\n")),
                             Scope::Global => {
-                                let on = state::load_default().thinking_for(&self.spec());
+                                let on = self.defaults().thinking_for(&self.spec());
                                 console.output(&format!(
                                     "Default thinking: {} (a directory without one starts here)\n",
                                     on.as_deref().unwrap_or("not set")
@@ -2874,6 +2884,11 @@ impl Held {
             return;
         }
         let line = screen.take();
+        // A line of nothing but spaces is no message at all: it leaves no
+        // queue row and no `█` block when the turn would have read it.
+        if line.trim().is_empty() {
+            return;
+        }
         let turn = match parse_command(&line) {
             Command::Turn(input) => {
                 queue
@@ -5334,6 +5349,19 @@ mod tests {
 
     /// Two Esc presses behind a turn that had already finished: the whole
     /// answer is on screen, so no "partial reply" line and no lost notice.
+    /// A line of nothing but spaces is no message: it never becomes a queue
+    /// row or a `█` block.
+    #[test]
+    fn a_whitespace_line_is_not_submitted() {
+        let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
+        let mut screen = ui::Screen::test_screen(40, 12);
+        screen.insert_text("   ");
+        let mut held = Held::default();
+        held.submit(&mut screen, &queue);
+        assert!(held.queued.is_empty(), "a blank line takes no queue row");
+        assert!(screen.is_empty(), "and the prompt is cleared");
+    }
+
     #[test]
     fn a_cancel_after_a_finished_turn_is_no_interrupt() {
         let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
