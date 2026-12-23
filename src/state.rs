@@ -182,7 +182,13 @@ pub fn load_default_noted() -> (Defaults, Option<String>) {
     };
     let raw = match fs::read_to_string(&file) {
         Ok(raw) => raw,
-        Err(_) => return (Defaults::default(), None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Defaults::default(), None),
+        Err(e) => {
+            return (
+                Defaults::default(),
+                Some(format!("cannot read {}: {e}", file.display())),
+            );
+        }
     };
     match serde_json::from_str::<Value>(&raw) {
         Ok(v) => (
@@ -204,7 +210,7 @@ pub fn load_default_noted() -> (Defaults, Option<String>) {
                     .map(|map| {
                         map.iter()
                             .filter_map(|(spec, value)| {
-                                Some((spec.clone(), crate::catalog::shape_from_json(value)?))
+                                Some((spec.clone(), crate::catalog::Shape::from_json(value)?))
                             })
                             .collect()
                     })
@@ -236,7 +242,7 @@ pub fn save_default(defaults: &Defaults) -> Result<(), String> {
     let models: serde_json::Map<String, Value> = defaults
         .models
         .iter()
-        .map(|(spec, shape)| (spec.clone(), crate::catalog::shape_to_json(shape)))
+        .map(|(spec, shape)| (spec.clone(), shape.to_json()))
         .collect();
     let value = serde_json::json!({
         "model": defaults.model,
@@ -394,10 +400,12 @@ fn write_history_file(path: &Path, lines: &[String]) -> io::Result<()> {
     let tmp = temp(path);
     let mut text = String::new();
     for line in lines {
-        if let Ok(encoded) = serde_json::to_string(line) {
-            text.push_str(&encoded);
-            text.push('\n');
-        }
+        // A `&String` always encodes; if that ever stopped being true the
+        // rewrite fails rather than losing the line silently.
+        let encoded = serde_json::to_string(line)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        text.push_str(&encoded);
+        text.push('\n');
     }
     write_private(&tmp, &text)?;
     fs::rename(&tmp, path)

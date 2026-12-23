@@ -68,7 +68,10 @@ pub fn load(cwd: Option<&Path>, extra: &[PathBuf]) -> Loaded {
             roots.push((dir, Scope::Project));
         }
     }
-    if let Some(dir) = crate::config::path().parent() {
+    if let Some(dir) = crate::config::path()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
         roots.push((dir.join("skills"), Scope::Global));
     }
     if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {

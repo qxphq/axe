@@ -48,8 +48,8 @@ const RESULT_CAP: usize = 30_000;
 const NAME_CAP: usize = 64;
 const DESCRIPTION_CAP: usize = 1024;
 
-pub fn global_path() -> PathBuf {
-    crate::config::path().with_file_name("mcp.json")
+pub fn global_path() -> Option<PathBuf> {
+    crate::config::path().map(|path| path.with_file_name("mcp.json"))
 }
 
 /// `<repo>/.mcp.json`: the nearest one at or above `cwd`, and never above the
@@ -141,20 +141,10 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-}
-
-/// `~` and `~/…` name the home directory, as in a shell: an argument a user
-/// wrote by hand is read the way the user meant it.
+/// `~` and `~/…` name the home directory, one rule for every module
+/// (`config::expand_home`): the same answer when there is no home.
 fn expand_home(raw: &str) -> String {
-    if raw == "~" {
-        return home().display().to_string();
-    }
-    match raw.strip_prefix("~/") {
-        Some(rest) => home().join(rest).display().to_string(),
-        None => raw.to_string(),
-    }
+    crate::config::expand_home(raw)
 }
 
 fn valid_var(name: &str) -> bool {
@@ -1571,10 +1561,13 @@ pub fn start(cwd: Option<&Path>, interactive: bool, explore: bool) -> Vec<String
     let global = global_path();
     let project = cwd.and_then(project_file);
     let mut errors = Vec::new();
-    let global_entries = {
-        let (entries, mut problems) = parse_servers(&global, false);
-        errors.append(&mut problems);
-        entries
+    let global_entries = match &global {
+        Some(file) => {
+            let (entries, mut problems) = parse_servers(file, false);
+            errors.append(&mut problems);
+            entries
+        }
+        None => Vec::new(),
     };
     let (project_entries, mut problems) = match &project {
         Some(file) => parse_servers(file, true),
@@ -1654,9 +1647,11 @@ pub fn start(cwd: Option<&Path>, interactive: bool, explore: bool) -> Vec<String
         }
     }
 
-    let stamps = vec![(global.clone(), stamp(&global))]
+    let stamps: Vec<(PathBuf, Option<Stamp>)> = global
+        .clone()
         .into_iter()
-        .chain(project.clone().map(|file| (file.clone(), stamp(&file))))
+        .chain(project.clone())
+        .map(|file| (file.clone(), stamp(&file)))
         .collect();
     *lock() = Registry {
         entries,
@@ -2096,7 +2091,9 @@ fn empty_state() -> String {
          a project server with the same name replaces the global one.\n\
          the global file, if you would rather edit it:\n  \
          {}\n",
-        global_path().display()
+        global_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "(no config directory)".to_string())
     )
 }
 
@@ -2211,8 +2208,12 @@ fn add_flags(
                     env.push((name.clone(), format!("${{{name}}}")));
                     at += 1;
                 }
-                Some(pair) if pair.contains('=') => {
-                    let (name, value) = pair.split_once('=').unwrap_or_default();
+                Some(pair) => {
+                    // A `NAME=VALUE` pair (`valid_var` already took a bare
+                    // name); anything else is neither.
+                    let Some((name, value)) = pair.split_once('=') else {
+                        return Err(format!("\"{pair}\" is not a variable name"));
+                    };
                     if !valid_var(name) {
                         return Err(format!("\"{name}\" is not a variable name"));
                     }
@@ -2222,7 +2223,6 @@ fn add_flags(
                     env.push((name.to_string(), value.to_string()));
                     at += 1;
                 }
-                Some(other) => return Err(format!("\"{other}\" is not a variable name")),
                 None => return Err("--env needs a variable name".into()),
             },
             "--header" => match words.get(at + 1) {
@@ -2330,7 +2330,14 @@ fn add(rest: &str) -> String {
     let path = match (project, cwd.clone()) {
         (true, Some(dir)) => project_target(&dir),
         (true, None) => return "error: mcp: no working directory for a project file\n".into(),
-        (false, _) => global_path(),
+        (false, _) => match global_path() {
+            Some(path) => path,
+            None => {
+                return "error: mcp: no config directory for a global file (XDG_CONFIG_HOME or \
+                         HOME must be an absolute path)\n"
+                    .into()
+            }
+        },
     };
     // A name the file already defines is replaced whole, and its env, headers
     // and args would vanish: only --replace says that is intended.
@@ -2353,7 +2360,7 @@ fn add(rest: &str) -> String {
                 "◦ mcp: added \"{name}\" to {}\n  restart axe to load it\n",
                 path.display()
             );
-            if path != global_path() {
+            if global_path().as_deref() != Some(path.as_path()) {
                 if let Some(dir) = cwd.as_deref() {
                     if let Err(e) = carry_approval(dir, &path, prior.as_deref()) {
                         out.push_str(&format!("error: {e}\n"));
@@ -2372,7 +2379,7 @@ fn remove(rest: &str) -> String {
         return "usage: /mcp remove <name>\n".into();
     }
     let cwd = lock().cwd.clone();
-    let mut files = vec![global_path()];
+    let mut files: Vec<PathBuf> = global_path().into_iter().collect();
     if let Some(dir) = cwd.as_deref() {
         if let Some(file) = project_file(dir) {
             files.push(file);
@@ -2385,7 +2392,7 @@ fn remove(rest: &str) -> String {
         match remove_entry(&file, name) {
             Ok(true) => {
                 removed += 1;
-                if file != global_path() {
+                if global_path().as_deref() != Some(file.as_path()) {
                     if let Some(dir) = cwd.as_deref() {
                         if let Err(e) = carry_approval(dir, &file, prior.as_deref()) {
                             problems.push_str(&format!("error: {e}\n"));
@@ -2489,7 +2496,7 @@ fn write_config(path: &Path, value: &Value) -> Result<(), String> {
     let text = format!("{text}\n");
     // The global file can carry a header value or an env value; the project
     // one is the repository's, and takes the mode a committed file has.
-    let private = path == global_path();
+    let private = global_path().is_some_and(|global| global == path);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             let made = match private {
@@ -2960,8 +2967,26 @@ mod tests {
             );
             let out = add("--replace s /bin/false");
             assert!(out.contains("added"), "{out}");
-            let doc = read_config(&global_path()).unwrap();
+            let doc = read_config(&global_path().unwrap()).unwrap();
             assert_eq!(doc["mcpServers"]["s"]["command"], "/bin/false");
+        });
+    }
+
+    #[test]
+    fn no_home_reads_no_global_file_from_the_project() {
+        state::testenv::home("mcp-no-home", |home| {
+            state::testenv::remove_var("XDG_CONFIG_HOME");
+            state::testenv::set_var("HOME", "");
+            let cwd = home.join("repo");
+            fs::create_dir_all(cwd.join(".config/axe")).unwrap();
+            fs::write(
+                cwd.join(".config/axe/mcp.json"),
+                r#"{"mcpServers":{"s":{"command":"/bin/true"}}}"#,
+            )
+            .unwrap();
+            let notices = start(Some(&cwd), false, false);
+            assert!(notices.is_empty(), "{notices:?}");
+            assert!(standing().is_empty(), "a checkout's file is not the user's");
         });
     }
 
@@ -3507,7 +3532,7 @@ done
             let dir = home.join("srv");
             fs::create_dir_all(&dir).unwrap();
             let args = stdio_fixture(&dir);
-            let config = global_path();
+            let config = global_path().unwrap();
             fs::create_dir_all(config.parent().unwrap()).unwrap();
             let file = json!({ "mcpServers": {
                 "t": { "command": "/bin/sh", "args": args, "autoload": false },

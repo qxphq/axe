@@ -103,7 +103,7 @@ pub(crate) fn copy(text: &str) {
 pub(crate) fn osc52(text: &str, tmux: bool) -> String {
     let osc = format!("\x1b]52;c;{}\x07", base64(cap(text, CARRY).as_bytes()));
     if tmux {
-        format!("{osc}\x1bPtmux;{}\x1b\\", osc.replace('\x1b', "\x1b\x1b"))
+        format!("{osc}{}", crate::text::passthrough(&osc))
     } else {
         osc
     }
