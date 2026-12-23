@@ -172,7 +172,9 @@ fn usage() -> String {
 config: {}
 commands: /help inside a session; the model reads the manual with `about`
 ",
-        config::path().display()
+        config::path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(no config directory)".to_string())
     )
 }
 
@@ -714,8 +716,12 @@ fn help_text() -> String {
         "{HELP}\nconfig: {}\n  \
          every key is described in the manual; the model reads it with `about`\n\
          MCP servers: {} for every directory, <repo>/.mcp.json for one project",
-        config::path().display(),
-        mcp::global_path().display(),
+        config::path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(no config directory)".to_string()),
+        mcp::global_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(no config directory)".to_string()),
     )
 }
 
@@ -2011,8 +2017,7 @@ impl Session {
                  global   {}/skills/ and ~/.agents/skills/<name>/SKILL.md\n  \
                  name and description load at startup, the body on /skill:<name>\n",
                 config::path()
-                    .parent()
-                    .map(|dir| dir.display().to_string())
+                    .and_then(|p| p.parent().map(|dir| dir.display().to_string()))
                     .unwrap_or_else(|| ".".to_string())
             ));
         }
@@ -2120,17 +2125,17 @@ impl Session {
             console.output("◦ nothing to compact\n");
             return None;
         }
-        // Half the window, as characters: the request has to fit with room for
-        // the answer. 50 000 tokens is the most `/compact` will send.
-        let budget = self
-            .context()
-            .map(|window| {
-                usize::try_from(window)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(2)
-            })
-            .unwrap_or(60_000)
-            .min(200_000);
+        // Half the window, as characters (four characters to a token), capped
+        // at 200 000; a provider that reports no window gets 60 000, a
+        // transcript a 32k model can still take.
+        const MOST: usize = 200_000;
+        const UNKNOWN: usize = 60_000;
+        let budget = match self.context() {
+            Some(window) => usize::try_from(window.saturating_mul(2))
+                .unwrap_or(MOST)
+                .min(MOST),
+            None => UNKNOWN,
+        };
         // The newest conversation stays verbatim beside the summary, so the
         // model does not have to re-read the files it was just working on.
         let conversation = self.messages.conversation();
@@ -3479,7 +3484,7 @@ mod tests {
         // Read under the environment lock: a test that moves HOME could change
         // the path between `help_text` and this line.
         crate::state::testenv::with_env_lock(|| {
-            assert!(help_text().contains(&*config::path().to_string_lossy()));
+            assert!(help_text().contains(&*config::path().unwrap().to_string_lossy()));
         });
         for name in slash::COMMANDS {
             assert!(HELP.contains(name), "{name} is missing from HELP");
@@ -3643,7 +3648,7 @@ mod tests {
             assert!(text.contains(needle), "{needle} missing from usage");
         }
         crate::state::testenv::with_env_lock(|| {
-            assert!(usage().contains(&*config::path().to_string_lossy()));
+            assert!(usage().contains(&*config::path().unwrap().to_string_lossy()));
         });
     }
 

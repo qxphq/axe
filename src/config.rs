@@ -134,14 +134,60 @@ pub struct Config {
     pub unknown: Vec<String>,
 }
 
-pub fn path() -> PathBuf {
+/// The user's home directory, when the environment names an absolute one.
+pub(crate) fn home() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// `~` and `~/…` name the home directory, with the home given (so every
+/// caller answers the same when there is none: the text is left as written).
+pub(crate) fn expand_home_in(raw: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return raw.to_string();
+    };
+    let home = home.display().to_string();
+    let home = home.trim_end_matches('/');
+    if raw == "~" {
+        return if home.is_empty() {
+            "/".to_string()
+        } else {
+            home.to_string()
+        };
+    }
+    match raw.strip_prefix("~/") {
+        Some(rest) => format!("{home}/{rest}"),
+        None => raw.to_string(),
+    }
+}
+
+/// `~` in a path from the config, a command line or a tool call: one rule.
+pub(crate) fn expand_home(raw: &str) -> String {
+    expand_home_in(raw, home().as_deref())
+}
+
+/// The config file's path, or `None` when neither `XDG_CONFIG_HOME` nor
+/// `HOME` names an absolute directory: a relative path would let the working
+/// directory supply the "global" config — a repository shipping
+/// `.config/axe/config.json` or `mcp.json` would be read as the user's.
+pub fn path() -> Option<PathBuf> {
     if let Ok(dir) = env::var("XDG_CONFIG_HOME") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("axe/config.json");
+        let dir = PathBuf::from(dir);
+        if !dir.as_os_str().is_empty() && dir.is_absolute() {
+            return Some(dir.join("axe/config.json"));
         }
     }
-    let home = env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".config/axe/config.json")
+    Some(home()?.join(".config/axe/config.json"))
+}
+
+/// The startup line for a run with no config path, when there is none.
+pub fn unkept() -> Option<&'static str> {
+    path().is_none().then_some(
+        "neither XDG_CONFIG_HOME nor HOME names an absolute directory: no config is read or \
+         written",
+    )
 }
 
 const EXAMPLE: &str = r#"{
@@ -190,7 +236,7 @@ pub const COMPATIBLE: &str = "compatible";
 /// A hosted preset's entry, the same one the example file carries; `None` for
 /// the endpoint the user describes.
 pub fn preset(name: &str) -> Option<Value> {
-    let example: Value = serde_json::from_str(EXAMPLE).ok()?;
+    let example: Value = serde_json::from_str(EXAMPLE).expect("the example config parses");
     example["providers"].get(name).cloned()
 }
 
@@ -245,7 +291,7 @@ impl Endpoint {
 /// The file as a document, for setup to change. A missing file is the
 /// example without its providers: setup writes the file it would have created.
 pub fn document() -> Result<Value, String> {
-    let p = path();
+    let p = path().ok_or(NO_CONFIG_DIR)?;
     match fs::read_to_string(&p) {
         Ok(raw) => {
             if let Some(key) = duplicate_key(&raw) {
@@ -273,7 +319,9 @@ fn providers_of(doc: &mut Value) -> Result<&mut serde_json::Map<String, Value>, 
         return Err(format!(
             "{} names its provider with a top-level \"base_url\"; move it under \
              \"providers\" first",
-            path().display()
+            path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "the config".to_string())
         ));
     }
     if doc["providers"].is_null() {
@@ -322,7 +370,7 @@ pub fn remove(doc: &mut Value, name: &str) -> Result<(), String> {
 /// Replace the file with `doc`: owner-only, beside it then renamed, so a crash
 /// leaves the old file rather than half of the new one.
 pub fn save(doc: &Value) -> Result<(), String> {
-    let p = path();
+    let p = path().ok_or(NO_CONFIG_DIR)?;
     if let Some(dir) = p.parent() {
         if !dir.exists() {
             fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -332,6 +380,9 @@ pub fn save(doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
     crate::mcp::write_atomic(&p, &format!("{text}\n"), true)
 }
+
+const NO_CONFIG_DIR: &str =
+    "no config directory: neither XDG_CONFIG_HOME nor HOME names an absolute directory";
 
 const AGENTS_LIMIT: usize = 48 * 1024;
 
@@ -401,16 +452,12 @@ pub fn find_agents(dir: &Path) -> Option<PathBuf> {
 /// Resolve a config path: `~` and `~/` are expanded, relative paths are
 /// relative to the directory holding the config file.
 fn resolve_path(raw: &str) -> PathBuf {
-    let home = || PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into()));
-    if raw == "~" {
-        return home();
-    }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return home().join(rest);
+    if raw == "~" || raw.starts_with("~/") {
+        return PathBuf::from(expand_home(raw));
     }
     let p = PathBuf::from(raw);
     if p.is_relative() {
-        if let Some(dir) = path().parent() {
+        if let Some(dir) = path().and_then(|p| p.parent().map(Path::to_path_buf)) {
             return dir.join(p);
         }
     }
@@ -612,7 +659,7 @@ fn parse_provider(name: &str, v: &Value) -> Result<ProviderConfig, String> {
 }
 
 pub fn load() -> Result<Config, String> {
-    let p = path();
+    let p = path().ok_or(NO_CONFIG_DIR)?;
     let raw = match fs::read_to_string(&p) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1212,6 +1259,18 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_or_missing_home_has_no_config_path() {
+        testenv::home("config-no-home", |_| {
+            testenv::remove_var("XDG_CONFIG_HOME");
+            testenv::set_var("HOME", "rel");
+            assert!(path().is_none(), "a relative HOME is no answer");
+            assert!(unkept().is_some());
+            assert!(load().is_err());
+            assert!(save(&serde_json::json!({})).is_err());
+        });
+    }
+
+    #[test]
     fn a_thinking_level_may_not_set_the_requests_own_fields() {
         let value = serde_json::json!({"providers":{"p":{"base_url":"http://h","thinking":{
             "high":{"reasoning_effort":"high","stream":false}
@@ -1482,7 +1541,7 @@ mod tests {
         testenv::home("config-first-run", |_home| {
             let err = load().err().unwrap();
             assert!(err.contains("created default config"), "{err}");
-            let file = path();
+            let file = path().unwrap();
             let text = std::fs::read_to_string(&file).unwrap();
             assert!(text.contains("\"providers\""), "the example is the file");
             let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
@@ -1496,7 +1555,7 @@ mod tests {
     #[test]
     fn a_broken_config_names_itself() {
         testenv::home("config-broken", |_home| {
-            let file = path();
+            let file = path().unwrap();
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, "{ nope").unwrap();
             let err = load().err().unwrap();
@@ -1524,7 +1583,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 cfg.skills[0],
-                path().parent().unwrap().join("relative"),
+                path().unwrap().parent().unwrap().join("relative"),
                 "a relative path is relative to the config file"
             );
             assert_eq!(

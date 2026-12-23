@@ -409,20 +409,7 @@ fn optional_string<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, S
 /// would land in a directory of that name under the working directory.
 fn path(args: &Value) -> Result<String, String> {
     let raw = string(args, "path")?;
-    Ok(match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() => tilde(raw, &home),
-        _ => raw.to_string(),
-    })
-}
-
-fn tilde(raw: &str, home: &str) -> String {
-    if raw == "~" {
-        return home.to_string();
-    }
-    match raw.strip_prefix("~/") {
-        Some(rest) => format!("{}/{rest}", home.trim_end_matches('/')),
-        None => raw.to_string(),
-    }
+    Ok(crate::config::expand_home(raw))
 }
 
 pub(crate) fn integer(args: &Value, name: &str) -> Result<Option<u64>, String> {
@@ -1794,13 +1781,23 @@ mod tests {
 
     #[test]
     fn tilde_expands_to_home() {
-        assert_eq!(tilde("~", "/h"), "/h");
-        assert_eq!(tilde("~/a/b", "/h"), "/h/a/b");
-        assert_eq!(tilde("~/a", "/h/"), "/h/a");
-        assert_eq!(tilde("~/a", "/"), "/a");
-        assert_eq!(tilde("~user/a", "/h"), "~user/a");
-        assert_eq!(tilde("a/~/b", "/h"), "a/~/b");
-        assert_eq!(tilde("/abs", "/h"), "/abs");
+        let home = Path::new("/h");
+        let expand = |raw: &str| crate::config::expand_home_in(raw, Some(home));
+        assert_eq!(expand("~"), "/h");
+        assert_eq!(expand("~/a/b"), "/h/a/b");
+        assert_eq!(expand("~user/a"), "~user/a");
+        assert_eq!(expand("a/~/b"), "a/~/b");
+        assert_eq!(expand("/abs"), "/abs");
+        assert_eq!(
+            crate::config::expand_home_in("~/a", Some(Path::new("/h/"))),
+            "/h/a"
+        );
+        assert_eq!(
+            crate::config::expand_home_in("~/a", Some(Path::new("/"))),
+            "/a"
+        );
+        // With no home there is nothing to expand: the text stays as written.
+        assert_eq!(crate::config::expand_home_in("~/a", None), "~/a");
     }
 
     #[test]

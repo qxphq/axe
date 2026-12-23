@@ -80,7 +80,7 @@ impl Shape {
         text
     }
 
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "mask": self.mask,
             "toggle": self.toggle,
@@ -88,7 +88,7 @@ impl Shape {
         })
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
         let mask = u8::try_from(value.get("mask")?.as_u64()?).ok()?;
         let toggle = value.get("toggle").and_then(Value::as_bool)?;
         let default = match value.get("default") {
@@ -320,19 +320,39 @@ fn distinct(shapes: Vec<&Shape>) -> Vec<Shape> {
     out
 }
 
-/// The `default.json` shape for a saved pick, or `None` when a hand-edited
-/// value is not a shape.
-pub fn shape_from_json(value: &Value) -> Option<Shape> {
-    Shape::from_json(value)
-}
-
-pub fn shape_to_json(shape: &Shape) -> Value {
-    shape.to_json()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every default index the committed snapshot carries names a rung the
+    /// reader knows: a generator whose ladder drifted would otherwise drop
+    /// model rows in silence.
+    #[test]
+    fn every_default_in_the_snapshot_is_a_rung_of_the_ladder() {
+        let text = include_str!("catalog.txt");
+        let mut defaults = 0;
+        for line in text.lines() {
+            if !line.starts_with("m\t") {
+                continue;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() < 6 {
+                continue;
+            }
+            if fields[4] == "-" {
+                continue;
+            }
+            let Some(at) = fields[4].parse::<usize>().ok() else {
+                panic!("a default that is not an index: {line}");
+            };
+            assert!(
+                at < LADDER.len(),
+                "default index {at} past the ladder: {line}"
+            );
+            defaults += 1;
+        }
+        assert!(defaults > 0, "the snapshot carries no default at all");
+    }
 
     #[test]
     fn deepseek_shape_and_default() {

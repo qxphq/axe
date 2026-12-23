@@ -25,6 +25,34 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The env a piped run needs to keep its config and state in `dir`.
+fn envs(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    vec![
+        ("HOME", dir.to_path_buf()),
+        ("XDG_CONFIG_HOME", dir.join("config")),
+        ("XDG_STATE_HOME", dir.join("state")),
+    ]
+}
+
+/// A config with the one loopback provider and the model, under `dir`.
+fn write_config(dir: &Path, port: u16) {
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!(
+            "{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"
+        ),
+    )
+    .expect("config");
+}
+
+/// A path as the binary will see it: symlinked temp roots resolve differently.
+fn canonical(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// An SSE body carrying one chunk and the stream's own terminator.
 fn sse(delta: &str, finish: &str) -> String {
     let chunk = format!(
@@ -186,25 +214,10 @@ fn run(dir: &Path, args: &[&str], input: Option<&str>, envs: &[(&str, PathBuf)])
 fn without_a_terminal_the_answer_is_stdout_and_the_tool_call_is_stderr() {
     let dir = scratch("split");
     let port = provider();
-    let config = dir.join("config/axe");
-    std::fs::create_dir_all(&config).expect("config dir");
-    std::fs::write(
-        config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
-    )
-    .expect("config");
+    write_config(&dir, port);
     std::fs::write(dir.join("notes.txt"), "hello\n").expect("notes");
 
-    let out = run(
-        &dir,
-        &[],
-        Some("read notes.txt\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    let out = run(&dir, &[], Some("read notes.txt\n"), &envs(&dir));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
@@ -239,23 +252,8 @@ data: [DONE]\n\n";
         }
     });
     let dir = scratch("thoughts");
-    let config = dir.join("config/axe");
-    std::fs::create_dir_all(&config).expect("config dir");
-    std::fs::write(
-        config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
-    )
-    .expect("config");
-    let out = run(
-        &dir,
-        &[],
-        Some("/thoughts\nask\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    write_config(&dir, port);
+    let out = run(&dir, &[], Some("/thoughts\nask\n"), &envs(&dir));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
@@ -319,16 +317,7 @@ fn a_session_header_carries_the_session_id_on_every_request() {
     )
     .expect("config");
     std::fs::write(dir.join("notes.txt"), "hello\n").expect("notes");
-    let out = run(
-        &dir,
-        &[],
-        Some("read notes.txt\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    let out = run(&dir, &[], Some("read notes.txt\n"), &envs(&dir));
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -355,13 +344,7 @@ fn a_session_header_carries_the_session_id_on_every_request() {
 fn unsafe_starts_the_session_on_the_writing_side_of_the_mode() {
     let dir = scratch("unsafe");
     let port = mode_provider();
-    let config = dir.join("config/axe");
-    std::fs::create_dir_all(&config).expect("config dir");
-    std::fs::write(
-        config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
-    )
-    .expect("config");
+    write_config(&dir, port);
     let envs: [(&str, PathBuf); 3] = [
         ("HOME", dir.clone()),
         ("XDG_CONFIG_HOME", dir.join("config")),
@@ -384,6 +367,7 @@ fn unsafe_starts_the_session_on_the_writing_side_of_the_mode() {
         assert!(stdout.contains("mode: off"), "{flag}: {stdout:?}");
     }
     // The config still decides a run that names no flag.
+    let config = dir.join("config/axe");
     std::fs::write(
         config.join("config.json"),
         format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\",\"explore_by_default\":false}}"),
@@ -456,23 +440,8 @@ fn a_piped_run_asks_once_and_takes_its_first_request_as_the_title() {
             }
         }
     });
-    let config = dir.join("config/axe");
-    std::fs::create_dir_all(&config).expect("config dir");
-    std::fs::write(
-        config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
-    )
-    .expect("config");
-    let out = run(
-        &dir,
-        &[],
-        Some("tidy the notes\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    write_config(&dir, port);
+    let out = run(&dir, &[], Some("tidy the notes\n"), &envs(&dir));
     assert!(
         out.status.success(),
         "{}",
@@ -527,11 +496,7 @@ fn bg_wait(id: usize) -> String {
 /// second request did and did not carry.
 fn agent_provider(sub: &Path) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::sync::{Arc, Mutex};
-    let sub = sub
-        .canonicalize()
-        .unwrap_or_else(|_| sub.to_path_buf())
-        .display()
-        .to_string();
+    let sub = canonical(sub).display().to_string();
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -588,23 +553,8 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     let sub = dir.join("sub");
     std::fs::create_dir_all(&sub).expect("sub dir");
     let (port, bodies) = agent_provider(&sub);
-    let config = dir.join("config/axe");
-    std::fs::create_dir_all(&config).expect("config dir");
-    std::fs::write(
-        config.join("config.json"),
-        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
-    )
-    .expect("config");
-    let out = run(
-        &dir,
-        &[],
-        Some("delegate\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    write_config(&dir, port);
+    let out = run(&dir, &[], Some("delegate\n"), &envs(&dir));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
@@ -621,11 +571,7 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     // No request carried the record or the trace, and the child's mode note
     // never flipped: the `/explore off` line in the prompt was a message,
     // not a command.
-    let sub_marker = sub
-        .canonicalize()
-        .unwrap_or_else(|_| sub.to_path_buf())
-        .display()
-        .to_string();
+    let sub_marker = canonical(&sub).display().to_string();
     let bodies = bodies.lock().unwrap();
     let child_bodies: Vec<&String> = bodies
         .iter()
@@ -642,8 +588,7 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
         .iter()
         .rev()
         .find(|body| {
-            working_dir_of(body).as_deref()
-                != Some(&*sub.canonicalize().unwrap().display().to_string())
+            working_dir_of(body).as_deref() != Some(&*canonical(&sub).display().to_string())
         })
         .expect("the parent's second request");
     assert!(
@@ -687,11 +632,7 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
     std::fs::create_dir_all(&sub).expect("sub dir");
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
-    let sub_marker = sub
-        .canonicalize()
-        .unwrap_or_else(|_| sub.to_path_buf())
-        .display()
-        .to_string();
+    let sub_marker = canonical(&sub).display().to_string();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
     thread::spawn(move || {
@@ -773,8 +714,7 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
         bodies
             .iter()
             .find(|body| {
-                working_dir_of(body).as_deref()
-                    == Some(&*sub.canonicalize().unwrap().display().to_string())
+                working_dir_of(body).as_deref() == Some(&*canonical(&sub).display().to_string())
                     && body.contains(prompt)
             })
             .cloned()
@@ -805,11 +745,7 @@ fn a_model_switch_hands_the_settled_level_to_the_child() {
     std::fs::create_dir_all(&sub).expect("sub dir");
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
-    let sub_marker = sub
-        .canonicalize()
-        .unwrap_or_else(|_| sub.to_path_buf())
-        .display()
-        .to_string();
+    let sub_marker = canonical(&sub).display().to_string();
     let marker = sub_marker.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
@@ -950,18 +886,14 @@ fn the_child_flags_set_the_directory_the_model_and_leave_no_session() {
             "--no-session",
         ],
         Some("hi\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
+        &envs(&dir),
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
     assert!(stdout.contains("here"), "{stdout:?}");
     let body = bodies.lock().unwrap().pop().expect("one request");
-    let canonical = sub.canonicalize().expect("sub");
+    let canonical = canonical(&sub);
     assert_eq!(
         working_dir_of(&body).as_deref(),
         Some(&*canonical.display().to_string()),
@@ -980,16 +912,7 @@ fn the_child_flags_set_the_directory_the_model_and_leave_no_session() {
         "--no-session wrote under the state tree"
     );
     // A directory that is not there is named, and nothing runs.
-    let out = run(
-        &dir,
-        &["-C", "missing"],
-        Some("hi\n"),
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    let out = run(&dir, &["-C", "missing"], Some("hi\n"), &envs(&dir));
     assert!(!out.status.success(), "a missing -C directory must not run");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("-C missing"), "{stderr:?}");
@@ -1039,11 +962,7 @@ fn a_prompt_flag_is_one_message_no_line_of_it_a_command() {
         &dir,
         &["--no-session", "--prompt", prompt],
         None,
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
+        &envs(&dir),
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1084,16 +1003,7 @@ fn a_prompt_flag_is_one_message_no_line_of_it_a_command() {
 #[test]
 fn naming_both_mode_flags_is_refused() {
     let dir = scratch("modes");
-    let out = run(
-        &dir,
-        &["--unsafe", "--explore"],
-        None,
-        &[
-            ("HOME", dir.clone()),
-            ("XDG_CONFIG_HOME", dir.join("config")),
-            ("XDG_STATE_HOME", dir.join("state")),
-        ],
-    );
+    let out = run(&dir, &["--unsafe", "--explore"], None, &envs(&dir));
     assert!(!out.status.success(), "both flags must not run");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("--unsafe and --explore"), "{stderr:?}");

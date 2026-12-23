@@ -94,7 +94,9 @@ and `web_search` keeps the head of its list. An MCP server's tools join the same
 
 ## Config
 
-`~/.config/axe/config.json` (`$XDG_CONFIG_HOME/axe/config.json`), read strictly
+`~/.config/axe/config.json` (`$XDG_CONFIG_HOME/axe/config.json`); with neither
+`XDG_CONFIG_HOME` nor `HOME` naming an absolute directory there is no config
+path, so no config or global `mcp.json` is read and startup says so. Read strictly
 where it matters: a known key of the wrong type is an error naming the file and
 the key, while a key axe does not define is ignored and named once at startup.
 `providers` and a top-level `base_url` are alternatives, not both.

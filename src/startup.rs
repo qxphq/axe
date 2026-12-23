@@ -42,7 +42,10 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     let mut log = interactive.then(StartLog::default);
     // No file yet: a terminal asks which providers to write; a pipe gets the
     // example file and the line that says to edit it.
-    let setup = !config::path().exists() && interactive;
+    if let Some(line) = config::unkept() {
+        warn(&mut log, line);
+    }
+    let setup = config::path().is_some_and(|p| !p.exists()) && interactive;
     if setup {
         first_run(log.as_mut().expect("a first start is interactive"))?;
     }
@@ -969,7 +972,12 @@ fn first_run(log: &mut StartLog) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let (_, keys) = repl::spawn_keys(tx, stop.clone());
-    let file = config::path();
+    let Some(file) = config::path() else {
+        return Err(
+            "no config directory: neither XDG_CONFIG_HOME nor HOME names an absolute directory"
+                .into(),
+        );
+    };
     keep(
         log,
         &mut screen,
@@ -1238,7 +1246,12 @@ fn settle(
                 keep(
                     log,
                     screen,
-                    &format!("◦ Saved {name} to {}\n", config::path().display()),
+                    &format!(
+                        "◦ Saved {name} to {}\n",
+                        config::path()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "(no config directory)".to_string())
+                    ),
                     false,
                 );
                 Some(provider)

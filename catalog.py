@@ -12,14 +12,22 @@ import sys
 import urllib.request
 
 URL = "https://models.dev/experimental/v2.0/api.json"
-LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+# The same seven rungs, in the same order as `src/catalog.rs`'s LADDER: the
+# bitmask below is read back by that list. models.dev spells the first rung
+# "none"; the binary spells it "off".
+LADDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+ALIASES = {"none": "off"}
 OUT = "src/catalog.txt"
 
 
+def rung(value):
+    return ALIASES.get(value, value)
+
+
 def shape(reasoning):
-    supported = [v for v in (reasoning.get("effort") or []) if v in LADDER]
+    supported = [rung(v) for v in (reasoning.get("effort") or []) if rung(v) in LADDER]
     toggle = bool(reasoning.get("toggle"))
-    if not any(v != "none" for v in supported):
+    if not any(v != "off" for v in supported):
         return None
     mask = 0
     for i, level in enumerate(LADDER):
@@ -27,8 +35,8 @@ def shape(reasoning):
             mask |= 1 << i
     default = None
     d = reasoning.get("default")
-    if isinstance(d, dict) and d.get("type") == "effort" and d.get("value") in LADDER:
-        default = LADDER.index(d["value"])
+    if isinstance(d, dict) and d.get("type") == "effort" and rung(d.get("value", "")) in LADDER:
+        default = LADDER.index(rung(d["value"]))
     return mask, default, toggle
 
 

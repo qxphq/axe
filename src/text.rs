@@ -163,16 +163,21 @@ pub fn notification(via: crate::config::Via, title: &str, body: &str, tmux: bool
         Via::Osc777 => format!("\x1b]777;notify;{};{}\x07", field(title), field(body)),
     };
     if tmux {
-        format!("\x1bPtmux;{}\x1b\\", osc.replace('\x1b', "\x1b\x1b"))
+        passthrough(&osc)
     } else {
         osc
     }
 }
 
-/// Keep both ends of an oversized result: the error is at the end and the
-/// command is at the start, and the model can tell what was cut.
+/// An OSC inside tmux's DCS passthrough: every ESC doubled, the DCS closed
+/// with ST. tmux forwards it only with `allow-passthrough`; one rule, one
+/// owner, for the notification and for OSC 52 alike.
+pub(crate) fn passthrough(osc: &str) -> String {
+    format!("\x1bPtmux;{}\x1b\\", osc.replace('\x1b', "\x1b\x1b"))
+}
+
 /// Char-safe cut, marked at the end: a description or a stderr tail longer
-/// than the cap must not split a character.
+/// than the cap must not split a character, and only the start is kept.
 pub fn cut(text: &str, max: usize) -> String {
     let count = text.chars().count();
     if count <= max {
@@ -189,6 +194,8 @@ pub fn short(text: &str) -> String {
     cut(text.trim(), 400)
 }
 
+/// Keep both ends of an oversized result: the error is at the end and the
+/// command is at the start, and the model can tell what was cut.
 pub fn truncate(text: String, max: usize) -> String {
     let total = text.chars().count();
     if total <= max {

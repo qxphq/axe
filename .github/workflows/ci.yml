@@ -219,6 +219,11 @@ jobs:
             --expect '⏺  agent (text:child answer, background task 1)' \
             --expect '[bg] task 1: exit 0' --expect 'child answer'
 
+      - name: Alt+Q asks the host selection
+        run: |
+          ./harness.py --wait 1 --scroll 60 '@buffer:host selection' '!M-q' \
+            --expect '> host selection'
+
       - name: a mouse drag selects, copies and quotes
         run: |
           # The mouse is always axe's: a drag over the transcript reverses the
