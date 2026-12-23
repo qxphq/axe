@@ -197,7 +197,7 @@ server because a process cannot be narrowed.
 Per directory under `$XDG_STATE_HOME/axe/projects/` (`~/.local/state/axe/...`),
 a subdirectory named for cwd with every byte outside `[A-Za-z0-9._-]` written
 as `%XX`. Directories are `0700`, files `0600`; with neither `XDG_STATE_HOME`
-nor `HOME` axe says so and keeps nothing.
+nor `HOME` naming an absolute directory axe says so and keeps nothing.
 
 | file | contents |
 | --- | --- |

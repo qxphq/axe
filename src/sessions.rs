@@ -129,7 +129,7 @@ impl Meta {
         });
         let text = serde_json::to_string_pretty(&value)
             .map_err(|e| format!("encode {}: {e}", file.display()))?;
-        let tmp = dir.join(format!("{}.json.tmp", self.id));
+        let tmp = state::temp(&file);
         state::write_private(&tmp, &format!("{text}\n"))
             .map_err(|e| format!("write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, &file).map_err(|e| format!("write {}: {e}", file.display()))
@@ -141,14 +141,21 @@ impl Meta {
 /// Every readable meta, newest activity first. A malformed sidecar is skipped:
 /// one broken session must not hide the others.
 pub fn list(cwd: &Path) -> Vec<Meta> {
+    list_checked(cwd).0
+}
+
+/// The listing, and a line for every sidecar it could not read: a session
+/// skipped in silence looks deleted while its body sits on disk intact.
+pub fn list_checked(cwd: &Path) -> (Vec<Meta>, Vec<String>) {
     let Some(dir) = dir(cwd) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), Vec::new()),
     };
     let mut metas = Vec::new();
+    let mut warnings = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -158,8 +165,9 @@ pub fn list(cwd: &Path) -> Vec<Meta> {
         if !valid_id(id) {
             continue;
         }
-        if let Ok(meta) = Meta::load(&dir, id) {
-            metas.push(meta);
+        match Meta::load(&dir, id) {
+            Ok(meta) => metas.push(meta),
+            Err(why) => warnings.push(format!("skipping session {id}: {why}")),
         }
     }
     metas.sort_by(|a, b| {
@@ -168,7 +176,7 @@ pub fn list(cwd: &Path) -> Vec<Meta> {
             .then_with(|| b.created.cmp(&a.created))
             .then_with(|| b.id.cmp(&a.id))
     });
-    metas
+    (metas, warnings)
 }
 
 /// The open append-only body. One handle per active session.
@@ -334,12 +342,6 @@ pub fn load_body(dir: &Path, meta: &mut Meta, warnings: &mut Vec<String>) -> Res
             }
         }
     }
-    // A killed append can leave the sidecar count one behind; the body is the
-    // truth once it is read.
-    if meta.messages != messages.len() as u64 {
-        meta.messages = messages.len() as u64;
-        let _ = meta.save(dir);
-    }
     let repaired = answer_calls(&mut messages);
     if repaired > 0 {
         warnings.push(format!(
@@ -347,6 +349,13 @@ pub fn load_body(dir: &Path, meta: &mut Meta, warnings: &mut Vec<String>) -> Res
             if repaired == 1 { "" } else { "s" },
             plain.display()
         ));
+    }
+    // A killed append can leave the sidecar count one behind; the body is the
+    // truth once it is read — after the repair, so the count is what a resume
+    // sends rather than what the file happens to hold.
+    if meta.messages != messages.len() as u64 {
+        meta.messages = messages.len() as u64;
+        let _ = meta.save(dir);
     }
     // A record whose position is at or before the marker belongs to the part
     // the summary replaced, as the messages there do.
@@ -432,7 +441,7 @@ fn named(message: &Value) -> Vec<String> {
 }
 
 fn unpack(dir: &Path, meta: &mut Meta, gz: &Path, plain: &Path) -> Result<(), String> {
-    let tmp = dir.join(format!("{}.jsonl.tmp", meta.id));
+    let tmp = state::temp(plain);
     gzip(&[OsStr::new("-dc"), gz.as_os_str()], &tmp)?;
     fs::rename(&tmp, plain).map_err(|e| format!("write {}: {e}", plain.display()))?;
     let _ = fs::remove_file(gz);
@@ -478,9 +487,9 @@ pub fn archive_old(cwd: &Path, keep: usize) {
             }
             continue;
         }
-        if let Err(e) = compress(&dir, &meta, &plain, &gz) {
+        if let Err(e) = compress(&plain, &gz) {
             crate::text::warn(&format!("cannot archive session {}: {e}", meta.id));
-            let _ = fs::remove_file(dir.join(format!("{}.jsonl.gz.tmp", meta.id)));
+            let _ = fs::remove_file(state::temp(&gz));
             continue;
         }
         meta.archived = true;
@@ -494,9 +503,9 @@ pub fn archive_old(cwd: &Path, keep: usize) {
 /// after this rename leaves a copy, but an unpack whose removal failed leaves
 /// an old one, and that body was resumed and appended to since. The body is
 /// compressed again, and the rename replaces whichever it was.
-fn compress(dir: &Path, meta: &Meta, plain: &Path, gz: &Path) -> Result<(), String> {
+fn compress(plain: &Path, gz: &Path) -> Result<(), String> {
     let before = fingerprint(plain)?;
-    let tmp = dir.join(format!("{}.jsonl.gz.tmp", meta.id));
+    let tmp = state::temp(gz);
     gzip(&[OsStr::new("-nc"), plain.as_os_str()], &tmp)?;
     // A running axe appended while we compressed: the copy is stale, and
     // removing the body would take that message with it. The body stays plain
@@ -880,7 +889,7 @@ mod tests {
         let plain = log_path(&dir, "abc123");
         let gz = gz_path(&dir, "abc123");
         std::fs::write(&plain, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
-        compress(&dir, &meta, &plain, &gz).unwrap();
+        compress(&plain, &gz).unwrap();
         assert!(gz.exists());
         assert!(!plain.exists());
         unpack(&dir, &mut meta, &gz, &plain).unwrap();
@@ -902,14 +911,14 @@ mod tests {
         let plain = log_path(&dir, "abc123");
         let gz = gz_path(&dir, "abc123");
         std::fs::write(&plain, "{\"role\":\"user\",\"content\":\"old\"}\n").unwrap();
-        compress(&dir, &meta, &plain, &gz).unwrap();
+        compress(&plain, &gz).unwrap();
         // The unpack whose removal of the gz failed, then a resumed append.
         std::fs::write(
             &plain,
             "{\"role\":\"user\",\"content\":\"old\"}\n{\"role\":\"user\",\"content\":\"new\"}\n",
         )
         .unwrap();
-        compress(&dir, &meta, &plain, &gz).unwrap();
+        compress(&plain, &gz).unwrap();
         assert!(!plain.exists());
         unpack(&dir, &mut meta, &gz, &plain).unwrap();
         assert!(std::fs::read_to_string(&plain).unwrap().contains("new"));
@@ -1010,6 +1019,9 @@ mod tests {
             warnings.iter().any(|w| w.contains("repaired 1 tool call ")),
             "{warnings:?}"
         );
+        // The sidecar count follows what a resume sends, repair included.
+        assert_eq!(meta.messages, body.len() as u64);
+        assert_eq!(Meta::load(&dir, "abc123").unwrap().messages, 5);
         // The body is untouched: the repair is what the session replays.
         let raw = std::fs::read_to_string(log_path(&dir, "abc123")).unwrap();
         assert_eq!(raw.lines().count(), 4);
@@ -1148,6 +1160,24 @@ mod tests {
             assert_eq!(ids, vec!["bb22".to_string(), "aa11".to_string()]);
             // A directory that does not exist lists nothing.
             assert!(list(&home.join("nowhere")).is_empty());
+        });
+    }
+
+    #[test]
+    fn list_checked_names_the_sidecar_it_skipped() {
+        testenv::home("sessions-list-checked", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let dir = dir(&cwd).unwrap();
+            session(&dir, "aa11", "good", &[], 10);
+            std::fs::write(dir.join("dd44.json"), "{").unwrap();
+            let (metas, warnings) = list_checked(&cwd);
+            assert_eq!(metas.len(), 1);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("dd44") && warnings[0].contains("parse"),
+                "{warnings:?}"
+            );
         });
     }
 
@@ -1325,13 +1355,12 @@ mod tests {
             return;
         }
         let dir = testenv::dir("sessions-crash");
-        let meta = Meta::new("abc123");
         let plain = log_path(&dir, "abc123");
         let gz = gz_path(&dir, "abc123");
         std::fs::write(&plain, "plain\n").unwrap();
         gzip(&[OsStr::new("-nc"), plain.as_os_str()], &gz).unwrap();
         // A crash after the rename but before the plain copy went away.
-        compress(&dir, &meta, &plain, &gz).unwrap();
+        compress(&plain, &gz).unwrap();
         assert!(!plain.exists(), "the plain copy is removed");
         assert!(gz.exists());
         let _ = std::fs::remove_dir_all(&dir);

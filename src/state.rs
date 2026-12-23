@@ -31,7 +31,13 @@ pub struct State {
 /// is set: a relative fallback would resolve against the working directory and
 /// put plaintext sessions inside the project, so nothing is kept instead.
 pub(crate) fn root() -> Option<PathBuf> {
-    let var = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+    // A relative value would resolve against the working directory and put
+    // plaintext sessions inside the project, so it is no answer at all.
+    let var = |name: &str| {
+        env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .filter(|value| Path::new(value).is_absolute())
+    };
     if let Some(dir) = var("XDG_STATE_HOME") {
         return Some(PathBuf::from(dir).join("axe"));
     }
@@ -41,7 +47,7 @@ pub(crate) fn root() -> Option<PathBuf> {
 /// The startup line for a run that keeps nothing, when it keeps nothing.
 pub fn unkept() -> Option<&'static str> {
     root().is_none().then_some(
-        "neither XDG_STATE_HOME nor HOME is set: no sessions, prompt history or state are kept",
+        "neither XDG_STATE_HOME nor HOME names an absolute directory: no sessions, prompt history or state are kept",
     )
 }
 
@@ -68,6 +74,14 @@ fn key(cwd: &Path) -> String {
         key.push_str(&format!("-{:016x}", fnv1a(path)));
     }
     key
+}
+
+/// The temporary a whole-file write goes through before its rename: the
+/// writer's pid is in the name, so two instances in one directory never write
+/// through the same inode, and the file that lands is one write, not a splice.
+pub(crate) fn temp(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
 }
 
 pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
@@ -217,7 +231,7 @@ pub fn save_default(defaults: &Defaults) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&value)
         .map(|text| format!("{text}\n"))
         .map_err(|e| format!("cannot save the defaults: {e}"))?;
-    let tmp = file.with_extension("json.tmp");
+    let tmp = temp(&file);
     write_private(&tmp, &text).map_err(|e| format!("cannot save the defaults: {e}"))?;
     fs::rename(&tmp, &file).map_err(|e| format!("cannot save the defaults: {e}"))
 }
@@ -257,6 +271,7 @@ pub fn append_history(cwd: &Path, line: &str) -> Result<(), String> {
 }
 
 fn read_history_file(path: &Path) -> Vec<String> {
+    let before = stamp(path);
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -279,9 +294,20 @@ fn read_history_file(path: &Path) -> Vec<String> {
             .count()
             .max(1);
         lines.drain(..lines.len() - keep);
-        let _ = write_history_file(path, &lines);
+        // A line another instance appended since this read would be lost by
+        // the rewrite: the file is left for the next read to cut.
+        if stamp(path) == before {
+            let _ = write_history_file(path, &lines);
+        }
     }
     lines
+}
+
+/// A file's size and modification time: what tells a reader the file it read
+/// is still the file it would replace.
+fn stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
 }
 
 fn parse_history(text: &str) -> Vec<String> {
@@ -350,7 +376,7 @@ fn newest_line(path: &Path) -> Option<String> {
 /// Replace the file with `lines`, atomically: a crash leaves the old history,
 /// not half of a new one.
 fn write_history_file(path: &Path, lines: &[String]) -> io::Result<()> {
-    let tmp = path.with_extension("jsonl.tmp");
+    let tmp = temp(path);
     let mut text = String::new();
     for line in lines {
         if let Ok(encoded) = serde_json::to_string(line) {
@@ -476,7 +502,7 @@ impl State {
         let text = serde_json::to_string_pretty(&value)
             .map(|text| format!("{text}\n"))
             .map_err(|e| format!("cannot save state to {}: {e}", file.display()))?;
-        let tmp = file.with_extension("json.tmp");
+        let tmp = temp(&file);
         write_private(&tmp, &text)
             .map_err(|e| format!("cannot save state to {}: {e}", tmp.display()))?;
         fs::rename(&tmp, &file).map_err(|e| format!("cannot save state to {}: {e}", file.display()))
@@ -842,6 +868,33 @@ mod tests {
                 "the project is untouched"
             );
         });
+    }
+
+    #[test]
+    fn a_relative_state_home_keeps_nothing_in_the_project() {
+        testenv::home("relative-home", |home| {
+            testenv::set_var("XDG_STATE_HOME", "rel");
+            testenv::set_var("HOME", "relhome");
+            assert!(root().is_none(), "a relative path is no answer");
+            assert!(unkept().is_some());
+            let cwd = home.join("work");
+            fs::create_dir_all(&cwd).unwrap();
+            append_history(&cwd, "a line").unwrap();
+            assert!(read_history(&cwd).is_empty());
+            assert_eq!(fs::read_dir(&cwd).unwrap().count(), 0);
+        });
+    }
+
+    #[test]
+    fn a_temp_file_is_named_for_its_writer() {
+        let path = Path::new("/state/state.json");
+        let tmp = temp(path);
+        assert_eq!(
+            tmp.file_name().unwrap().to_string_lossy(),
+            format!(".state.json.{}.tmp", std::process::id())
+        );
+        assert_eq!(tmp.parent(), path.parent());
+        assert_ne!(temp(Path::new("/state/other.json")), tmp);
     }
 
     #[test]

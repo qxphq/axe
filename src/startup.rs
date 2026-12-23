@@ -111,6 +111,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     // Named once, next to the splash: which instructions and skills are in
     // force is part of the session's identity, not a warning.
     let mut notices = Vec::new();
+    // Only a human at a terminal reads the splash; a child session's piped
+    // trace has no use for a line about its own flag.
+    if options.no_session && log.is_some() {
+        notices.push("--no-session: nothing is kept under the state tree".to_string());
+    }
     if let Some(file) = project_file.as_deref().filter(|_| project_agents.is_some()) {
         notices.push(format!(
             "Using project instructions from {}",
@@ -139,7 +144,11 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     if let Some(dir) = &cwd {
         if !options.no_session {
             sessions::archive_old(dir, sessions::KEEP);
-            startup = sessions::list(dir);
+            let (metas, skipped) = sessions::list_checked(dir);
+            for line in skipped {
+                warn(&mut log, &line);
+            }
+            startup = metas;
             startup.truncate(15);
         }
     }
@@ -255,6 +264,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     let session = Session {
         one: options.prompt.clone(),
         state,
+        no_session: options.no_session,
         providers,
         provider,
         model,
