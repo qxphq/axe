@@ -404,7 +404,9 @@ def main():
         epilog=(
             "An argument starting with ! is sent as tmux keys, not as a turn; "
             "@resize:COLSxROWS resizes the pane like a terminal does; "
-            "@wheel:up|down:COL:ROW is a wheel notch over that cell."
+            "@wheel:up|down:COL:ROW is a wheel notch over that cell; "
+            "@mouse:down|drag|up:COL:ROW sends a mouse event (0-based); "
+            "@buffer:TEXT sets the tmux buffer, the host selection Alt+Q asks for."
         ),
     )
     ap.add_argument("turns", nargs="*", metavar="ARG")

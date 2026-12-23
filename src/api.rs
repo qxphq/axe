@@ -1,5 +1,9 @@
 //! The OpenAI-compatible chat API: model listing, the chat request, SSE
 //! parsing, tool-call accumulation, and usage.
+//!
+//! A call is one `index`, its id and name kept and its arguments concatenated
+//! exactly; `Reply::complete` is true only when `[DONE]` or a finish reason
+//! ended the stream. An event's `data:` lines are joined per the SSE spec.
 
 use std::time::{Duration, Instant};
 

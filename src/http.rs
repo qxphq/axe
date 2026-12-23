@@ -1,5 +1,9 @@
 //! URL parsing and HTTP/1.1 over `TcpStream`/rustls, with body decoding for
 //! `Content-Length`, chunked and close-delimited responses.
+//!
+//! Every cap (line, headers, body) and timeout is an error naming what it hit,
+//! never a silent cut; a cancellation closes the socket so a blocked read
+//! returns at once. Redirects are never followed.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};

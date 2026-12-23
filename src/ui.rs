@@ -233,7 +233,7 @@ struct Recall {
 /// What the live frame is for. A chooser is a different frame, not a taller
 /// one: the mode, never the content, decides the frame's shape.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+enum FrameShape {
     /// The prompt, with the candidates for what is typed in the rows above it.
     Idle,
     /// A chooser: its header and entries take the rows the candidates would.
@@ -271,14 +271,14 @@ struct Shown {
 impl Frame {
     /// The frame for a screen this tall, its top row at zero: the shape, with
     /// `at` putting it where the screen has it.
-    fn layout(height: u16, mode: Mode, shown: Shown) -> Frame {
+    fn layout(height: u16, mode: FrameShape, shown: Shown) -> Frame {
         Frame::fit(height, mode, shown)
     }
 
     /// The frame for `height` rows, taking all of them but the transcript's
     /// when it asks to. One row above the frame is the transcript's from three
     /// rows up; a shorter terminal has none to give.
-    fn fit(height: u16, mode: Mode, shown: Shown) -> Frame {
+    fn fit(height: u16, mode: FrameShape, shown: Shown) -> Frame {
         let height = height.max(1);
         let budget = if height >= 3 { height - 1 } else { height };
         // The box is as tall as the prompt wrapped to: a line break the user
@@ -305,10 +305,10 @@ impl Frame {
             }
             let mut list_rows = 0u16;
             let (wanted, least) = match mode {
-                Mode::Idle => (shown.hints.min(MAX_HINTS as u16), 1),
+                FrameShape::Idle => (shown.hints.min(MAX_HINTS as u16), 1),
                 // A header, then entries: a chooser needs two rows at least,
                 // and a one-row list would draw nothing at all.
-                Mode::Choosing => ((height / 3).clamp(2, 10), 2),
+                FrameShape::Choosing => ((height / 3).clamp(2, 10), 2),
             };
             if wanted >= least && extra >= least + u16::from(lead == 0) {
                 let rows = wanted.min(extra - u16::from(lead == 0));
@@ -1231,11 +1231,11 @@ impl Screen {
     }
 
     /// A chooser is not the prompt's frame but its own.
-    fn mode(&self) -> Mode {
+    fn mode(&self) -> FrameShape {
         if self.menu.is_some() {
-            Mode::Choosing
+            FrameShape::Choosing
         } else {
-            Mode::Idle
+            FrameShape::Idle
         }
     }
 

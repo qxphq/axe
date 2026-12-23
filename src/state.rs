@@ -1,6 +1,10 @@
 //! The per-directory state file: the cwd key, load, and an atomic write, plus
 //! the global defaults one level up. Sessions live under the same project
 //! directory.
+//!
+//! Everything here is private: directories `0700`, files `0600`, rewritten
+//! through a temp and a rename (last-write-wins between two axes, never a
+//! splice). Nowhere to write is silence, said once at startup.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};

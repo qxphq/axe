@@ -1,5 +1,9 @@
-//! Transcript text: what a message, a tool call and a command look like. The screen renders the same spans as cells, so the only difference
-//! between the two outputs is who does the painting.
+//! Transcript text: what a message, a tool call and a command look like. The
+//! screen renders the same spans as cells, so the only difference between the
+//! two outputs is who does the painting.
+//!
+//! This is the one table of what the binary itself says (`Paint`); markdown
+//! owns the inline styles of model and user text.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};

@@ -1,7 +1,9 @@
 //! MCP servers: the two config files, the connections axe makes from them, and
 //! the tools they add. A server is a program (`command`) or an endpoint
 //! (`url`, streamable HTTP); both halves speak the same JSON-RPC and produce
-//! the same `mcp__<server>__<tool>` names in one catalogue fixed at startup.
+//! the same `mcp__<server>__<tool>` names in one catalogue: fixed per server
+//! when it starts, and grown only when `/mcp load <name>` appends a lazy
+//! server's tools (which is what `mcp::generation` tells `tools` to rebuild).
 //!
 //! The global file is `~/.config/axe/mcp.json`; a project's is `.mcp.json` at
 //! or above the working directory, never past its repository root. A project
