@@ -79,13 +79,18 @@ const SPAN_MIN: Duration = Duration::from_millis(100);
 /// (history included), the answer it wrote, and how much of that prompt was a
 /// cache hit. Providers disagree on where a hit is reported — OpenAI and
 /// OpenRouter under `prompt_tokens_details.cached_tokens`, DeepSeek as
-/// `prompt_cache_hit_tokens`, Kimi as a top-level `cached_tokens` — so all
-/// three are read and added as one number.
+/// `prompt_cache_hit_tokens`, Kimi as a top-level `cached_tokens` — and the
+/// same counter reported in three places is one number: the first field
+/// present wins, never their sum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Usage {
     pub prompt: u64,
     pub completion: u64,
     pub cached: u64,
+    /// Prompt tokens written to the cache this request (`cache_write_tokens`).
+    pub cache_write: u64,
+    /// Of the completion, how many were reasoning (`reasoning_tokens`).
+    pub reasoning: u64,
     /// Ours, not the provider's: from the first generated chunk to the last,
     /// which is the time the answer took to write once the prompt was read.
     pub decode: Option<Duration>,
@@ -174,10 +179,14 @@ pub fn chat(
         "model": model,
         "messages": messages,
         "stream": true,
-        // Ask for the final chunk's token counts. Servers that do not know the
-        // field ignore it, and then no `usage` arrives at all.
-        "stream_options": { "include_usage": true },
     });
+    // Ask for the final chunk's token counts, unless the config named
+    // `stream_options` itself: null there means the provider refuses the
+    // field. Servers that do not know it ignore it, and then no `usage`
+    // arrives at all.
+    if !extra.is_some_and(|extra| extra.get("stream_options").is_some()) {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
     // A request with no tools leaves the field out: OpenAI refuses an empty
     // array, and an absent one means the same thing to every provider.
     if tools.as_array().is_none_or(|tools| !tools.is_empty()) {
@@ -185,7 +194,13 @@ pub fn chat(
     }
     if let (Some(Value::Object(extra)), Some(obj)) = (extra, body.as_object_mut()) {
         for (k, v) in extra {
-            obj.insert(k.clone(), v.clone());
+            // A null in the extra fields is "leave this field out": it is how
+            // a config turns off a field axe sends by default.
+            if v.is_null() {
+                obj.remove(k);
+            } else {
+                obj.insert(k.clone(), v.clone());
+            }
         }
     }
     let body = body.to_string();
@@ -344,10 +359,19 @@ impl Assembler {
                 .or_else(|| usage["prompt_cache_hit_tokens"].as_u64())
                 .or_else(|| usage["cached_tokens"].as_u64())
                 .unwrap_or(0);
+            let cache_write = usage["prompt_tokens_details"]["cache_write_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+            let reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
+                .as_u64()
+                .or_else(|| usage["reasoning_tokens"].as_u64())
+                .unwrap_or(0);
             self.usage = Some(Usage {
                 prompt,
                 completion: usage["completion_tokens"].as_u64().unwrap_or(0),
                 cached,
+                cache_write,
+                reasoning,
                 decode: None,
             });
         }
@@ -479,6 +503,8 @@ mod tests {
             prompt: 10,
             completion,
             cached: 0,
+            cache_write: 0,
+            reasoning: 0,
             decode,
         };
         let two = Some(Duration::from_secs(2));
@@ -915,6 +941,60 @@ mod tests {
                 && err.contains("captive portal"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn usage_reads_the_cache_write_and_reasoning_counters() {
+        let mut a = Assembler::default();
+        let chunk = json!({"usage":{
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "prompt_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 20},
+            "completion_tokens_details": {"reasoning_tokens": 30}
+        }});
+        a.absorb(&chunk, &mut |_| {}, &mut |_| {}).unwrap();
+        let reply = a.finish();
+        let usage = reply.usage.unwrap();
+        assert_eq!(
+            (usage.prompt, usage.completion, usage.cached),
+            (100, 50, 60)
+        );
+        assert_eq!((usage.cache_write, usage.reasoning), (20, 30));
+        // A top-level reasoning_tokens is read too.
+        let mut b = Assembler::default();
+        b.absorb(
+            &json!({"usage":{"prompt_tokens": 1, "reasoning_tokens": 7}}),
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(b.finish().usage.unwrap().reasoning, 7);
+    }
+
+    #[test]
+    fn a_null_extra_field_leaves_stream_options_out() {
+        let server = crate::http::support::Server::new(vec![crate::http::support::sse(&[
+            r#"{"choices":[{"delta":{"content":"ok"}}]}"#,
+            "[DONE]",
+        ])]);
+        let cancel = Cancel::new();
+        let extra = json!({ "stream_options": null });
+        let _ = stream_chat(
+            &server.ep,
+            None,
+            &[],
+            "m",
+            &[],
+            &json!([]),
+            Some(&extra),
+            &cancel,
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+        let request = server.text();
+        assert!(!request.contains("stream_options"), "{request}");
+        assert!(request.contains("\"stream\":true"), "{request}");
     }
 
     #[test]

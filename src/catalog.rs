@@ -346,6 +346,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         };
         let Resolution::Shape(shape) = resolve(&cfg, "deepseek-v4-pro", None) else {
@@ -375,6 +377,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         };
         let Resolution::Conflict(shapes) = resolve(&cfg, "qwen4-35b-a3b", None) else {
@@ -400,6 +404,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         };
         let crate::catalog::Resolution::Shape(shape) = resolve(&cfg, "deepseek-v4.1-flash", None)
@@ -421,6 +427,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         };
         assert!(matches!(

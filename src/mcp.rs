@@ -39,7 +39,7 @@ const STDERR_CAP: usize = 64 * 1024;
 /// Tools one server may contribute, and the schema bytes it may add to the
 /// request: a server with hundreds of tools would flood the prefix.
 const TOOLS_PER_SERVER: usize = 256;
-const SCHEMA_BYTES: usize = 512 * 1024;
+const SCHEMA_BYTES: usize = 64 * 1024;
 /// The model-facing result cap, like `bash`'s.
 const RESULT_CAP: usize = 30_000;
 /// OpenAI's tool-name limit.
@@ -1313,7 +1313,9 @@ impl Server {
             let result = self.request("tools/list", params, None, INIT_TIMEOUT)?;
             for tool in result["tools"].as_array().cloned().unwrap_or_default() {
                 if self.listed.len() >= TOOLS_PER_SERVER {
-                    return Ok(());
+                    return Err(format!(
+                        "lists more than {TOOLS_PER_SERVER} tools; the rest are not loaded"
+                    ));
                 }
                 let Some(name) = tool["name"].as_str().filter(|name| !name.is_empty()) else {
                     continue;
@@ -1322,17 +1324,24 @@ impl Server {
                     true => tool["inputSchema"].clone(),
                     false => json!({ "type": "object" }),
                 };
-                bytes += serde_json::to_string(&schema).map(|s| s.len()).unwrap_or(0);
-                if bytes > SCHEMA_BYTES {
-                    return Ok(());
-                }
                 let description = tool["description"]
                     .as_str()
                     .map(|text| format!("{} (MCP server \"{}\")", strip_control(text), self.name))
                     .unwrap_or_else(|| format!("MCP server \"{}\" tool \"{name}\"", self.name));
+                let description = cut(&description, DESCRIPTION_CAP);
+                // The description is part of the prefix too: the cap counts
+                // both, or a server could flood the context through prose.
+                bytes += serde_json::to_string(&schema).map(|s| s.len()).unwrap_or(0)
+                    + description.len();
+                if bytes > SCHEMA_BYTES {
+                    return Err(format!(
+                        "its tools exceed the {} KiB schema cap; the server is not loaded",
+                        SCHEMA_BYTES / 1024
+                    ));
+                }
                 self.listed.push(Listed {
                     original: name.to_string(),
-                    description: cut(&description, DESCRIPTION_CAP),
+                    description,
                     schema,
                 });
             }
@@ -1424,18 +1433,19 @@ fn render(result: &Value) -> String {
         text = format!("error: {text}");
     }
     if text.chars().count() > RESULT_CAP {
+        let total = text.chars().count();
         let full = save(&text);
         let text = truncate(text, RESULT_CAP);
-        text_with_path(text, full)
+        text_with_path(text, full, total)
     } else {
         text
     }
 }
 
-fn text_with_path(mut text: String, full: io::Result<PathBuf>) -> String {
+fn text_with_path(mut text: String, full: io::Result<PathBuf>, total: usize) -> String {
     if let Ok(path) = full {
         text.push_str(&format!(
-            "\n[full output: {} — read it for the rest]",
+            "\n[full output: {} ({total} characters) — read it for the rest]",
             path.display()
         ));
     }
@@ -2716,9 +2726,10 @@ mod tests {
         let text = "x".repeat(RESULT_CAP + 100);
         let rendered = render(&json!({ "content": [{ "type": "text", "text": text }] }));
         assert!(rendered.contains("full output"));
+        assert!(rendered.contains("characters)"), "{rendered}");
         let path = rendered
             .rsplit_once("[full output: ")
-            .and_then(|(_, rest)| rest.split_once(" — ").map(|(path, _)| path))
+            .and_then(|(_, rest)| rest.split_once(" (").map(|(path, _)| path))
             .unwrap();
         let saved = fs::read_to_string(path).unwrap();
         assert_eq!(saved.chars().count(), RESULT_CAP + 100);

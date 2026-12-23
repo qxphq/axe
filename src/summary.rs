@@ -54,6 +54,9 @@ pub(crate) fn no_text(reply: &api::Reply) -> String {
     }
     if let Some(usage) = &reply.usage {
         parts.push(format!("{} completion tokens", usage.completion));
+        if usage.reasoning > 0 {
+            parts.push(format!("{} reasoning tokens", usage.reasoning));
+        }
     }
     if !reply.reasoning.trim().is_empty() {
         parts.push(format!(
@@ -287,6 +290,8 @@ mod tests {
                 prompt: 900,
                 completion: 2000,
                 cached: 0,
+                cache_write: 0,
+                reasoning: 0,
                 decode: None,
             }),
             finish_reason: Some("length".into()),

@@ -278,6 +278,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         state,
         no_session: options.no_session,
         ended: false,
+        compact_failed: None,
         providers,
         provider,
         model,
@@ -287,6 +288,7 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         mode,
         used: None,
         cached: 0,
+        cache_write: 0,
         used_bytes: 0,
         speed: None,
         messages,
@@ -1285,6 +1287,14 @@ fn request_fields(cfg: &config::ProviderConfig, sid: &str) -> Value {
     if let Some(store) = cfg.store {
         fields.insert("store".to_string(), json!(store));
     }
+    if let Some(retention) = &cfg.prompt_cache_retention {
+        fields.insert("prompt_cache_retention".to_string(), json!(retention));
+    }
+    if cfg.stream_usage == Some(false) {
+        // A null extra field is one `api::chat` leaves out entirely: a strict
+        // server that refuses `stream_options` gets a request without it.
+        fields.insert("stream_options".to_string(), Value::Null);
+    }
     Value::Object(fields)
 }
 
@@ -1330,6 +1340,8 @@ mod tests {
             max_tokens: None,
             max_tokens_field: None,
             store: None,
+            prompt_cache_retention: None,
+            stream_usage: None,
             thinking: Vec::new(),
         };
         let shape = crate::catalog::Shape {
@@ -1389,6 +1401,8 @@ mod tests {
                 max_tokens: None,
                 max_tokens_field: None,
                 store: None,
+                prompt_cache_retention: None,
+                stream_usage: None,
                 thinking: Vec::new(),
             },
             fields: serde_json::json!({}),
