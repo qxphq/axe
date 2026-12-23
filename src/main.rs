@@ -375,6 +375,7 @@ fn title_request(
         |_| {},
     )
     .ok()
+    .filter(|reply| reply.cut().is_none())
     .map(|reply| reply.text)
 }
 
@@ -880,7 +881,7 @@ impl Session {
         // what a user asking one question of a pipe expects.
         if let Some(prompt) = self.one.take() {
             let cancel = http::Cancel::new();
-            let mut sink = PlainSink::flush_top();
+            let mut sink = PlainSink::flush_top().with_thoughts(self.state.thoughts);
             self.record(json!({ "role": "user", "content": prompt }));
             if let Err(e) = self.turn(&mut sink, &cancel) {
                 crate::text::warn(&e);
@@ -908,7 +909,8 @@ impl Session {
                         PlainSink::flush_top()
                     } else {
                         PlainSink::default()
-                    };
+                    }
+                    .with_thoughts(self.state.thoughts);
                     // The same trigger the interactive loop runs: a piped run
                     // gets the compaction before the request, not an error.
                     if self.over_threshold(&input) {
@@ -2206,7 +2208,7 @@ impl Session {
         // What the last round counted, handed back by the turn's thread. The
         // history is borrowed by that thread, so `self` is out of reach until
         // the scope ends.
-        let mut used: Option<api::Usage> = None;
+        let mut used: Option<turn::Measured> = None;
         let mut live = Live {
             messages: &mut self.messages,
             store: self.store.as_mut(),
@@ -2402,18 +2404,16 @@ impl Session {
         Ok(())
     }
 
-    /// What the last turn measured. A turn that reported nothing (interrupted,
-    /// or a provider that does not count) leaves the estimate in charge rather
-    /// than a stale number. What is appended after the measured request is
-    /// estimated on top of it, so the fill never goes backwards on its own.
-    fn count(&mut self, used: Option<api::Usage>) {
-        self.used = used.map(|usage| usage.prompt.saturating_add(usage.completion));
-        self.cached = used.map(|usage| usage.cached).unwrap_or(0);
-        self.speed = used.and_then(|usage| usage.speed());
-        self.used_bytes = match used {
-            Some(_) => self.messages.bytes(),
-            None => 0,
-        };
+    /// What the last turn measured: the history's size at the round that
+    /// reported the count travels with it, so what arrived after it is
+    /// estimated on top.
+    fn count(&mut self, used: Option<turn::Measured>) {
+        self.used = used
+            .as_ref()
+            .map(|m| m.usage.prompt.saturating_add(m.usage.completion));
+        self.cached = used.as_ref().map(|m| m.usage.cached).unwrap_or(0);
+        self.speed = used.as_ref().and_then(|m| m.usage.speed());
+        self.used_bytes = used.as_ref().map(|m| m.bytes).unwrap_or(0);
     }
 
     /// The history or the window changed under the last count: drop it, and
@@ -2662,7 +2662,7 @@ impl Held {
         screen: &mut ui::Screen,
         queue: &Queue,
         cancel: &http::Cancel,
-        used: &mut Option<api::Usage>,
+        used: &mut Option<turn::Measured>,
     ) -> bool {
         match event {
             Event::Key(key) => return self.key(key, screen, queue, cancel),
@@ -4597,11 +4597,14 @@ mod tests {
         session.new_session(None);
         assert_eq!((session.used, session.cached), (None, 0));
 
-        session.count(Some(api::Usage {
-            prompt: 1_000,
-            completion: 10,
-            cached: 900,
-            decode: Some(Duration::from_secs(1)),
+        session.count(Some(turn::Measured {
+            usage: api::Usage {
+                prompt: 1_000,
+                completion: 10,
+                cached: 900,
+                decode: Some(Duration::from_secs(1)),
+            },
+            bytes: session.messages.bytes(),
         }));
         // The row's speed: nine tokens after the first, in one second.
         assert!(info_text(&session).contains("9 t/s"));
@@ -4623,11 +4626,37 @@ mod tests {
         ])]);
         let mut session = session_at(&server);
         session.record(json!({ "role": "user", "content": "hi" }));
+        let at_request = session.messages.bytes();
         let mut sink = PlainSink::default();
         session.turn(&mut sink, &http::Cancel::new()).unwrap();
         assert_eq!(session.used, Some(32));
         assert_eq!(session.cached, 20);
-        assert_eq!(session.used_bytes, session.messages.bytes());
+        // The bytes of the round that reported the count, not of the turn's
+        // end: the answer it just appended is estimated on top.
+        assert_eq!(session.used_bytes, at_request);
+        assert!(session.messages.bytes() > at_request);
+    }
+
+    /// A turn whose last round reports no count keeps the count it was given
+    /// and adds an estimate of everything that arrived after that round.
+    #[test]
+    fn a_mixed_turn_counts_what_came_after_its_measured_round() {
+        let server = Server::new(vec![
+            sse(&[
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"about","arguments":"{}"}}]}}]}"#,
+                r#"{"usage":{"prompt_tokens":30,"completion_tokens":2}}"#,
+                "[DONE]",
+            ]),
+            sse(&[r#"{"choices":[{"delta":{"content":"ok"}}]}"#, "[DONE]"]),
+        ]);
+        let mut session = session_at(&server);
+        session.record(json!({ "role": "user", "content": "hi" }));
+        let mut sink = PlainSink::default();
+        session.turn(&mut sink, &http::Cancel::new()).unwrap();
+        assert_eq!(session.used, Some(32));
+        let after = session.messages.bytes() - session.used_bytes;
+        assert!(after > 1000, "the tool result is past the round: {after}");
+        assert_eq!(session.used_tokens(), 32 + after / 4);
     }
 
     /// A mode note in the kept tail is not written after the marker: the body
@@ -4712,6 +4741,32 @@ mod tests {
         assert!(server
             .text()
             .contains("\"content\":\"User: the request\\nAssistant: the answer\""));
+    }
+
+    #[test]
+    fn a_cut_title_reply_is_refused_so_the_first_request_stands_in() {
+        let server = Server::new(vec![sse(&[
+            r#"{"choices":[{"delta":{"content":"TITLE: Fix the par"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            "[DONE]",
+        ])]);
+        let provider = Provider {
+            ep: server.ep.clone(),
+            ..test_provider()
+        };
+        // A cut reply is half a title, as `/compact` treats a cut summary.
+        assert_eq!(
+            title_request(
+                &provider,
+                "m",
+                None,
+                None,
+                "the request",
+                "the answer",
+                &http::Cancel::new(),
+            ),
+            None
+        );
     }
 
     #[test]

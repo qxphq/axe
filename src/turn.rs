@@ -79,6 +79,11 @@ pub struct PlainSink {
     /// to separate it from what came before: on a run's first answer there is
     /// nothing above it.
     flush_top: bool,
+    /// Whether `/thoughts` is on: the reasoning text is never printed in a
+    /// pipe, but its duration then stands in for it on stderr.
+    thoughts: bool,
+    /// When the round's reasoning began, for the duration line.
+    thought: Option<std::time::Instant>,
 }
 
 impl PlainSink {
@@ -88,6 +93,24 @@ impl PlainSink {
         PlainSink {
             flush_top: true,
             ..PlainSink::default()
+        }
+    }
+
+    /// Whether `/thoughts` is on, read by the turn that builds the sink.
+    pub fn with_thoughts(mut self, on: bool) -> Self {
+        self.thoughts = on;
+        self
+    }
+
+    /// The round's hidden reasoning ends with the first thing that follows it,
+    /// or with the round: when the toggle is on, its duration takes its place
+    /// on stderr, where the harness's own lines go.
+    fn end_thought(&mut self) {
+        if let Some(start) = self.thought.take() {
+            crate::text::err(&format!(
+                "Thought ({:.1}s)\n",
+                start.elapsed().as_secs_f32()
+            ));
         }
     }
 
@@ -135,6 +158,10 @@ fn trim_top(done: &mut String) {
 
 impl Sink for PlainSink {
     fn text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.end_thought();
         self.partial.push_str(text);
         let Some(last) = self.partial.rfind('\n') else {
             return;
@@ -150,6 +177,7 @@ impl Sink for PlainSink {
     fn status(&mut self, _text: &str) {}
 
     fn echo(&mut self, echo: &Echo) {
+        self.end_thought();
         self.flush();
         // A tool call is the harness's account of the turn, not the answer: a
         // piped run keeps stdout for the model's text and puts this on stderr,
@@ -179,6 +207,7 @@ impl Sink for PlainSink {
     }
 
     fn end_round(&mut self) {
+        self.end_thought();
         self.flush();
         self.out.commit();
         if self.out.take_wrote() {
@@ -186,7 +215,13 @@ impl Sink for PlainSink {
         }
     }
 
-    fn reasoning(&mut self, _text: &str) {}
+    fn reasoning(&mut self, _text: &str) {
+        // The text of a thought is never printed in a pipe; its cost is, when
+        // the toggle that says the user wants it is on.
+        if self.thoughts {
+            self.thought.get_or_insert_with(std::time::Instant::now);
+        }
+    }
 }
 
 /// Lines typed during a turn, waiting for the boundary that lets them join it:
@@ -205,6 +240,14 @@ fn take_queue(queue: Option<&Queue>) -> Vec<String> {
         .unwrap_or_else(PoisonError::into_inner)
         .drain(..)
         .collect()
+}
+
+/// The last round's token count, and the history's size when it was taken:
+/// what was appended after that round is estimated on top of the count.
+#[derive(Debug)]
+pub struct Measured {
+    pub usage: api::Usage,
+    pub bytes: u64,
 }
 
 /// One turn, from the request that starts it to the answer that ends it. The
@@ -238,6 +281,10 @@ pub trait History {
     /// and trace, which the transcript shows collapsed and a click opens.
     fn display(&mut self, _record: Value) {}
     fn messages(&self) -> &[Value];
+    /// The history's size in bytes, as the fill counts it.
+    fn bytes(&self) -> u64 {
+        crate::store::history_bytes(self.messages())
+    }
 }
 
 /// Rounds until the model answers without calling a tool. Ends early on an
@@ -246,11 +293,11 @@ pub fn run_turn(
     turn: &Turn,
     history: &mut dyn History,
     sink: &mut dyn Sink,
-) -> Result<Option<api::Usage>, String> {
+) -> Result<Option<Measured>, String> {
     let tools = &*tools::definitions();
     // The last round's own count. It measures the whole request, so it is the
     // fill; `None` when no round reported one.
-    let mut used: Option<api::Usage> = None;
+    let mut used: Option<Measured> = None;
     // The mode in force: the turn's own, until a switch reaches a boundary.
     let mut mode = turn.mode;
 
@@ -297,7 +344,7 @@ pub fn run_turn(
         // A speed belongs to the round that measured it: one that reports no
         // count, or is cut, leaves none rather than an earlier round's.
         if let Some(count) = &mut used {
-            count.decode = None;
+            count.usage.decode = None;
         }
 
         // Both callbacks borrow the sink, so it is shared rather than captured
@@ -334,10 +381,16 @@ pub fn run_turn(
                 return Err(e);
             }
         };
+        let mut reply = reply;
+        fresh_ids(&mut reply.calls, &*history);
         // The provider's own numbers, kept whole: the fill is a display, not a
-        // request.
+        // request. The bytes at the measured round come with them, so what
+        // arrives after it is estimated on top rather than dropped.
         if let Some(count) = &reply.usage {
-            used = Some(*count);
+            used = Some(Measured {
+                usage: *count,
+                bytes: history.bytes(),
+            });
         }
         sink.end_round();
         // A shut-down read can also end the stream without an error, and an
@@ -361,6 +414,13 @@ pub fn run_turn(
             history.push(assistant_message(&reply));
             if let Some(why) = cut {
                 sink.cut(why);
+            } else if reply.text.trim().is_empty() {
+                // Neither text nor a call: the turn would end with nothing
+                // above the user's line, so the line says what the reply did.
+                sink.cut(&format!(
+                    "the model returned nothing ({})",
+                    crate::summary::no_text(&reply)
+                ));
             }
             return Ok(used);
         }
@@ -451,6 +511,36 @@ pub fn run_turn(
 /// interrupt cut, which the history must not keep as if it were finished.
 fn keep_on_cancel(reply: &api::Reply) -> bool {
     reply.complete && reply.calls.is_empty()
+}
+
+/// A server that streams a call without an `id` gets one from the parser
+/// (`call_0`, …), and the next round would mint the same name again. The
+/// history pairs each result with its call by id and a strict provider refuses
+/// a repeated one, so an id the history already holds is replaced.
+fn fresh_ids(calls: &mut [api::ToolCall], history: &dyn History) {
+    let mut taken: Vec<String> = history
+        .messages()
+        .iter()
+        .filter_map(|message| message["tool_calls"].as_array())
+        .flatten()
+        .filter_map(|call| call["id"].as_str().map(str::to_string))
+        .collect();
+    for call in calls {
+        if !taken.contains(&call.id) {
+            taken.push(call.id.clone());
+            continue;
+        }
+        let mut n = 0;
+        let id = loop {
+            let candidate = format!("call_{n}");
+            if !taken.contains(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        call.id = id;
+        taken.push(call.id.clone());
+    }
 }
 
 /// A tool result as it goes back into the history.
@@ -719,7 +809,7 @@ mod tests {
         let mut sink = Recorder::default();
         let used = run_turn(&turn, &mut history, &mut sink).unwrap();
 
-        assert_eq!(used.map(|u| u.prompt + u.completion), Some(12));
+        assert_eq!(used.map(|m| m.usage.prompt + m.usage.completion), Some(12));
         // The call is answered before the second request, and the answer that
         // ends the turn is the assistant message.
         assert_eq!(history.0[1]["tool_calls"][0]["function"]["name"], "about");
@@ -760,7 +850,7 @@ mod tests {
         assert_eq!(
             run_turn(&turn, &mut history, &mut sink)
                 .unwrap()
-                .map(|u| u.prompt.saturating_add(u.completion)),
+                .map(|m| m.usage.prompt.saturating_add(m.usage.completion)),
             Some(u64::MAX)
         );
     }
@@ -776,6 +866,61 @@ mod tests {
         let mut sink = Recorder::default();
         run_turn(&turn, &mut history, &mut sink).unwrap();
         (sink, history)
+    }
+
+    /// A server that streams no call ids still leaves distinct ones across the
+    /// rounds: the next request would otherwise carry the same id twice.
+    #[test]
+    fn a_nameless_call_gets_a_fresh_id_on_the_next_round() {
+        use crate::http::support::{sse, Server};
+
+        let nameless = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"path\":\"nope.txt\"}"}}]}}]}"#;
+        let server = Server::new(vec![
+            sse(&[nameless, "[DONE]"]),
+            sse(&[nameless, "[DONE]"]),
+            sse(&[r#"{"choices":[{"delta":{"content":"done"}}]}"#, "[DONE]"]),
+        ]);
+        let cancel = Cancel::new();
+        let turn = turn_at(&server.ep, &cancel, None);
+        let mut history = log();
+        let mut sink = Recorder::default();
+        run_turn(&turn, &mut history, &mut sink).unwrap();
+        let ids: Vec<&str> = history
+            .0
+            .iter()
+            .filter_map(|message| message["tool_calls"].as_array())
+            .flatten()
+            .filter_map(|call| call["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), 2, "{:?}", history.0);
+        assert_ne!(ids[0], ids[1], "the same id names two different calls");
+        let answered: Vec<&str> = history
+            .0
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["tool_call_id"].as_str())
+            .collect();
+        assert_eq!(answered, ids);
+    }
+
+    /// A reply with neither text nor a call is named, the way `/compact`
+    /// names one: a silent answer must not look like a harness that dropped it.
+    #[test]
+    fn an_empty_reply_says_what_the_round_did() {
+        let (sink, history) = one_round(&[
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ]);
+        assert_eq!(history.0.len(), 2);
+        let line = sink
+            .seen
+            .iter()
+            .find(|line| line.starts_with("cut:"))
+            .expect("a line explains the empty reply");
+        assert!(
+            line.contains("returned nothing") && line.contains("finish reason: stop"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -954,7 +1099,7 @@ mod tests {
         let turn = turn_at(&server.ep, &cancel, None);
         let mut history = log();
         let mut sink = Recorder::default();
-        assert_eq!(run_turn(&turn, &mut history, &mut sink).unwrap(), None);
+        assert!(run_turn(&turn, &mut history, &mut sink).unwrap().is_none());
         assert_eq!(history.0.len(), 1);
         assert!(sink.seen.is_empty());
     }

@@ -61,7 +61,7 @@ pub(crate) enum Event {
     Mode(crate::tools::Mode, Vec<String>),
     /// The terminal changed size; the live region must repaint.
     Resize,
-    Done(Result<Option<crate::api::Usage>, String>),
+    Done(Result<Option<crate::turn::Measured>, String>),
     Eof,
 }
 
