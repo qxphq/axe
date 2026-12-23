@@ -225,12 +225,13 @@ belongs to one running axe: selection is last-write-wins.
 `/compact` replaces the history with a summary, and so does axe on its own when
 the request comes within 16384 tokens of the window, or at the token count
 `/compact --at N` kept on the sidecar (`0` clears it). The newest conversation —
-up to 20000 tokens, cut at a user or assistant message so a tool result never
-loses its call — stays verbatim beside the summary, and a history inside that
-tail is summarized whole. The summary is appended as a marked message and
-reading starts from the last marker; what came before stays on disk and remains
-searchable. A summary that comes back empty reports what the reply did, and one
-that comes back cut is refused and the history stays as it was.
+at least 20000 tokens, plus at most one message, cut at a user or assistant
+message so a tool result never loses its call — stays verbatim beside the
+summary, and a history inside that tail is summarized whole. The summary is
+appended as a marked message and reading starts from the last marker; what came
+before stays on disk and remains searchable. A summary that comes back empty
+reports what the reply did, and one that comes back cut is refused and the
+history stays as it was.
 
 ## Sandbox
 

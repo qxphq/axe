@@ -217,6 +217,61 @@ fn without_a_terminal_the_answer_is_stdout_and_the_tool_call_is_stderr() {
 }
 
 #[test]
+fn a_piped_turn_with_thoughts_on_reports_the_duration_on_stderr() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, _) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+            } else {
+                let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n\
+data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"the answer\"}}]}\n\n\
+data: [DONE]\n\n";
+                answer(&mut stream, body, "text/event-stream");
+            }
+        }
+    });
+    let dir = scratch("thoughts");
+    let config = dir.join("config/axe");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("config.json"),
+        format!("{{\"providers\":{{\"m\":{{\"base_url\":\"http://127.0.0.1:{port}/v1\"}}}},\"model\":\"m/m\"}}"),
+    )
+    .expect("config");
+    let out = run(
+        &dir,
+        &[],
+        Some("/thoughts\nask\n"),
+        &[
+            ("HOME", dir.clone()),
+            ("XDG_CONFIG_HOME", dir.join("config")),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    // The answer is still the only thing on stdout, and no thought text is.
+    assert!(stdout.contains("the answer"), "{stdout:?}");
+    assert!(
+        !stdout.contains("hmm"),
+        "reasoning text on stdout: {stdout:?}"
+    );
+    // The toggle says the user wants to see the model think: in a pipe the
+    // cost stands in for the thought, on stderr with the harness's lines.
+    assert!(stderr.contains("Thought ("), "stderr: {stderr:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn unsafe_starts_the_session_on_the_writing_side_of_the_mode() {
     let dir = scratch("unsafe");
     let port = mode_provider();
