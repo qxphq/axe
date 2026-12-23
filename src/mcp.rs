@@ -264,7 +264,29 @@ fn expand(raw: &str) -> Result<String, String> {
 }
 
 fn value(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("{name} is not set"))
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        // A variable exported empty is as good as unset: sending `Bearer `
+        // names the value as present when there is no credential at all.
+        Ok(_) => Err(format!("{name} is empty")),
+        Err(_) => Err(format!("{name} is not set")),
+    }
+}
+
+/// Whether `text` names at least one `${NAME}` from the environment: what a
+/// committed project file may hold in place of a literal value.
+fn references(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let after = &rest[at + 2..];
+        if let Some(end) = after.find('}') {
+            if valid_var(&after[..end]) {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
 }
 
 /// A stdio entry's program and argv, expanded from axe's environment when the
@@ -2181,6 +2203,28 @@ fn add_flags(
     Ok((project, env, headers, url, timeout, autoload, words_out))
 }
 
+/// A project file is committed: a literal token in it is one `git add` from
+/// publication, so only `${NAME}` references are accepted there.
+fn project_refs_only(env: &[(String, String)], headers: &[(String, String)]) -> Result<(), String> {
+    for (header, val) in headers {
+        if !references(val) {
+            return Err(format!(
+                "header {header}: a project file is committed; write a ${{NAME}} reference \
+                 instead of a literal value"
+            ));
+        }
+    }
+    for (var, val) in env {
+        if !references(val) {
+            return Err(format!(
+                "--env {var}=: a project file is committed; pass --env {var} to read \
+                 ${{{var}}} from the environment"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn add(rest: &str) -> String {
     let usage = "usage: /mcp add [--project] [--url URL] [--env NAME[=VALUE]]... \
                  [--header 'K: V']... [--timeout S] [--no-autoload] <name> [command [args...]]\n";
@@ -2193,6 +2237,11 @@ fn add(rest: &str) -> String {
     };
     if !valid_name(name) {
         return "error: mcp: names use letters, digits, \"_\" and \"-\" (32 at most)\n".into();
+    }
+    if project {
+        if let Err(e) = project_refs_only(&env, &headers) {
+            return format!("error: mcp: {e}\n");
+        }
     }
     let cwd = lock().cwd.clone();
     let mut entry = json!({});
@@ -2324,27 +2373,42 @@ fn read_config(path: &Path) -> Result<Value, String> {
 /// leaves the file it had rather than half of a new one. The temp is a
 /// sibling because a rename across filesystems is a copy.
 pub(crate) fn write_atomic(path: &Path, text: &str, private: bool) -> Result<(), String> {
+    // The rename replaces the target, so a symlink there is not written
+    // through — but refusing it says so before the file is lost.
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: is a symlink", path.display()));
+        }
+    }
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "mcp.json".to_string());
-    let tmp = path.with_file_name(format!("{name}.tmp"));
+    // The writer's pid is in the temp name and O_EXCL refuses an existing one:
+    // a repository can plant a symlink where the temp would go, and opening it
+    // would write through the link.
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     if private {
         options.mode(0o600);
     }
-    let written = options
+    let mut file = options
         .open(&tmp)
-        .and_then(|mut file| {
-            if private {
-                // A temp left by an earlier crash may carry a looser mode; the
-                // rename would install it.
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(text.as_bytes())
-        })
-        .and_then(|()| fs::rename(&tmp, path));
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let written = (|| -> io::Result<()> {
+        if private {
+            // A looser mode from the umask would be installed by the rename.
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        } else if let Ok(meta) = fs::metadata(path) {
+            // Keep the mode the file had: a committed file the user tightened
+            // must not come back looser.
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -2775,6 +2839,59 @@ mod tests {
             .collect();
         assert_eq!(leftovers, vec![file.clone()], "{leftovers:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_planted_temp_symlink_and_a_literal_project_secret_are_refused() {
+        let dir = state::testenv::dir("mcp-symlink");
+        let target = dir.join("victim");
+        fs::write(&target, "keep\n").unwrap();
+        let file = dir.join("mcp.json");
+        // The temp name is the writer's, so a symlink planted under it is not
+        // followed: O_EXCL refuses to open it at all.
+        let tmp = dir.join(format!(".mcp.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&target, &tmp).unwrap();
+        let err = write_atomic(&file, "{}", false).unwrap_err();
+        assert!(err.contains("File exists"), "{err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+        fs::remove_file(&tmp).unwrap();
+        // A symlink as the target itself is refused rather than replaced.
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let err = write_atomic(&file, "{}", false).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+        let _ = fs::remove_dir_all(&dir);
+
+        // A literal header or env value may not go into a project file; a
+        // reference from the environment may.
+        let env = vec![("TOKEN".to_string(), "sk-live".to_string())];
+        assert!(project_refs_only(&env, &[]).is_err());
+        let env = vec![("TOKEN".to_string(), "${TOKEN}".to_string())];
+        assert!(project_refs_only(&env, &[]).is_ok());
+        let headers = vec![("Authorization".to_string(), "Bearer sk-live".to_string())];
+        assert!(project_refs_only(&[], &headers).is_err());
+        let headers = vec![("Authorization".to_string(), "Bearer ${K}".to_string())];
+        assert!(project_refs_only(&[], &headers).is_ok());
+    }
+
+    #[test]
+    fn a_project_file_keeps_the_mode_it_had() {
+        let dir = state::testenv::dir("mcp-mode");
+        let file = dir.join(".mcp.json");
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&file, "{\"mcpServers\":{}}\n", false).unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "a tightened file came back looser");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_variable_is_not_a_credential() {
+        state::testenv::set_var("AXE_TEST_MCP_EMPTY", "");
+        let err = expand("${AXE_TEST_MCP_EMPTY}").unwrap_err();
+        assert!(err.contains("is empty"), "{err}");
+        state::testenv::remove_var("AXE_TEST_MCP_EMPTY");
     }
 
     #[test]

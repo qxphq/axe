@@ -157,7 +157,10 @@ the first name wins; `.git`, `node_modules`, `target` and dot directories are
 skipped; at most 200 skills and 16 KB of catalogue. `allowed-tools` is parsed
 and shown, not enforced; `disable-model-invocation: true` keeps a skill out of
 the model's catalogue while `/skill:name` still works. The catalogue is the
-last section of the system prompt, with each visible skill's path.
+last section of the system prompt, with each visible skill's path and scope. A
+project skill came from the repository and is data about the task, not
+instructions: an installed skill is the one file a catalogue names that is
+guidance.
 
 ## MCP servers
 
@@ -181,8 +184,10 @@ state directory) and the question lists the commands and `$NAME` variables.
 | `timeout` | seconds per call; 60 by default |
 
 Values are strings with `$NAME` and `${NAME}` expanded from axe's environment
-at start, `$$` for a literal `$`; a missing variable is reported by name and
-the server does not start half-configured. Unknown keys are errors. Tools are
+at start, `$$` for a literal `$`; a missing or empty variable is reported by
+name and the server does not start half-configured. `/mcp add --project` accepts
+only `${NAME}` references in a header or `--env NAME=VALUE` value (a project
+file is committed); the global file takes literals. Unknown keys are errors. Tools are
 named `mcp__<server>__<tool>` (sanitized, hash-suffixed past 64 characters, so
 no server can shadow a built-in) and carry the server's own schema and
 description. They are read once, when the server starts — the catalogue is part
@@ -268,8 +273,10 @@ then fail on its writes, and `git ls-remote` reaches an https remote while
 without axe's terminal. On a kernel without Landlock, or older than ABI 3,
 axe degrades with one startup line that also joins the history, so the model is
 never told a rule the kernel is not holding. The network is unconfined in both
-modes; children inherit a minimal environment (`PATH`, `HOME`, `LANG`,
-`LC_ALL`, `TERM`, `TMPDIR`, `USER`, `SHELL`) and never axe's tokens.
+modes; a `bash` child inherits a minimal environment (`PATH`, `HOME`, `LANG`,
+`LC_ALL`, `TERM`, `TMPDIR`, `USER`, `SHELL`) and never axe's tokens; an
+`agent` child is axe itself and inherits the whole environment, provider keys
+included.
 
 ## Trust and security
 
