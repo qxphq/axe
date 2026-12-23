@@ -1,3 +1,8 @@
+---
+name: review-round
+description: Run a review round in axe. Use when the user says run reviews, run a review round, run the next review, or when review results in reviews/results/ need triaging one by one.
+---
+
 # Run a review round
 
 Paths below are relative to the repository root, not to this skill's
