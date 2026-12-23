@@ -12,7 +12,6 @@
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
 
 // --- Types ---
 
@@ -48,11 +47,15 @@ enum Block {
         ordered: bool,
         start: usize,
         items: Vec<Vec<Block>>,
+        /// Items past the cap: named in a closing row, never silently lost.
+        dropped: usize,
     },
     Table {
         headers: Vec<Vec<Inline>>,
         aligns: Vec<Option<Align>>,
         rows: Vec<Vec<Vec<Inline>>>,
+        dropped_rows: usize,
+        dropped_cols: usize,
     },
     Hr,
 }
@@ -132,6 +135,9 @@ struct Node {
     cells: Vec<Vec<Inline>>,
     rows: Vec<Vec<Vec<Inline>>>,
     code: String,
+    dropped_items: usize,
+    dropped_rows: usize,
+    dropped_cols: usize,
 }
 
 impl Node {
@@ -144,6 +150,9 @@ impl Node {
             cells: Vec::new(),
             rows: Vec::new(),
             code: String::new(),
+            dropped_items: 0,
+            dropped_rows: 0,
+            dropped_cols: 0,
         }
     }
 
@@ -232,12 +241,15 @@ fn close(mut node: Node, parent: &mut Node) {
             node.settle();
             if parent.items.len() < MAX_LIST_ITEMS {
                 parent.items.push(node.blocks);
+            } else {
+                parent.dropped_items += 1;
             }
         }
         Kind::List(start) => parent.block(Block::List {
             ordered: start.is_some(),
             start: start.map_or(1, |n| n as usize),
             items: node.items,
+            dropped: node.dropped_items,
         }),
         Kind::Table(aligns) => {
             let mut rows = node.rows.into_iter();
@@ -245,16 +257,23 @@ fn close(mut node: Node, parent: &mut Node) {
                 headers: rows.next().unwrap_or_default(),
                 aligns,
                 rows: rows.collect(),
+                dropped_rows: node.dropped_rows,
+                dropped_cols: node.dropped_cols,
             });
         }
         Kind::Row => {
+            parent.dropped_cols = parent.dropped_cols.max(node.dropped_cols);
             if parent.rows.len() <= MAX_TABLE_ROWS {
                 parent.rows.push(node.cells);
+            } else {
+                parent.dropped_rows += 1;
             }
         }
         Kind::Cell => {
             if parent.cells.len() < MAX_TABLE_COLUMNS {
                 parent.cells.push(node.inlines);
+            } else {
+                parent.dropped_cols += 1;
             }
         }
         Kind::Strong => parent.inlines.push(Inline::Strong(node.inlines)),
@@ -433,7 +452,14 @@ fn emit(
     } else {
         width.saturating_sub(pad).max(1)
     };
-    for block in blocks {
+    for (k, block) in blocks.iter().enumerate() {
+        // Blocks inside a quote or a list item are separated the way the
+        // top-level ones are; the gutter carries the blank row. A list right
+        // after a paragraph is its own sub-list, not another paragraph: no
+        // blank row between them, as at once.
+        if k > 0 && !matches!(block, Block::List { .. }) {
+            out.push(Line::from(gutter.to_vec()));
+        }
         match block {
             Block::Paragraph(content) => {
                 push_rows(out, gutter, wrap(&pieces(content, base), inner));
@@ -476,6 +502,7 @@ fn emit(
                 ordered,
                 start,
                 items,
+                dropped,
             } => {
                 for (k, item) in items.iter().enumerate() {
                     let marker = if *ordered {
@@ -502,13 +529,33 @@ fn emit(
                         out.push(Line::from(spans));
                     }
                 }
+                if *dropped > 0 {
+                    let mut spans = gutter.to_vec();
+                    spans.push(Span::styled(
+                        format!("… {dropped} more item{}", crate::text::plural(*dropped)),
+                        base.patch(DIM),
+                    ));
+                    out.push(Line::from(spans));
+                }
             }
             Block::Table {
                 headers,
                 aligns,
                 rows,
+                dropped_rows,
+                dropped_cols,
             } => {
                 table(headers, aligns, rows, base, inner, gutter, out);
+                for (count, what) in [(*dropped_rows, "row"), (*dropped_cols, "column")] {
+                    if count > 0 {
+                        let mut spans = gutter.to_vec();
+                        spans.push(Span::styled(
+                            format!("… {count} more {what}{}", crate::text::plural(count)),
+                            base.patch(DIM),
+                        ));
+                        out.push(Line::from(spans));
+                    }
+                }
             }
         }
     }
@@ -585,16 +632,8 @@ fn plain_width(items: &[Piece]) -> usize {
         .sum()
 }
 
-fn cell_width(c: char) -> usize {
-    if c == '\n' {
-        1
-    } else {
-        c.width().unwrap_or(1)
-    }
-}
-
 fn text_width(text: &str) -> usize {
-    text.chars().map(cell_width).sum()
+    crate::text::width(text)
 }
 
 fn spans_width(spans: &[Span]) -> usize {
@@ -641,13 +680,13 @@ impl Wrap {
         self.space = false;
     }
 
-    fn put(&mut self, style: Style, c: char) {
+    fn put(&mut self, style: Style, piece: &str) {
         if !self.run.is_empty() && self.style != style {
             self.flush_run();
         }
         self.style = style;
-        self.col += cell_width(c);
-        self.run.push(c);
+        self.col += text_width(piece);
+        self.run.push_str(piece);
     }
 
     fn text(&mut self, style: Style, text: &str) {
@@ -677,14 +716,17 @@ impl Wrap {
             }
         }
         if self.space && self.col > 0 {
-            self.put(style, ' ');
+            self.put(style, " ");
         }
         self.space = false;
-        for c in word.chars() {
-            if self.width > 0 && self.col >= self.width {
+        // One grapheme at a time, measured as a terminal paints it: a row
+        // never leaves `emit` wider than the field it was wrapped to.
+        for piece in crate::text::clusters(word) {
+            let w = text_width(piece);
+            if self.width > 0 && self.col > 0 && self.col + w > self.width {
                 self.break_row();
             }
-            self.put(style, c);
+            self.put(style, piece);
         }
         word.clear();
     }
@@ -801,13 +843,13 @@ fn wrap_code(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     let mut col = 0;
-    for c in text.chars() {
-        let w = cell_width(c);
+    for piece in crate::text::clusters(text) {
+        let w = text_width(piece);
         if width > 0 && col > 0 && col + w > width {
             rows.push(std::mem::take(&mut row));
             col = 0;
         }
-        row.push(c);
+        row.push_str(piece);
         col += w;
     }
     rows.push(row);
@@ -825,15 +867,15 @@ fn clip(items: &[Piece], width: usize) -> Vec<Piece> {
     'cells: for item in items {
         if let Piece::Text(style, text) = item {
             let mut buf = String::new();
-            for c in text.chars() {
-                let w = cell_width(c);
+            for piece in crate::text::clusters(text) {
+                let w = text_width(piece);
                 if col + w > limit {
                     if !buf.is_empty() {
                         out.push(Piece::Text(*style, buf));
                     }
                     break 'cells;
                 }
-                buf.push(c);
+                buf.push_str(piece);
                 col += w;
             }
             if !buf.is_empty() {
@@ -868,6 +910,12 @@ impl Stream {
 
     pub fn push(&mut self, line: &str, width: usize, out: &mut Vec<Line<'static>>) {
         if line.trim().is_empty() {
+            // Inside an open fence a whitespace-only line is code content: its
+            // indentation is part of what the model wrote.
+            if self.in_fence() {
+                self.lines.push(line.to_string());
+                return;
+            }
             self.blank += 1;
             if !self.waits() {
                 self.flush(width, out);
@@ -876,6 +924,34 @@ impl Stream {
         }
         self.separate(line, width, out);
         self.lines.push(line.to_string());
+    }
+
+    /// Whether the held lines end inside an open code fence.
+    fn in_fence(&self) -> bool {
+        let mut open: Option<(char, usize)> = None;
+        for line in &self.lines {
+            let trimmed = line.trim_start();
+            let Some(first) = trimmed.chars().next() else {
+                continue;
+            };
+            if !matches!(first, '`' | '~') {
+                continue;
+            }
+            let run = trimmed.chars().take_while(|c| *c == first).count();
+            if run < 3 {
+                continue;
+            }
+            match open {
+                None => open = Some((first, run)),
+                Some((mark, len))
+                    if mark == first && run >= len && trimmed[run..].trim().is_empty() =>
+                {
+                    open = None;
+                }
+                Some(_) => {}
+            }
+        }
+        open.is_some()
     }
 
     /// Whether the held block may still take a line after a gap: a list, whose
@@ -913,8 +989,17 @@ impl Stream {
         if self.lines.is_empty() {
             return;
         }
-        let text = std::mem::take(&mut self.lines).join("\n");
-        render(&parse(&text), width, out);
+        let text = self.lines.join("\n");
+        let mut laid = Vec::new();
+        render(&parse(&text), width, &mut laid);
+        if laid.is_empty() {
+            // A chunk that lays out nothing — a link reference definition —
+            // stays held: it applies to the block that references it, and
+            // dropping it here would lose the link.
+            return;
+        }
+        self.lines.clear();
+        out.extend(laid);
     }
 }
 
@@ -1286,6 +1371,121 @@ mod tests {
         assert_eq!(
             out.iter().map(plain).collect::<Vec<_>>(),
             vec!["a", "", "b"]
+        );
+    }
+
+    #[test]
+    fn a_streamed_reference_link_keeps_its_definition() {
+        let at_once: Vec<String> = document("[a]: https://example.com\n\nsee [a]", 80)
+            .iter()
+            .map(plain)
+            .collect();
+        let mut stream = Stream::new();
+        let mut out = Vec::new();
+        for line in ["[a]: https://example.com", "", "see [a]"] {
+            stream.push(line, 80, &mut out);
+        }
+        stream.flush(80, &mut out);
+        assert_eq!(out.iter().map(plain).collect::<Vec<_>>(), at_once);
+        assert!(at_once
+            .iter()
+            .any(|row| row.contains("https://example.com")));
+    }
+
+    #[test]
+    fn a_streamed_blank_code_line_keeps_its_spaces() {
+        let at_once: Vec<String> = document("```\na\n   \nb\n```", 80)
+            .iter()
+            .map(plain)
+            .collect();
+        let mut stream = Stream::new();
+        let mut out = Vec::new();
+        for line in ["```", "a", "   ", "b", "```"] {
+            stream.push(line, 80, &mut out);
+        }
+        stream.flush(80, &mut out);
+        assert_eq!(out.iter().map(plain).collect::<Vec<_>>(), at_once);
+        // The row holds its spaces; `plain` trims the tail it prints.
+        let spaces = document("```\na\n   \nb\n```", 80)
+            .into_iter()
+            .flat_map(|line| line.spans.into_iter())
+            .any(|span| span.content == "   ");
+        assert!(spaces, "the blank code line lost its indentation");
+    }
+
+    #[test]
+    fn blocks_inside_a_quote_or_item_keep_their_blank_row() {
+        let rows: Vec<String> = document("> a\n>\n> b", 80).iter().map(plain).collect();
+        assert_eq!(rows, vec!["│ a", "│", "│ b"]);
+        let rows: Vec<String> = document("- a\n\n  b", 80).iter().map(plain).collect();
+        assert_eq!(rows, vec!["• a", "", "  b"]);
+    }
+
+    #[test]
+    fn a_wrapped_row_never_leaves_the_field_wider_than_its_width() {
+        for width in 3..=10 {
+            for input in ["abcdあ", "あいうえお", "a ❤️ b c"] {
+                for row in document(input, width) {
+                    let line = plain(&row);
+                    assert!(
+                        text_width(&line) <= width,
+                        "{input:?} at {width}: {line:?} is {} cells",
+                        text_width(&line)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn width_is_measured_per_grapheme_as_the_terminal_paints() {
+        assert_eq!(crate::text::width("❤️"), 2);
+        assert_eq!(crate::text::width("👨‍👩‍👧‍👦"), 2);
+        assert_eq!(crate::text::width("🇺🇸"), 2);
+        assert_eq!(crate::text::width("e\u{301}"), 1);
+    }
+
+    #[test]
+    fn a_capped_list_or_table_names_what_it_dropped() {
+        let mut input = String::new();
+        for n in 1..=1005 {
+            input.push_str(&format!("- {n}\n"));
+        }
+        let rows: Vec<String> = document(&input, 80).iter().map(plain).collect();
+        assert!(
+            rows.iter().any(|row| row.contains("… 5 more items")),
+            "{:?}",
+            &rows[rows.len().saturating_sub(3)..]
+        );
+
+        let mut table = String::from("| h |\n| - |\n");
+        for n in 0..1005 {
+            table.push_str(&format!("| {n} |\n"));
+        }
+        let rows: Vec<String> = document(&table, 80).iter().map(plain).collect();
+        assert!(
+            rows.iter().any(|row| row.contains("more row")),
+            "{:?}",
+            rows.last()
+        );
+
+        let mut wide = String::from("|");
+        for n in 0..55 {
+            wide.push_str(&format!(" c{n} |"));
+        }
+        wide.push_str("\n|");
+        for _ in 0..55 {
+            wide.push_str(" - |");
+        }
+        wide.push_str("\n|");
+        for n in 0..55 {
+            wide.push_str(&format!(" {n} |"));
+        }
+        let rows: Vec<String> = document(&wide, 200).iter().map(plain).collect();
+        assert!(
+            rows.iter().any(|row| row.contains("more column")),
+            "{:?}",
+            rows.last()
         );
     }
 

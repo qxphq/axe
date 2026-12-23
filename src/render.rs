@@ -101,7 +101,15 @@ fn shell_head(text: String, explore: Option<bool>) -> (Row, Paint) {
 // line: the glyph says what runs, and the command follows it, since `bash` has
 // no call syntax. A leading blank line would leave the row with no command.
 pub(crate) fn shell_line(command: &str, explore: bool) -> Row {
-    shell_head(text::oneline(command.trim_start(), 120), Some(explore)).0
+    // The same reading `shell_whole` gives the finished row: blank lines gone,
+    // tabs expanded, control bytes dropped.
+    let mut lines = command.lines().filter(|line| !line.trim().is_empty());
+    let first = lines.next().unwrap_or("");
+    let mut shown = text::displayable(&first.replace('\t', "    "));
+    if lines.next().is_some() {
+        shown.push('…');
+    }
+    shell_head(text::oneline(&shown, 120), Some(explore)).0
 }
 
 /// A command as the transcript shows it: blank lines dropped, tabs expanded
@@ -482,6 +490,14 @@ mod tests {
 
     /// A command is one row: its first line, with `…` when more follows. Blank
     /// lines are not lines the row failed to show.
+    #[test]
+    fn a_tab_in_a_running_command_reads_as_the_finished_row_does() {
+        let running = plain_text(&shell_line("printf 'a\tb'", false));
+        let finished = plain_rows(&shell_rows("printf 'a\tb'", Some(false)));
+        assert_eq!(running, finished);
+        assert!(running.contains("a    b"), "{running:?}");
+    }
+
     #[test]
     fn a_command_collapses_to_its_first_line() {
         let rows = shell_rows("\n  \ncd src\n\nmake\n", Some(false));
