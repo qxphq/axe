@@ -11,7 +11,7 @@ use crate::text::short;
 /// The most parallel tool calls one round may name. A provider's `index` sizes
 /// an array here, and it is the provider's number: past this the call is
 /// dropped, not trusted.
-const CALLS_MAX: u64 = 8;
+pub(crate) const CALLS_MAX: u64 = 8;
 
 /// One row of the provider's model list.
 #[derive(Clone)]
@@ -50,6 +50,10 @@ pub struct Reply {
     /// finish reason on the choice. Without either, the connection stopped
     /// mid-answer, and what arrived is only part of one.
     pub complete: bool,
+    /// Calls the round named that were dropped: past the cap, or with no name.
+    /// The history names only the ones that survived, so the turn says how
+    /// many were lost rather than let them vanish.
+    pub dropped: usize,
 }
 
 impl Reply {
@@ -219,6 +223,13 @@ pub fn stream_chat<F: FnMut(&str), G: FnMut(&str)>(
     // The stream's own terminator. A close-delimited body ends with the
     // connection, so only `[DONE]` or a finish reason says the reply is whole.
     let mut done = false;
+    // An event's `data:` lines, joined with a newline when its blank line
+    // arrives: the SSE spec allows one event over several lines.
+    let mut data: Vec<String> = Vec::new();
+    // Whether any `data:` line arrived at all, and the first raw lines for the
+    // error a 200 that is not an SSE stream deserves.
+    let mut sse = false;
+    let mut raw = String::new();
     loop {
         let line = match res.read_line() {
             Ok(Some(line)) => line,
@@ -227,24 +238,70 @@ pub fn stream_chat<F: FnMut(&str), G: FnMut(&str)>(
         };
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
+            if dispatch(&mut data, &mut assembler, &mut on_text, &mut on_reasoning)? {
+                done = true;
+                break;
+            }
             continue;
         }
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            done = true;
-            break;
+        match line.strip_prefix("data:") {
+            Some(rest) => {
+                sse = true;
+                data.push(rest.trim().to_string());
+            }
+            // `event:`, `id:`, `retry:` and comments are not data.
+            None => {
+                if raw.len() < 400 {
+                    raw.push_str(line);
+                    raw.push('\n');
+                }
+            }
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        assembler.absorb(&chunk, &mut on_text, &mut on_reasoning)?;
+    }
+    // An event the connection ended under still had its data lines: the
+    // stream is cut, but what arrived is the reply's, not nothing.
+    if !done && dispatch(&mut data, &mut assembler, &mut on_text, &mut on_reasoning)? {
+        done = true;
+    }
+    if !sse {
+        let kind = res.content_type.as_deref().unwrap_or("no content-type");
+        return Err(format!(
+            "expected an SSE stream: HTTP {} ({kind}): {}",
+            res.status,
+            short(raw.trim())
+        ));
     }
     let mut reply = assembler.finish();
     reply.complete = done || reply.finish_reason.is_some();
     Ok(reply)
+}
+
+/// One SSE event, dispatched at its blank line: `Ok(true)` when it was
+/// `[DONE]`. A line that still does not parse as JSON is a broken stream, not
+/// silence — the text it carried would otherwise vanish into a reply marked
+/// whole.
+fn dispatch(
+    data: &mut Vec<String>,
+    assembler: &mut Assembler,
+    on_text: &mut dyn FnMut(&str),
+    on_reasoning: &mut dyn FnMut(&str),
+) -> Result<bool, String> {
+    if data.is_empty() {
+        return Ok(false);
+    }
+    let joined = data.join("\n");
+    data.clear();
+    let text = joined.trim();
+    if text.is_empty() {
+        return Ok(false);
+    }
+    if text == "[DONE]" {
+        return Ok(true);
+    }
+    let chunk: Value =
+        serde_json::from_str(text).map_err(|e| format!("stream event: {e}: {}", short(text)))?;
+    assembler.absorb(&chunk, on_text, on_reasoning)?;
+    Ok(false)
 }
 
 #[derive(Default)]
@@ -253,6 +310,9 @@ struct Assembler {
     reasoning: String,
     reasoning_field: Option<&'static str>,
     partials: Vec<(String, String, String)>,
+    /// Calls dropped before they were kept: an index past `CALLS_MAX`, or a
+    /// name that never arrived.
+    dropped: usize,
     usage: Option<Usage>,
     finish_reason: Option<String>,
     /// The first and the latest chunk the model generated: the decode span.
@@ -326,6 +386,7 @@ impl Assembler {
                 // round it named stays a request the provider will accept.
                 let index = call["index"].as_u64().unwrap_or(0);
                 if index >= CALLS_MAX {
+                    self.dropped += 1;
                     continue;
                 }
                 let index = index as usize;
@@ -356,11 +417,19 @@ impl Assembler {
         // A server that sends no id still gets one per call: the history
         // pairs each result with its call by id, and a strict provider refuses
         // an empty or repeated one on the next request.
+        let mut dropped = self.dropped;
         let calls = self
             .partials
             .into_iter()
             .enumerate()
-            .filter(|(_, (_, name, _))| !name.is_empty())
+            .filter(|(_, (_, name, _))| {
+                if name.is_empty() {
+                    dropped += 1;
+                    false
+                } else {
+                    true
+                }
+            })
             .map(|(index, (id, name, arguments))| ToolCall {
                 id: if id.is_empty() {
                     format!("call_{index}")
@@ -372,6 +441,7 @@ impl Assembler {
             })
             .collect();
         Reply {
+            dropped,
             text: self.text,
             reasoning: self.reasoning,
             reasoning_field: self.reasoning_field,
@@ -749,6 +819,105 @@ mod tests {
     }
 
     #[test]
+    fn a_call_past_the_cap_or_without_a_name_is_counted_as_dropped() {
+        let mut a = Assembler::default();
+        let chunk = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"kept","function":{"name":"read","arguments":"{}"}},
+            {"index":1,"function":{"arguments":"{}"}},
+            {"index":9,"function":{"name":"read","arguments":"{}"}},
+        ]}}]});
+        a.absorb(&chunk, &mut |_| {}, &mut |_| {}).unwrap();
+        let reply = a.finish();
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.dropped, 2);
+    }
+
+    #[test]
+    fn a_multiline_event_is_joined_and_a_bad_one_is_an_error() {
+        // One event split over two `data:` lines, per the SSE spec.
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":\n",
+            "data: {\"content\":\"ok\"}}]}\n",
+            "\n",
+            "data: [DONE]\n\n",
+        );
+        let server = crate::http::support::Server::new(vec![crate::http::support::reply(
+            "200 OK",
+            &[("Content-Type", "text/event-stream")],
+            body,
+        )]);
+        let cancel = Cancel::new();
+        let mut text = String::new();
+        let reply = stream_chat(
+            &server.ep,
+            None,
+            &[],
+            "m",
+            &[],
+            &json!([]),
+            None,
+            &cancel,
+            |part| text.push_str(part),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(text, "ok");
+        assert!(reply.complete);
+
+        // A line that is not JSON fails the stream instead of vanishing.
+        let server =
+            crate::http::support::Server::new(vec![crate::http::support::sse(&["not json"])]);
+        let err = stream_chat(
+            &server.ep,
+            None,
+            &[],
+            "m",
+            &[],
+            &json!([]),
+            None,
+            &cancel,
+            |_| {},
+            |_| {},
+        )
+        .err()
+        .unwrap();
+        assert!(
+            err.contains("stream event") && err.contains("not json"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_200_that_is_not_an_sse_stream_names_what_arrived() {
+        let server = crate::http::support::Server::new(vec![crate::http::support::reply(
+            "200 OK",
+            &[("Content-Type", "text/html")],
+            "<html>captive portal</html>",
+        )]);
+        let cancel = Cancel::new();
+        let err = stream_chat(
+            &server.ep,
+            None,
+            &[],
+            "m",
+            &[],
+            &json!([]),
+            None,
+            &cancel,
+            |_| {},
+            |_| {},
+        )
+        .err()
+        .unwrap();
+        assert!(
+            err.contains("expected an SSE stream")
+                && err.contains("text/html")
+                && err.contains("captive portal"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn a_stream_without_done_is_not_a_whole_reply() {
         // A close-delimited body ends with the connection: only `[DONE]` or a
         // finish reason says the answer is whole.
@@ -783,6 +952,7 @@ mod tests {
             usage: None,
             finish_reason: Some("stop".into()),
             complete: true,
+            dropped: 0,
         };
         assert!(whole.cut().is_none());
         whole.finish_reason = Some("length".into());

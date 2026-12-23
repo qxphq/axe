@@ -383,6 +383,16 @@ pub fn run_turn(
         };
         let mut reply = reply;
         fresh_ids(&mut reply.calls, &*history);
+        if reply.dropped > 0 {
+            // The cap stays — a provider's index sizes nothing here — but the
+            // loss is said: the history names only the calls that survived.
+            sink.cut(&format!(
+                "{} tool call{} dropped: the reply named more than {} or one with no name",
+                reply.dropped,
+                if reply.dropped == 1 { "" } else { "s" },
+                api::CALLS_MAX
+            ));
+        }
         // The provider's own numbers, kept whole: the fill is a display, not a
         // request. The bytes at the measured round come with them, so what
         // arrives after it is estimated on top rather than dropped.
@@ -698,6 +708,7 @@ mod tests {
             usage: None,
             finish_reason: Some("stop".into()),
             complete,
+            dropped: 0,
         }
     }
 
@@ -901,6 +912,32 @@ mod tests {
             .filter_map(|message| message["tool_call_id"].as_str())
             .collect();
         assert_eq!(answered, ids);
+    }
+
+    /// A round that named a call axe cannot keep says so: the history names
+    /// only the calls that survived.
+    #[test]
+    fn a_dropped_call_is_reported() {
+        use crate::http::support::{sse, Server};
+
+        let server = Server::new(vec![
+            sse(&[
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"kept","function":{"name":"about","arguments":"{}"}},{"index":1,"function":{"arguments":"{}"}}]}}]}"#,
+                "[DONE]",
+            ]),
+            sse(&[r#"{"choices":[{"delta":{"content":"done"}}]}"#, "[DONE]"]),
+        ]);
+        let cancel = Cancel::new();
+        let turn = turn_at(&server.ep, &cancel, None);
+        let mut history = log();
+        let mut sink = Recorder::default();
+        run_turn(&turn, &mut history, &mut sink).unwrap();
+        let line = sink
+            .seen
+            .iter()
+            .find(|line| line.contains("dropped"))
+            .expect("the loss is named");
+        assert!(line.contains("1 tool call dropped"), "{line}");
     }
 
     /// A reply with neither text nor a call is named, the way `/compact`
@@ -1140,6 +1177,7 @@ mod tests {
             usage: None,
             finish_reason: Some("stop".into()),
             complete: true,
+            dropped: 0,
         };
         let message = assistant_message(&reply);
         assert_eq!(message["content"], "answer");
@@ -1153,6 +1191,7 @@ mod tests {
             usage: None,
             finish_reason: Some("stop".into()),
             complete: true,
+            dropped: 0,
         };
         let message = assistant_message(&other);
         assert_eq!(message["reasoning"], "thought");
