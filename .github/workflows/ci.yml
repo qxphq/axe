@@ -179,6 +179,12 @@ jobs:
             --expect 'no write outside a scratch'
           ./harness.py --scroll 400 'tool:bash:{"command":"tmux -V"}' '!Escape' 'show:' \
             --expect 'Permission denied'
+          ./harness.py --wait 1 --scroll 300 \
+            'tool:bash:{"command":"echo x > $TMPDIR/inside && cat $TMPDIR/inside && echo scratch-ok"}' \
+            '!Escape' 'show:' --expect 'scratch-ok'
+          ./harness.py --wait 1 --scroll 200 \
+            'tool:bash:{"command":"d=$(git --exec-path); ls $d/git-remote-https"}' '!Escape' 'show:' \
+            --expect 'git-remote-https'
 
       - name: the mid-turn queue takes a line back
         run: |

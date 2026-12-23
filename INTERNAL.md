@@ -241,11 +241,14 @@ history stays as it was.
 
 `bash` is confined by the kernel: Landlock plus seccomp on Linux, Seatbelt on
 macOS. Normal mode keeps only `no_new_privs` and a scrubbed environment. On a
-target with neither, no child is ever spawned: `bash` and MCP servers are
-refused in both modes and startup says so.
+target with neither (`not(any(linux, macos))`), no child is ever spawned:
+`bash` and MCP servers are refused in both modes and startup says so. A Linux
+kernel without Landlock, or an architecture with no seccomp filter numbers,
+still spawns children in normal mode; in explore mode it degrades, and startup
+says how.
 
-In explore mode, writes outside two directories are denied and only an allowlist
-of programs may be executed: the common inspection and tooling set (text and
+In explore mode, writes outside two directories are denied and `bash` may only
+execute an allowlist of programs: the common inspection and tooling set (text and
 coreutils, checksums, file operations, search, `git`, `curl`, `jq`,
 interpreters, package managers), the shell, the ELF interpreter each binary
 names (`PT_INTERP`), and git's network transports; `explore_commands` adds
@@ -253,8 +256,11 @@ names as given. The two writable directories are the session scratch
 (`$TMPDIR` inside a call, removed at exit) and the project's `plan/` under the
 state tree; neither is executable. Left off on purpose: daemons that write
 through another process (`docker`, `systemctl`), setuid (`sudo`, `mount`), and
-mode/timestamp tools (`chmod`, `touch`), whose effect Landlock cannot mediate
-(seccomp refuses mode, owner and xattr calls itself, in scratch included).
+mode/timestamp tools (`chmod`, `touch`), whose effect Landlock cannot mediate:
+on Linux seccomp refuses mode, owner and xattr calls itself, in scratch
+included, while timestamp changes are not confined at all; on macOS the write
+rule covers them. The allowlist is imposed on `bash` only: a stdio MCP server
+keeps exec, and has the same write rule and seccomp filter.
 `nix` and `brew` are off too. The list is a convenience guard, not the
 boundary: the kernel contains the side effect, so `npm install` may start and
 then fail on its writes, and `git ls-remote` reaches an https remote while

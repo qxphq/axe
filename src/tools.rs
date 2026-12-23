@@ -167,6 +167,21 @@ impl Mode {
     /// holding. The plan is fixed at startup, so a session's note never
     /// changes under it.
     fn note_with(self, plan: bool) -> String {
+        self.note_confined(plan, crate::sandbox::confined())
+    }
+
+    /// The note, given whether the kernel is holding the confinement: the
+    /// rule is stated only when it is.
+    fn note_confined(self, plan: bool, confined: bool) -> String {
+        if self == Mode::Explore && !confined {
+            // The kernel is not holding the write or exec rule: saying it
+            // does would be a rule the model must not be told.
+            return "explore mode: on — write and edit are unavailable; bash has no write or \
+                    exec confinement on this kernel (see the sandbox line above); the network \
+                    is not confined. If the user asks for changes, do not attempt them: say \
+                    `/explore off` and they can switch."
+                .to_string();
+        }
         match self {
             Mode::Explore => format!(
                 "explore mode: on — write and edit are unavailable; bash runs \
@@ -191,6 +206,16 @@ impl Mode {
     /// cannot be sure — "Permission denied" is also what a file mode says — so
     /// this states the rule and leaves the verdict open.
     fn denial(self, plan: Option<&Path>) -> String {
+        self.denial_confined(plan, crate::sandbox::confined())
+    }
+
+    /// The denial, given whether the kernel is holding the confinement.
+    fn denial_confined(self, plan: Option<&Path>, confined: bool) -> String {
+        if !confined {
+            return "explore mode: this host has no kernel write or exec confinement — \
+                    `/explore off` for anything else\n"
+                .to_string();
+        }
         format!(
             "explore mode: no write outside {} and no exec outside the allowlist — \
              `/explore off` for anything else\n",
@@ -1689,6 +1714,24 @@ mod tests {
         let out = edit(&json!({ "path": crlf, "old": "x", "new": "x" }));
         assert!(out.contains("old and new are the same"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unconfined_kernel_gets_no_confinement_promise() {
+        let note = Mode::Explore.note_confined(true, false);
+        assert!(
+            note.contains("no write or exec confinement on this kernel"),
+            "{note}"
+        );
+        assert!(!note.contains("writes only to a scratch"), "{note}");
+        let denied = Mode::Explore.denial_confined(None, false);
+        assert!(
+            !denied.contains("no exec outside the allowlist"),
+            "{denied}"
+        );
+        // On a host where the kernel holds the rule, the note still promises it.
+        let held = Mode::Explore.note_confined(true, true);
+        assert!(held.contains("writes only to a scratch"), "{held}");
     }
 
     #[test]
