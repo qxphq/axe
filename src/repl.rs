@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEventKind};
 
@@ -213,9 +213,14 @@ pub(crate) fn pump<T>(
     // The same offer the prompt makes during a turn: one ESC asks, any other
     // key withdraws it, the second ESC stops the work.
     let mut armed = false;
+    let mut pending: Option<Event> = None;
     loop {
         crate::signals::exit_if_requested();
-        match rx.recv_timeout(Duration::from_millis(50)) {
+        let received = match pending.take() {
+            Some(event) => Ok(event),
+            None => rx.recv_timeout(Duration::from_millis(50)),
+        };
+        match received {
             Ok(Event::Key(key)) if key.code == KeyCode::Esc && !screen.detail_open() => {
                 armed = !armed;
                 if armed {
@@ -248,7 +253,10 @@ pub(crate) fn pump<T>(
             }
             Ok(Event::Paste(text)) => screen.insert_text(&text),
             Ok(Event::Mouse(mouse)) => screen.mouse(mouse),
-            Ok(Event::Resize) => screen.invalidate(),
+            Ok(Event::Resize) => {
+                screen.invalidate();
+                coalesce_resizes(rx, &mut pending);
+            }
             Ok(Event::Eof) => {
                 *ended = true;
                 cancel.cancel();
@@ -293,6 +301,24 @@ impl Shown {
     }
 }
 
+/// After a resize, take the rest of the burst the terminal sends while a
+/// window edge is dragged: the transcript is re-wrapped once when the drag
+/// stops, not once per step. Any other event ends the wait and is handed back
+/// for the next iteration.
+fn coalesce_resizes(rx: &Receiver<Event>, pending: &mut Option<Event>) {
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Event::Resize) => continue,
+            Ok(other) => {
+                *pending = Some(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 /// Collect one line from the prompt. Keys are the only input while idle;
 /// `idle` runs on every tick, so work that finishes on another thread — the
 /// session's title — lands without waiting for a key.
@@ -302,6 +328,7 @@ pub(crate) fn readline(
     idle: &mut dyn FnMut(&mut ui::Screen),
 ) -> Option<Input> {
     screen.repaint();
+    let mut pending: Option<Event> = None;
     loop {
         crate::signals::exit_if_requested();
         if let Some(note) = crate::tools::take_note() {
@@ -311,10 +338,13 @@ pub(crate) fn readline(
         // on the idle tick: a fast typist must not hold the title back.
         idle(screen);
         screen.repaint();
-        let event = match rx.recv_timeout(IDLE) {
-            Ok(event) => event,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        let event = match pending.take() {
+            Some(event) => event,
+            None => match rx.recv_timeout(IDLE) {
+                Ok(event) => event,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            },
         };
         match event {
             Event::Key(key) => match screen.apply_key(key) {
@@ -361,6 +391,7 @@ pub(crate) fn readline(
             }
             Event::Resize => {
                 screen.invalidate();
+                coalesce_resizes(rx, &mut pending);
                 screen.repaint();
             }
             Event::Eof => return None,

@@ -29,27 +29,34 @@ pub fn paths(line: &str, cursor: usize) -> Vec<String> {
 }
 
 fn paths_in(line: &str, cursor: usize, cwd: &Path, home: Option<&Path>) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let at = cursor.min(chars.len());
-    // The token is the run of non-space the cursor is in or next to.
-    let mut start = at;
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
-    }
-    let mut end = at;
-    while end < chars.len() && !chars[end].is_whitespace() {
-        end += 1;
-    }
-    let word: String = chars[start..end].iter().collect();
+    // The token is the run of non-space the cursor is in or next to, found on
+    // the string's own bytes: a keystroke must not copy the whole line first.
+    let at = line
+        .char_indices()
+        .nth(cursor)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    let start = line[..at]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let end = line[at..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(i, _)| at + i)
+        .unwrap_or(line.len());
+    let word = &line[start..end];
     let forced = word.starts_with('@');
-    let token = word.strip_prefix('@').unwrap_or(&word);
+    let token = word.strip_prefix('@').unwrap_or(word);
     // A path is asked for with `@` anywhere, or by opening the line with one:
     // prose that happens to hold a slash is a message, not a filename.
     if !forced && (token.is_empty() || start > 0 || !path_like(token)) {
         return Vec::new();
     }
-    let head: String = chars[..start].iter().collect();
-    let tail: String = chars[end..].iter().collect();
+    let head = &line[..start];
+    let tail = &line[end..];
     let sigil = if forced { "@" } else { "" };
     let found = match token {
         // A bare `~` is the home directory itself: the rest is typed inside it.

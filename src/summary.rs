@@ -124,17 +124,19 @@ pub(crate) fn compaction_prompt(conversation: &[Value], budget: usize) -> String
         }
     }
     let mut total: usize = lines.iter().map(|line| line.len() + 1).sum();
-    let mut dropped = 0;
-    while total > budget && lines.len() > 1 {
-        total -= lines[0].len() + 1;
-        lines.remove(0);
+    // Dropped by index, not by `remove(0)`: dropping half of a long list must
+    // not shift the rest once per line.
+    let mut dropped = 0usize;
+    while total > budget && dropped + 1 < lines.len() {
+        total -= lines[dropped].len() + 1;
         dropped += 1;
     }
+    let lines = &lines[dropped..];
     let mut out = String::new();
     if dropped > 0 {
         out.push_str(&format!("[{dropped} earlier messages omitted]\n"));
     }
-    for line in &lines {
+    for line in lines {
         out.push_str(line);
         out.push('\n');
     }

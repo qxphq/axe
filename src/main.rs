@@ -483,8 +483,13 @@ fn session_rows(
     metas: &[sessions::Meta],
     query: &str,
 ) -> Vec<(String, String)> {
-    sessions::search(dir, metas, query)
-        .into_iter()
+    hit_rows(metas, sessions::search(dir, metas, query))
+}
+
+/// Search hits as (id, row), the one shape both the chooser and the piped
+/// list read.
+fn hit_rows(metas: &[sessions::Meta], hits: Vec<sessions::Hit>) -> Vec<(String, String)> {
+    hits.into_iter()
         .map(|hit| {
             let meta = &metas[hit.index];
             let mut row = session_row(meta);
@@ -1610,9 +1615,11 @@ impl Session {
             screen.output(NO_SESSIONS);
             return;
         }
-        let dir = self.state.cwd.clone();
+        // The bodies are read once for the whole chooser: every submitted
+        // query searches the same corpus.
+        let corpus = sessions::Corpus::new(&self.state.cwd, &metas);
         let Some(id) = choose(screen, rx, "Sessions", "search", query, None, |query| {
-            session_rows(&dir, &metas, query)
+            hit_rows(&metas, corpus.search(query))
         }) else {
             return;
         };
