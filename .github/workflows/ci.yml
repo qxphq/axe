@@ -17,16 +17,35 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
-      # The Linux release is a static musl build: checked here, so a change
-      # that breaks it fails the push rather than the release.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update && sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
-          cargo build --release --locked --target x86_64-unknown-linux-musl
+
+  # Every release target is built on every push: a change that breaks one fails
+  # the push rather than the release.
+  targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: strip target/${{ matrix.target }}/release/axe
 
   # NixOS installs the flake, not the tarball, so the flake is evaluated on
   # every change: a renamed input, a stale cargoLock or a nixpkgs platform
@@ -41,6 +60,9 @@ jobs:
             experimental-features = nix-command flakes
       - run: nix flake check --no-build --all-systems
       - run: nix build .#default --no-link
+      # A missing or stale lock is resolved and written by nix: the tree's own
+      # lock must be the one that built.
+      - run: test -z "$(git status --porcelain flake.lock)"
 
   # One release per version: a push to main whose Cargo.toml version has no
   # release yet builds the four targets and publishes `v<version>`, marked
@@ -49,7 +71,7 @@ jobs:
   version:
     # The interactive journeys gate it too: a regression in the screen or the
     # confinement must not reach the binaries install.sh serves.
-    needs: [test, flake, interactive, coverage]
+    needs: [test, targets, flake, interactive, coverage]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:

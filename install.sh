@@ -80,7 +80,13 @@ version=$("$tmp/axe" --version) ||
   cargo install --git https://github.com/$repo --locked"
 
 mkdir -p "$dir" || die "cannot create $dir"
-install -m 755 "$tmp/axe" "$dir/axe" || die "cannot install to $dir"
+# Beside the destination and renamed over it: a copy cut short (Ctrl-C, a full
+# disk) must leave the previous binary as it was.
+cp "$tmp/axe" "$dir/.axe.$$" && chmod 755 "$dir/.axe.$$" &&
+	mv -f "$dir/.axe.$$" "$dir/axe" || {
+	rm -f "$dir/.axe.$$"
+	die "cannot install to $dir"
+}
 printf 'installed %s (%s)\n' "$dir/axe" "$version"
 
 case ":$PATH:" in

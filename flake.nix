@@ -49,7 +49,7 @@
           meta = {
             description = "Minimal coding agent harness";
             mainProgram = "axe";
-            platforms = pkgs.lib.platforms.unix;
+            platforms = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
           };
         };
       });
