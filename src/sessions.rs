@@ -594,66 +594,114 @@ pub struct Hit {
     pub snippet: String,
 }
 
-/// Every session containing all query terms, case-insensitively. Title and
-/// summary are always searched; a plain body too. `metas` keeps its order.
-pub fn search(cwd: &Path, metas: &[Meta], query: &str) -> Vec<Hit> {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|term| !term.is_empty())
-        .collect();
-    if terms.is_empty() {
-        return metas
-            .iter()
-            .enumerate()
-            .map(|(index, _)| Hit {
-                index,
-                snippet: String::new(),
-            })
-            .collect();
-    }
+/// One message's text, as the search reads it.
+struct Searched {
+    lower: String,
+    text: String,
+}
 
-    let Some(dir) = dir(cwd) else {
-        return Vec::new();
-    };
-    let mut hits = Vec::new();
-    for (index, meta) in metas.iter().enumerate() {
-        let mut seen = vec![false; terms.len()];
-        let head = format!("{} {}", meta.title, meta.summary).to_lowercase();
-        mark(&head, &terms, &mut seen);
-        let mut snippet = String::new();
-        if seen.iter().any(|seen| !seen) && !meta.archived {
-            let path = log_path(&dir, &meta.id);
-            if let Ok(file) = File::open(&path) {
+/// The searchable text of a directory's sessions, read once: a chooser asks
+/// again on every submitted query, and re-reading and re-parsing every body
+/// each time is the same work repeated.
+pub struct Corpus {
+    metas: Vec<Meta>,
+    heads: Vec<String>,
+    bodies: Vec<Vec<Searched>>,
+}
+
+impl Corpus {
+    pub fn new(cwd: &Path, metas: &[Meta]) -> Corpus {
+        let dir = dir(cwd);
+        let heads = metas
+            .iter()
+            .map(|meta| format!("{} {}", meta.title, meta.summary).to_lowercase())
+            .collect();
+        let bodies = metas
+            .iter()
+            .map(|meta| {
+                let mut out = Vec::new();
+                let Some(dir) = &dir else {
+                    return out;
+                };
+                if meta.archived {
+                    return out;
+                }
+                let Ok(file) = File::open(log_path(dir, &meta.id)) else {
+                    return out;
+                };
                 for line in BufReader::new(file).lines().map_while(Result::ok) {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
-                    let Some(text) = message["content"].as_str() else {
+                    if let Some(text) = message["content"].as_str() {
+                        out.push(Searched {
+                            lower: text.to_lowercase(),
+                            text: text.to_string(),
+                        });
+                    }
+                }
+                out
+            })
+            .collect();
+        Corpus {
+            metas: metas.to_vec(),
+            heads,
+            bodies,
+        }
+    }
+
+    /// Every session containing all query terms, case-insensitively. Title and
+    /// summary are always searched; a plain body too. The order is `metas`'.
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|term| !term.is_empty())
+            .collect();
+        if terms.is_empty() {
+            return self
+                .metas
+                .iter()
+                .enumerate()
+                .map(|(index, _)| Hit {
+                    index,
+                    snippet: String::new(),
+                })
+                .collect();
+        }
+        let mut hits = Vec::new();
+        for (index, meta) in self.metas.iter().enumerate() {
+            let mut seen = vec![false; terms.len()];
+            mark(&self.heads[index], &terms, &mut seen);
+            let mut snippet = String::new();
+            if seen.iter().any(|seen| !seen) {
+                for message in &self.bodies[index] {
+                    if !terms.iter().any(|term| message.lower.contains(term)) {
                         continue;
-                    };
-                    let lower = text.to_lowercase();
-                    let marked = terms.iter().any(|term| lower.contains(term));
-                    if marked {
-                        mark(&lower, &terms, &mut seen);
-                        if snippet.is_empty() {
-                            snippet = snip(text, &terms);
-                        }
+                    }
+                    mark(&message.lower, &terms, &mut seen);
+                    if snippet.is_empty() {
+                        snippet = snip(&message.text, &terms);
                     }
                     if seen.iter().all(|seen| *seen) {
                         break;
                     }
                 }
             }
-        }
-        if seen.iter().all(|seen| *seen) {
-            if snippet.is_empty() {
-                snippet = snip(&meta.summary, &terms);
+            if seen.iter().all(|seen| *seen) {
+                if snippet.is_empty() {
+                    snippet = snip(&meta.summary, &terms);
+                }
+                hits.push(Hit { index, snippet });
             }
-            hits.push(Hit { index, snippet });
         }
+        hits
     }
-    hits
+}
+
+/// Every session containing all query terms (one query, read afresh).
+pub fn search(cwd: &Path, metas: &[Meta], query: &str) -> Vec<Hit> {
+    Corpus::new(cwd, metas).search(query)
 }
 
 fn mark(text: &str, terms: &[String], seen: &mut [bool]) {

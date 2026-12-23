@@ -1239,21 +1239,16 @@ impl Screen {
         }
     }
 
-    /// The prompt laid out in a field `cols` wide: its rows, and the cursor as
-    /// a row and a column inside the field. The text keeps a cell of field on
-    /// each side, so a row never runs into the block's edge.
-    fn prompt_rows(&self, cols: usize) -> (Vec<String>, (u16, u16)) {
-        prompt_layout(&self.ed.buf, self.ed.cursor, prompt_text_cols(cols))
+    /// The prompt's shape in a field `cols` wide: how many rows it wraps to,
+    /// and the cursor's row and column. The text keeps a cell of field on each
+    /// side, so a row never runs into the block's edge.
+    fn prompt_extent(&self, cols: usize) -> (usize, usize, usize) {
+        prompt_extent(&self.ed.buf, self.ed.cursor, prompt_text_cols(cols))
     }
 
-    /// The rows the frame has to show, with a prompt of `prompt` rows: what the
-    /// frame is as tall as.
-    fn shown(&self, prompt: usize) -> Shown {
-        let hints = if self.menu.is_some() {
-            0
-        } else {
-            self.hints().0.len()
-        };
+    /// The rows the frame has to show, with a prompt of `prompt` rows and
+    /// `hints` candidates already computed: what the frame is as tall as.
+    fn shown_with(&self, prompt: usize, hints: usize) -> Shown {
         Shown {
             prompt: u16::try_from(prompt).unwrap_or(u16::MAX),
             queued: u16::try_from(self.queued.len()).unwrap_or(u16::MAX),
@@ -1261,13 +1256,23 @@ impl Screen {
         }
     }
 
+    /// `shown_with`, computing the candidates once.
+    fn shown(&self, prompt: usize) -> Shown {
+        let hints = if self.menu.is_some() {
+            0
+        } else {
+            self.hints().0.len()
+        };
+        self.shown_with(prompt, hints)
+    }
+
     /// How many rows the frame takes, as the next `draw` will lay it out.
     #[cfg(test)]
     fn frame_height(&mut self) -> u16 {
         let size = self.term.size().unwrap();
         let cols = self.cols();
-        let (rows, _) = self.prompt_rows(cols);
-        Frame::layout(size.height, self.mode(), self.shown(rows.len())).height()
+        let (rows, _, _) = self.prompt_extent(cols);
+        Frame::layout(size.height, self.mode(), self.shown(rows)).height()
     }
 
     /// The first row of the live frame: the transcript's viewport is above it.
@@ -1275,8 +1280,8 @@ impl Screen {
     fn frame_top(&mut self) -> u16 {
         let size = self.term.size().unwrap();
         let cols = self.cols();
-        let (rows, _) = self.prompt_rows(cols);
-        let layout = Frame::layout(size.height, self.mode(), self.shown(rows.len()));
+        let (rows, _, _) = self.prompt_extent(cols);
+        let layout = Frame::layout(size.height, self.mode(), self.shown(rows));
         size.height.saturating_sub(layout.height())
     }
 
@@ -1286,8 +1291,8 @@ impl Screen {
     fn frame(&mut self) -> Frame {
         let size = self.term.size().unwrap();
         let cols = self.cols();
-        let (rows, _) = self.prompt_rows(cols);
-        let layout = Frame::layout(size.height, self.mode(), self.shown(rows.len()));
+        let (rows, _, _) = self.prompt_extent(cols);
+        let layout = Frame::layout(size.height, self.mode(), self.shown(rows));
         layout.at(size.height.saturating_sub(layout.height()))
     }
 
@@ -1529,8 +1534,19 @@ impl Screen {
         let margin = PAD.min(width.saturating_sub(1));
         let cols = (width as usize).saturating_sub(2 * margin as usize).max(1);
         self.sync_rows(cols);
-        let (rows, (crow, ccol)) = self.prompt_rows(cols);
-        let layout = Frame::layout(height, self.mode(), self.shown(rows.len()));
+        // The candidates once per paint: the frame's height and the list both
+        // ask for them, and a path token's list is a directory scan.
+        let candidates = if self.menu.is_some() || self.recall.search.is_some() {
+            (Vec::new(), 0)
+        } else {
+            self.hints()
+        };
+        let (total_rows, crow, ccol) = self.prompt_extent(cols);
+        let layout = Frame::layout(
+            height,
+            self.mode(),
+            self.shown_with(total_rows, candidates.0.len()),
+        );
         let top = height.saturating_sub(layout.height());
         let layout = layout.at(top);
         // The transcript's viewport is everything above the frame.
@@ -1567,10 +1583,13 @@ impl Screen {
         // The cursor is the frame's: a buffer longer than the rows it composes
         // in scrolls to keep it, from the bottom of the box up.
         let edge = 2 * PROMPT_EDGE;
-        let text_rows = layout.prompt.height.saturating_sub(edge).max(1);
-        let first = (crow as usize + 1).saturating_sub(text_rows as usize);
-        let end = (first + text_rows as usize).min(rows.len());
-        let visible = &rows[first..end];
+        let text_rows = layout.prompt.height.saturating_sub(edge).max(1) as usize;
+        let first = (crow + 1).saturating_sub(text_rows);
+        let shown_rows = text_rows.min(total_rows.saturating_sub(first));
+        // Only the window the frame draws is laid out: a pasted megabyte is
+        // counted, not allocated row by row.
+        let visible_owned = prompt_window(&self.ed.buf, prompt_text_cols(cols), first, shown_rows);
+        let visible = &visible_owned[..];
         let prompt_top = layout.prompt_top(visible.len() as u16 + edge);
         // A chooser's rows are its header and its entries; the window follows
         // the selection so the one the next step takes is on screen.
@@ -1597,7 +1616,7 @@ impl Screen {
         let (hints, at) = if choosing {
             (Vec::new(), 0)
         } else {
-            self.hint_rows()
+            self.hint_rows_from(candidates.0, candidates.1)
         };
         let total_hints = hints.len();
         let fit = total_hints.min(layout.list.height as usize);
@@ -1802,9 +1821,10 @@ impl Screen {
                 let bottom = (prompt_top + box_height)
                     .saturating_sub(1)
                     .min(screen.bottom().saturating_sub(1));
-                let row = (prompt_top + PROMPT_EDGE + crow - first as u16).min(bottom);
+                let row =
+                    (prompt_top + PROMPT_EDGE + (crow.saturating_sub(first)) as u16).min(bottom);
                 Position::new(
-                    screen.x + margin + PROMPT_EDGE + pad.len() as u16 + ccol,
+                    screen.x + margin + PROMPT_EDGE + pad.len() as u16 + ccol as u16,
                     row,
                 )
             } else {
@@ -1814,8 +1834,8 @@ impl Screen {
                     .saturating_add(1)
                     .min(height)
                     .saturating_sub(1);
-                let row = (layout.prompt.y + crow - first as u16).min(bottom);
-                Position::new(screen.x + margin + pad.len() as u16 + ccol, row)
+                let row = (layout.prompt.y + (crow.saturating_sub(first)) as u16).min(bottom);
+                Position::new(screen.x + margin + pad.len() as u16 + ccol as u16, row)
             };
             frame.set_cursor_position(cursor);
         })?;
@@ -1888,9 +1908,9 @@ impl Screen {
         let size = self.term.size().ok()?;
         let cols = self.cols();
         self.sync_rows(cols);
-        let (rows, _) = self.prompt_rows(cols);
+        let (rows, _, _) = self.prompt_extent(cols);
         let height = size.height.max(1);
-        let layout = Frame::layout(height, self.mode(), self.shown(rows.len()));
+        let layout = Frame::layout(height, self.mode(), self.shown(rows));
         let top = height.saturating_sub(layout.height());
         let viewport = usize::from(top);
         let tail = self.rows.len().saturating_sub(viewport);
@@ -2096,13 +2116,13 @@ impl Screen {
         let height = size.height.max(1);
         let cols = self.cols();
         self.sync_rows(cols);
-        let (rows, (crow, _)) = self.prompt_rows(cols);
-        let layout = Frame::layout(height, self.mode(), self.shown(rows.len()));
+        let (rows, crow, _) = self.prompt_extent(cols);
+        let layout = Frame::layout(height, self.mode(), self.shown(rows));
         let layout = layout.at(height.saturating_sub(layout.height()));
         let edge = 2 * PROMPT_EDGE;
         let text_rows = layout.prompt.height.saturating_sub(edge).max(1) as usize;
-        let first = (usize::from(crow) + 1).saturating_sub(text_rows);
-        let shown = (first + text_rows).min(rows.len()) - first;
+        let first = (crow + 1).saturating_sub(text_rows);
+        let shown = (first + text_rows).min(rows) - first;
         let pad = u16::try_from(PROMPT_PAD.min(cols.saturating_sub(1))).unwrap_or(0);
         Some(PromptField {
             y: layout.prompt_top(shown as u16 + edge) + PROMPT_EDGE,
@@ -2542,18 +2562,31 @@ impl Screen {
         }
     }
 
-    /// The rows the list shows and the row the marker is on: a command is the
-    /// whole line, while a path is the span the completion rewrites.
+    /// `hint_rows_from` over fresh candidates, for the tests.
+    #[cfg(test)]
     fn hint_rows(&self) -> (Vec<String>, usize) {
         let (hints, at) = self.hints();
+        self.hint_rows_from(hints, at)
+    }
+
+    /// The rows the list shows and the row the marker is on, over candidates
+    /// already computed: a command is the whole line, while a path is the span
+    /// the completion rewrites, found once per paint and not per row.
+    fn hint_rows_from(&self, hints: Vec<String>, at: usize) -> (Vec<String>, usize) {
         if self.command_line() {
             return (hints, at);
         }
+        let (start, end) = token_span(&self.ed.buf, self.ed.cursor);
+        let tail = self.ed.buf.chars().count().saturating_sub(end);
         (
             hints
                 .iter()
-                .map(|line| completed(line, &self.ed.buf, self.ed.cursor))
-                .map(|path| path.strip_prefix('@').map(str::to_string).unwrap_or(path))
+                .map(|candidate| {
+                    let chars: Vec<char> = candidate.chars().collect();
+                    let stop = chars.len().saturating_sub(tail).max(start);
+                    let shown: String = chars[start.min(stop)..stop].iter().collect();
+                    shown.strip_prefix('@').map(str::to_string).unwrap_or(shown)
+                })
                 .collect(),
             at,
         )
@@ -2635,18 +2668,30 @@ fn line_text(line: &Line<'static>) -> String {
 /// Lay the prompt buffer out at `width` cells. Returns the rows and the cursor
 /// as (row, column). A buffer that fills a row to its last cell puts the cursor
 /// on the next, empty one: the text broke there, so the cursor did too.
+#[cfg(test)]
 fn prompt_layout(buf: &str, cursor: usize, width: usize) -> (Vec<String>, (u16, u16)) {
+    let (rows, crow, ccol) = prompt_extent(buf, cursor, width);
+    (
+        prompt_window(buf, width, 0, rows),
+        (crow as u16, ccol as u16),
+    )
+}
+
+/// How many rows the prompt wraps to, and the cursor's row and column: one
+/// pass with no string built, so a long paste costs no allocations to lay
+/// out what the frame will not show.
+fn prompt_extent(buf: &str, cursor: usize, width: usize) -> (usize, usize, usize) {
     let limit = width.max(1);
     let len = buf.chars().count();
-    let mut rows: Vec<String> = vec![String::new()];
+    let mut row = 0usize;
     let mut col = 0usize;
     let mut at = (0usize, 0usize);
     for (i, ch) in buf.chars().enumerate() {
         if ch == '\n' {
             if i == cursor {
-                at = (rows.len() - 1, col);
+                at = (row, col);
             }
-            rows.push(String::new());
+            row += 1;
             col = 0;
             continue;
         }
@@ -2654,22 +2699,19 @@ fn prompt_layout(buf: &str, cursor: usize, width: usize) -> (Vec<String>, (u16, 
         // the transcript agree about the same characters.
         if ch == '\t' {
             if col >= limit {
-                rows.push(String::new());
+                row += 1;
                 col = 0;
             }
             if i == cursor {
-                at = (rows.len() - 1, col);
+                at = (row, col);
             }
             let mut left = TAB - col % TAB;
             while left > 0 {
                 if col >= limit {
-                    rows.push(String::new());
+                    row += 1;
                     col = 0;
                 }
                 let take = left.min(limit - col);
-                rows.last_mut()
-                    .expect("a row")
-                    .extend(std::iter::repeat_n(' ', take));
                 col += take;
                 left -= take;
             }
@@ -2680,23 +2722,89 @@ fn prompt_layout(buf: &str, cursor: usize, width: usize) -> (Vec<String>, (u16, 
         let ch = if ch.is_control() { ' ' } else { ch };
         let cells = ch.width().unwrap_or(1);
         if col > 0 && col + cells > limit {
-            rows.push(String::new());
+            row += 1;
             col = 0;
         }
         if i == cursor {
-            at = (rows.len() - 1, col);
+            at = (row, col);
         }
-        rows.last_mut().expect("a row").push(ch);
         col += cells;
     }
     if cursor >= len {
-        at = (rows.len() - 1, col);
+        at = (row, col);
         if col >= limit {
-            rows.push(String::new());
-            at = (rows.len() - 1, 0);
+            row += 1;
+            at = (row, 0);
         }
     }
-    (rows, (at.0 as u16, at.1 as u16))
+    (row + 1, at.0, at.1)
+}
+
+/// The rows `first..first+count` of the wrapped prompt, built for the frame's
+/// window only: the rows above and below are counted, never allocated.
+fn prompt_window(buf: &str, width: usize, first: usize, count: usize) -> Vec<String> {
+    let limit = width.max(1);
+    let end_row = first + count;
+    let mut rows: Vec<String> = Vec::new();
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let put = |rows: &mut Vec<String>, row: usize, text: &str| {
+        if row >= first && row < end_row {
+            let at = row - first;
+            while rows.len() <= at {
+                rows.push(String::new());
+            }
+            rows[at].push_str(text);
+        }
+    };
+    for ch in buf.chars() {
+        if ch == '\n' {
+            row += 1;
+            col = 0;
+            continue;
+        }
+        if ch == '\t' {
+            if col >= limit {
+                row += 1;
+                col = 0;
+            }
+            let mut left = TAB - col % TAB;
+            while left > 0 {
+                if col >= limit {
+                    row += 1;
+                    col = 0;
+                }
+                let take = left.min(limit - col);
+                if row >= first && row < end_row {
+                    let spaces = " ".repeat(take);
+                    put(&mut rows, row, &spaces);
+                }
+                col += take;
+                left -= take;
+            }
+            continue;
+        }
+        let ch = if ch.is_control() { ' ' } else { ch };
+        let cells = ch.width().unwrap_or(1);
+        if col > 0 && col + cells > limit {
+            row += 1;
+            col = 0;
+        }
+        let mut bytes = [0u8; 4];
+        let text = ch.encode_utf8(&mut bytes);
+        let in_window = row >= first && row < end_row;
+        if in_window {
+            put(&mut rows, row, text);
+        } else {
+            let _ = text;
+        }
+        col += cells;
+    }
+    while rows.len() < count {
+        rows.push(String::new());
+    }
+    rows.truncate(count);
+    rows
 }
 
 /// The cells a row of the prompt box holds, after the outline and the padding
@@ -2865,15 +2973,6 @@ fn token_span(line: &str, cursor: usize) -> (usize, usize) {
         end += 1;
     }
     (start, end)
-}
-
-/// What a candidate row reads as: the path the completion rewrites.
-fn completed(candidate: &str, typed: &str, cursor: usize) -> String {
-    let (start, end) = token_span(typed, cursor);
-    let tail = typed.chars().count().saturating_sub(end);
-    let chars: Vec<char> = candidate.chars().collect();
-    let stop = chars.len().saturating_sub(tail).max(start);
-    chars[start.min(stop)..stop].iter().collect()
 }
 
 /// How the one row the status and the info share is split, in cells.
@@ -3437,6 +3536,36 @@ mod tests {
         let (rows, (row, col)) = prompt_layout("abcdefgh", 8, 8);
         assert_eq!(rows, vec!["abcdefgh", ""]);
         assert_eq!((row, col), (1, 0));
+    }
+
+    /// The allocation-free count and the windowed rows agree with the full
+    /// layout: a long paste lays out only the rows a frame can show.
+    #[test]
+    fn the_prompt_extent_and_window_agree_with_the_whole_layout() {
+        let cases: Vec<(String, usize)> = vec![
+            (String::new(), 0),
+            ("abcd\nef".into(), 2),
+            ("abcde".into(), 5),
+            ("a\tb 日本語 \u{1}c".into(), 3),
+            ("x\n\n\ny".into(), 4),
+            ("ゆ".repeat(30), 5),
+        ];
+        for (buf, cursor) in &cases {
+            let (buf, cursor) = (buf.as_str(), *cursor);
+            for width in [1usize, 3, 8, 20] {
+                let (rows, (row, col)) = prompt_layout(buf, cursor, width);
+                let (total, crow, ccol) = prompt_extent(buf, cursor, width);
+                assert_eq!(total, rows.len(), "{buf:?} at {width}");
+                assert_eq!((crow as u16, ccol as u16), (row, col), "{buf:?}");
+                assert_eq!(prompt_window(buf, width, 0, total), rows);
+                for (first, count) in [(0usize, 1usize), (1, 2), (total / 2, 2)] {
+                    let window = prompt_window(buf, width, first, count);
+                    assert_eq!(window.len(), count);
+                    let end = (first + count).min(total);
+                    assert_eq!(window[..end - first], rows[first..end]);
+                }
+            }
+        }
     }
 
     #[test]

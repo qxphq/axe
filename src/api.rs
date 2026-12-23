@@ -179,35 +179,45 @@ pub fn chat(
     extra: Option<&Value>,
     cancel: &Cancel,
 ) -> Result<Response, String> {
-    let mut body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-    });
+    // The small fields live in one object; the history and the tools are
+    // serialized from their slices straight into the body, never cloned first.
+    let mut small = serde_json::Map::new();
+    small.insert("model".into(), json!(model));
+    small.insert("stream".into(), json!(true));
     // Ask for the final chunk's token counts, unless the config named
     // `stream_options` itself: null there means the provider refuses the
     // field. Servers that do not know it ignore it, and then no `usage`
     // arrives at all.
     if !extra.is_some_and(|extra| extra.get("stream_options").is_some()) {
-        body["stream_options"] = json!({ "include_usage": true });
+        small.insert("stream_options".into(), json!({ "include_usage": true }));
     }
-    // A request with no tools leaves the field out: OpenAI refuses an empty
-    // array, and an absent one means the same thing to every provider.
-    if tools.as_array().is_none_or(|tools| !tools.is_empty()) {
-        body["tools"] = tools.clone();
-    }
-    if let (Some(Value::Object(extra)), Some(obj)) = (extra, body.as_object_mut()) {
+    if let Some(Value::Object(extra)) = extra {
         for (k, v) in extra {
             // A null in the extra fields is "leave this field out": it is how
             // a config turns off a field axe sends by default.
             if v.is_null() {
-                obj.remove(k);
+                small.remove(k);
             } else {
-                obj.insert(k.clone(), v.clone());
+                small.insert(k.clone(), v.clone());
             }
         }
     }
-    let body = body.to_string();
+    let mut body = String::from("{");
+    for (k, v) in &small {
+        body.push_str(&Value::String(k.clone()).to_string());
+        body.push(':');
+        body.push_str(&v.to_string());
+        body.push(',');
+    }
+    body.push_str("\"messages\":");
+    body.push_str(&serde_json::to_string(messages).map_err(|e| format!("encode messages: {e}"))?);
+    // A request with no tools leaves the field out: OpenAI refuses an empty
+    // array, and an absent one means the same thing to every provider.
+    if tools.as_array().is_none_or(|tools| !tools.is_empty()) {
+        body.push_str(",\"tools\":");
+        body.push_str(&tools.to_string());
+    }
+    body.push('}');
     http::request(
         ep,
         "POST",
