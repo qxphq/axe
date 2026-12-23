@@ -2247,8 +2247,10 @@ fn add_flags(
     ))
 }
 
-/// A project file is committed: a literal token in it is one `git add` from
-/// publication, so only `${NAME}` references are accepted there.
+/// A project file is committed: a literal in a header or an env value is one
+/// `git add` from publication, so those two accept only `${NAME}` references
+/// there. A command's args and a url are ordinary text and are not checked:
+/// a secret among them is the user's to turn into a reference.
 fn project_refs_only(env: &[(String, String)], headers: &[(String, String)]) -> Result<(), String> {
     for (header, val) in headers {
         if !references(val) {
