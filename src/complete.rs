@@ -75,6 +75,9 @@ fn path_like(token: &str) -> bool {
 fn list(token: &str, cwd: &Path, home: Option<&Path>) -> Vec<String> {
     let (shown, base) = match token.rfind('/') {
         Some(at) => (&token[..=at], &token[at + 1..]),
+        // `..` is the parent as a path of its own: the entries are listed
+        // under `../`, not filtered by a name no entry has.
+        None if token == ".." => ("../", ""),
         None => ("", token),
     };
     let Ok(entries) = fs::read_dir(resolve(shown, cwd, home)) else {
@@ -153,6 +156,19 @@ mod tests {
         fs::write(dir.join("README.md"), "").unwrap();
         fs::write(dir.join(".hidden"), "").unwrap();
         dir
+    }
+
+    #[test]
+    fn a_bare_parent_segment_lists_the_parent_directory() {
+        let dir = tree("parent");
+        let lines = paths_in("..", 2, &dir.join("src"), None);
+        let names: Vec<&str> = lines
+            .iter()
+            .map(|line| line.trim_start_matches("../"))
+            .collect();
+        assert!(names.contains(&"src/"), "{lines:?}");
+        assert!(names.contains(&"README.md"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

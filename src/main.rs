@@ -665,7 +665,13 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /compact           replace the history with a summary of itself\n\
                     /compact --at N    compact on its own at N tokens (0 clears it)\n\
                     /skills            list the skills and where they came from\n\
-                    /mcp [name]        list MCP servers or show one; /mcp load <name> starts one\n\
+                    /mcp [name]        list MCP servers or show one\n\
+                    /mcp load <name>   start a server marked autoload: false\n\
+                    /mcp add <name> ...  add a server (--project, --url, --env, --header)\n\
+                    /mcp remove <name>  drop a server from the MCP config\n\
+                    /mcp forget [--project]  forget the project file's approval\n\
+                    /mcp list          every server and whether it is running\n\
+                    /mcp help          the verbs and their flags\n\
                     /provider          add, edit or remove a provider in the config\n\
                     /skill:name [request]  run a skill on a request\n\
                     /new               start a new session\n\
@@ -3585,6 +3591,19 @@ mod tests {
         crate::state::testenv::with_env_lock(|| {
             assert!(usage().contains(&*config::path().to_string_lossy()));
         });
+    }
+
+    #[test]
+    fn a_help_test_mentions_the_mcp_subcommands() {
+        for verb in [
+            "/mcp add",
+            "/mcp remove",
+            "/mcp forget",
+            "/mcp list",
+            "/mcp help",
+        ] {
+            assert!(HELP.contains(verb), "{verb} missing from HELP");
+        }
     }
 
     #[test]
