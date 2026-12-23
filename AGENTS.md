@@ -16,8 +16,10 @@ invariants a change must not break.
    panes, or permission layer until the REPL is genuinely insufficient. The
    subagent is one tool, `agent`: the binary spawned again — piped,
    `--no-session`, `--prompt`, on this session's mode, model and thinking
-   level, in a session and process group of its own — whose final text is the
-   result and whose trace is display-only. The prompt arrives as one message, so no line of it
+   level, in a session and process group of its own — always a `bg` task, whose
+   output is the child's final text and whose trace is display-only: the call
+   returns the id at once, and `bg wait` or the `[bg]` note brings the answer.
+   The prompt arrives as one message, so no line of it
    is ever parsed as a command. Messaging, a roster and continuing a child are
    not in it. MCP servers are the one addition that is a capability
    axe will never build in, and they are additive — no built-in tool moves
@@ -323,8 +325,9 @@ invariants a change must not break.
   a `bash` call past its timeout — which `bg wait` blocks for and `bg check`
   polls; confined when it starts, and killed
   with the session: at a boundary, `end_session`, and at exit, `cleanup`), `about`,
-  `agent` (the binary spawned again, sessionless: the child's stdout is the
-  answer, its stderr the trace, its record display-only), and `Mode`: the tool
+  `agent` (the binary spawned again, sessionless, always a `bg` task: the
+  child's stdout is the task's output, its stderr the trace, its record
+  display-only), and `Mode`: the tool
   set a session runs with, and the note and denial that announce it.
 - `web.rs` — `fetch`/`web_search`: host guard, HTML tokenizer, sanitizer,
   Brave/DuckDuckGo parsers, paging.
@@ -417,7 +420,9 @@ invariants a change must not break.
 - A child session's answer and trace are logged beside its call as a
   `role: "subagent"` record carrying the call's id: the loader keeps it out of
   the request and replay draws the same summary row and the same click. The
-  parent model reads only the tool result, never the trace.
+  parent model reads only the task's output, never the trace. A child is
+  always a `bg` task, so a record written now carries its task id and no
+  answer; a record from when `agent` blocked the turn still draws its own.
 - Sessions: `<id>.json` is the mutable sidecar; `<id>.jsonl` is append-only; bodies
   older than `sessions::KEEP` are gzipped. The sidecar stays readable, so listing
   and search work without unpacking. A compacted body carries a marked summary,
@@ -558,13 +563,16 @@ mutation is a write), so the deny needs a name the list does not carry. A
 `!cmd` line is the escape hatch, and the harness reads an argument starting
 with `!` as tmux keys, so prefix it with a space: `' !make'`.
 
-`agent` is checked the same way: the tool's turn loops like any `tool:` one,
-and the child answers what its own prompt asks the mock for.
+A child session is a `bg` task, and the mock's `tool:` reply loops until it is
+escaped — an `agent` call returns at once, so the loop would start a child per
+round. `once:REPLY` asks for that reply once: the round after its tool result
+answers `text:done` instead.
 
 ```sh
 ./harness.py --size 80x24 --scroll 0 --wait 1 \
-  'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
-  '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' --expect 'child answer'
+  'once:tool:agent:{"prompt":"text:child answer"}' \
+  --expect '⏺  agent (text:child answer, background task 1)' \
+  --expect '[bg] task 1: exit 0' --expect 'child answer'
 ```
 
 MCP is checked with a project file that names `sh` and a fixture server: the

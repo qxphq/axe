@@ -12,6 +12,9 @@ The reply is chosen by the last user message:
   blank:...       same, padded with leading and trailing blank lines
   slow:...        same, one chunk every 20 ms
   tool:NAME:ARG   one tool call, arguments streamed in pieces
+  once:REPLY      REPLY asked for once: once a tool result is in the history
+                  the answer is `text:done` instead, so a test drives a call an
+                  instant tool would otherwise loop on
   fetch:PAGE      one `fetch` call to FETCH_BASE/PAGE
   fetch:PAGE@START+CHARS   same, with the paging arguments
   show:           stream the last tool result back, so a test can read it
@@ -201,6 +204,12 @@ class Handler(BaseHTTPRequestHandler):
                 if message.get("role") == "user":
                     reply = message.get("content") or reply
                     break
+            if reply.startswith("once:"):
+                # A call asked for once: the round after its result answers in
+                # words, so a test drives one call without the mock looping on
+                # it — which an instant tool like `agent` would otherwise do.
+                has_tool = any(m.get("role") == "tool" for m in request.get("messages", []))
+                reply = "text:done" if has_tool else reply[len("once:") :]
 
         # Chunked, like a real provider: the client must decode framing.
         self.send_response(200)

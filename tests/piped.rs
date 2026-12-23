@@ -375,6 +375,17 @@ fn working_dir_of(body: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// A parent's reply that blocks on a child `agent` task: a child is a `bg`
+/// task, so the answer is read off the task, never off the call that started it.
+fn bg_wait(id: usize) -> String {
+    sse(
+        &format!(
+            "{{\"tool_calls\":[{{\"index\":0,\"id\":\"w{id}\",\"type\":\"function\",\"function\":{{\"name\":\"bg\",\"arguments\":\"{{\\\"action\\\":\\\"wait\\\",\\\"id\\\":{id}}}\"}}}}]}}"
+        ),
+        "\"tool_calls\"",
+    )
+}
+
 /// A provider for a parent session whose model calls `agent`, and a child
 /// session in `sub/` that runs a tool call of its own before answering. Every
 /// chat body it was sent is recorded, so the test can read what the parent's
@@ -405,16 +416,23 @@ fn agent_provider(sub: &Path) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<Strin
             seen.lock().unwrap().push(body.clone());
             let child = working_dir_of(&body).as_deref() == Some(sub.as_str());
             let tool_result = body.contains("\"role\":\"tool\"");
-            let reply = match (child, tool_result) {
+            // A child is a `bg` task: the parent starts it, then waits for the
+            // answer the task reports, which is the only way it reads it.
+            let replied = body.contains("child answer");
+            let reply = match (child, tool_result, replied) {
                 // The child: one tool call of its own, then its answer, so the
                 // trace it leaves has something in it.
-                (true, false) => sse(
+                (true, false, _) => sse(
                     "{\"tool_calls\":[{\"index\":0,\"id\":\"k1\",\"type\":\"function\",\"function\":{\"name\":\"about\",\"arguments\":\"{}\"}}]}",
                     "\"tool_calls\"",
                 ),
-                (true, true) => sse("{\"content\":\"child answer\"}", "null"),
-                (false, true) => sse("{\"content\":\"parent done\"}", "null"),
-                (false, false) => sse(
+                (true, true, _) => sse("{\"content\":\"child answer\"}", "null"),
+                (false, true, true) => sse("{\"content\":\"parent done\"}", "null"),
+                (false, true, false) => sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"bg\",\"arguments\":\"{\\\"action\\\":\\\"wait\\\",\\\"id\\\":1}\"}}]}",
+                    "\"tool_calls\"",
+                ),
+                (false, false, _) => sse(
                     "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"child-prompt\\\\n/explore off\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
                     "\"tool_calls\"",
                 ),
@@ -425,9 +443,10 @@ fn agent_provider(sub: &Path) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<Strin
     (port, bodies)
 }
 
-/// The `agent` tool runs a sessionless child session in another directory: the
-/// parent reads its answer, the transcript keeps a summary row, the parent's
-/// log keeps the trace as a display-only record — and no request carries it.
+/// The `agent` tool runs a sessionless child session in another directory as a
+/// `bg` task: the parent reads its answer off the task, the transcript keeps a
+/// summary row, the parent's log keeps a display-only record — and no request
+/// carries the child's trace.
 #[test]
 fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     let dir = scratch("agent");
@@ -456,9 +475,10 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     assert!(out.status.success(), "stderr: {stderr}");
     // The parent reads the child's answer and answers.
     assert!(stdout.contains("parent done"), "{stdout:?}");
-    // The transcript carries the child's summary row, not its trace.
+    // The transcript carries the child's summary row, not its trace; the
+    // answer is the task's output, which the parent read with `bg wait`.
     assert!(stderr.contains("⏺  agent (child-prompt"), "{stderr:?}");
-    assert!(stderr.contains("→ child answer"), "{stderr:?}");
+    assert!(stderr.contains("bg wait"), "{stderr:?}");
     assert!(
         !stderr.contains("about ✓"),
         "the trace is not the transcript: {stderr:?}"
@@ -516,7 +536,7 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     let body = std::fs::read_to_string(body).expect("body");
     assert!(body.contains("\"role\":\"subagent\""), "{body}");
     assert!(body.contains("child answer"), "{body}");
-    assert!(body.contains("about ✓"), "{body}");
+    assert!(!body.contains("about ✓"), "{body}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -540,6 +560,7 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
     thread::spawn(move || {
+        let mut parent = 0usize;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let (head, body) = read_request(&mut stream);
@@ -555,7 +576,8 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
             // Two children, each answering its own prompt; the parent asks for
             // one without a level and one with. A body alone cannot tell the
             // two apart — a parent's history carries the child's prompt — so
-            // the directory does.
+            // the directory does. A child is a `bg` task, so each start is
+            // followed by the `bg wait` that reads its answer.
             let reply = if working_dir_of(&body).as_deref() == Some(sub_marker.as_str()) {
                 let answer = if body.contains("kid-one") {
                     "one"
@@ -563,19 +585,22 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
                     "two"
                 };
                 sse(&format!("{{\"content\":\"{answer}\"}}"), "null")
-            } else if body.contains("kid-two") {
-                sse("{\"content\":\"done\"}", "null")
-            } else if body.contains("\"role\":\"tool\"") {
-                // The parent's second request: this child with a level named.
-                sse(
-                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-two\\\",\\\"cwd\\\":\\\"sub\\\",\\\"thinking\\\":\\\"high\\\"}\"}}]}",
-                    "\"tool_calls\"",
-                )
             } else {
-                sse(
-                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-one\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
-                    "\"tool_calls\"",
-                )
+                parent += 1;
+                match parent {
+                    2 => bg_wait(1),
+                    // This child with a level named.
+                    3 => sse(
+                        "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-two\\\",\\\"cwd\\\":\\\"sub\\\",\\\"thinking\\\":\\\"high\\\"}\"}}]}",
+                        "\"tool_calls\"",
+                    ),
+                    4 => bg_wait(2),
+                    5 => sse("{\"content\":\"done\"}", "null"),
+                    _ => sse(
+                        "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-one\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
+                        "\"tool_calls\"",
+                    ),
+                }
             };
             answer(&mut stream, &reply, "text/event-stream");
         }
@@ -654,6 +679,7 @@ fn a_model_switch_hands_the_settled_level_to_the_child() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
     thread::spawn(move || {
+        let mut parent = 0usize;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let (head, body) = read_request(&mut stream);
@@ -668,13 +694,16 @@ fn a_model_switch_hands_the_settled_level_to_the_child() {
             seen.lock().unwrap().push(body.clone());
             let reply = if working_dir_of(&body).as_deref() == Some(marker.as_str()) {
                 sse("{\"content\":\"one\"}", "null")
-            } else if body.contains("\"role\":\"tool\"") {
-                sse("{\"content\":\"done\"}", "null")
             } else {
-                sse(
-                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
-                    "\"tool_calls\"",
-                )
+                parent += 1;
+                match parent {
+                    2 => bg_wait(1),
+                    3 => sse("{\"content\":\"done\"}", "null"),
+                    _ => sse(
+                        "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
+                        "\"tool_calls\"",
+                    ),
+                }
             };
             answer(&mut stream, &reply, "text/event-stream");
         }

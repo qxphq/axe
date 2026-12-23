@@ -133,9 +133,10 @@ pub(crate) struct Opens {
     pub error: Option<Arc<Detail>>,
 }
 
-/// A child session's call as rows: the glyph and what it was asked, on the
-/// line with its model and how long it took, then the start of its answer
-/// behind a dim `│`.
+/// A child session's call as rows: the glyph and what it was asked, with the
+/// `bg` task it started — or, in a record written before `agent` became a bg
+/// task, its model and how long it took and the start of its answer behind a
+/// dim `│`.
 pub(crate) fn agent_rows(run: &crate::tools::AgentRun) -> Vec<Row> {
     let paint = if run.explore {
         Paint::Cyan
@@ -676,6 +677,8 @@ mod tests {
         assert_eq!(open.rows[0].as_ref().unwrap().text, long);
         assert_eq!(open.error.as_ref().unwrap().text, "exit: 1\nboom");
     }
+    /// A record from when `agent` still blocked the turn: it carries the
+    /// answer and the trace, so replay draws its own shape.
     #[test]
     fn a_child_session_row_gives_the_wide_glyph_its_cell_and_opens_its_trace() {
         let run = crate::tools::AgentRun {

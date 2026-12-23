@@ -4806,7 +4806,9 @@ mod tests {
 
     /// A resumed session draws a child session's call as the block it was,
     /// from the display-only record the body carries, and a click on either
-    /// of its rows opens the child's answer and its trace.
+    /// of its rows opens the child's answer and its trace. The record here is
+    /// one written when `agent` still blocked the turn: a child is a `bg` task
+    /// now and its record carries the task id alone.
     #[test]
     fn a_replayed_child_session_row_opens_its_answer_and_trace() {
         use ratatui::crossterm::event::{

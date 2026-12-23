@@ -202,15 +202,16 @@ jobs:
             '@mouse:down:6:14' '@mouse:up:6:14' --expect '✗ bash' \
             --expect 'exit: 2'
 
-      - name: a child session's row opens its answer
+      - name: a child session runs as a bg task and reports its answer
         run: |
-          # An `agent` call runs a sessionless child whose answer the parent
-          # reads; the transcript keeps one row per call, and a click on it
-          # opens the child's answer and trace in place.
+          # An `agent` call starts a sessionless child as a bg task: the turn
+          # goes on, and the child's final text reaches the model as the task's
+          # output, which the transcript shows as its `[bg]` note. `once:` asks
+          # the mock for the call once: an instant tool would loop on it.
           ./harness.py --size 80x24 --scroll 0 --wait 1 \
-            'tool:agent:{"prompt":"text:child answer"}' '!Escape' '!Escape' \
-            '@mouse:down:4:1' '@mouse:up:4:1' --expect '⏺  agent' \
-            --expect 'child answer'
+            'once:tool:agent:{"prompt":"text:child answer"}' \
+            --expect '⏺  agent (text:child answer, background task 1)' \
+            --expect '[bg] task 1: exit 0' --expect 'child answer'
 
       - name: a mouse drag selects, copies and quotes
         run: |
