@@ -21,7 +21,9 @@ do not fix speculatively.
    models.dev v2 and rewrites `src/catalog.txt`). Stage it only if it changed;
    a network failure stops the ship.
 3. `cargo fmt`, then `cargo clippy --all-targets -- -D warnings`, then
-   `cargo test --locked`. CI runs exactly these.
+   `cargo test --locked`. That is the local gate; CI also runs a release build,
+   a musl build, the flake job, the interactive harness journeys and coverage —
+   see `.github/workflows/ci.yml`.
 4. If `flake.nix` exists and `nix` is on PATH: `nix flake lock`. It adds a
    missing input node and leaves existing ones alone; never `nix flake
    update` during a wrap-up. Stage `flake.lock` only if it changed. A

@@ -1,5 +1,9 @@
 //! The one config file: load, validate, resolve `agents` and `skills`, and
 //! read provider keys and thinking levels.
+//!
+//! The file is input and strictly checked where it matters: a known key of the
+//! wrong type is an error, and so is a literal `api_key`; a key the file does
+//! not define is ignored and named by one startup warning, never fatal.
 
 use std::env;
 use std::fs;

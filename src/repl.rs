@@ -1,6 +1,7 @@
 //! The terminal's line loop: the input thread, the prompt's keys, the
 //! chooser, and the queue the frame draws while a turn runs. What a line means
-//! is the session's business; this module produces lines and paints the frame.
+//! is the session's business; this module produces lines and asks
+//! `ui::Screen::repaint` to paint — only `ui` draws.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};

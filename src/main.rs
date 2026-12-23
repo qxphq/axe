@@ -381,7 +381,7 @@ struct Session {
     /// text is a message, never a line the REPL parses, so nothing in it can
     /// be taken for a command.
     one: Option<String>,
-    /// What this directory remembers. Held rather than re-read so a `/model`,
+    /// What this directory remembers. Kept rather than re-read so a `/model`,
     /// `/thinking` or `/thoughts` change is a write, not a reload.
     state: state::State,
     /// `--no-session`: nothing is written under the state tree, so a
@@ -526,7 +526,8 @@ enum Command {
     /// default it becomes.
     Thinking(Option<String>, Scope),
     Thoughts,
-    Explore,
+    /// `/explore [on|off]`: `None` toggles, `Some` sets the side asked for.
+    Explore(Option<bool>),
     /// `/mcp [load|add|remove|forget|name]`: the servers and their tools.
     Mcp(String),
     /// `/provider`: add, edit or remove a provider in the config.
@@ -595,7 +596,7 @@ fn parse_command(line: &str) -> Command {
         "/model" => return Command::Model(None, Scope::Dir),
         "/thinking" => return Command::Thinking(None, Scope::Dir),
         "/thoughts" => return Command::Thoughts,
-        "/explore" => return Command::Explore,
+        "/explore" => return Command::Explore(None),
         "/mcp" => return Command::Mcp(String::new()),
         "/provider" => return Command::Provider,
         "/sessions" => return Command::Sessions(None),
@@ -614,6 +615,13 @@ fn parse_command(line: &str) -> Command {
     if let Some(rest) = input.strip_prefix("/model ") {
         let (scope, spec) = scope_arg(rest);
         return Command::Model(spec, scope);
+    }
+    if let Some(rest) = input.strip_prefix("/explore ") {
+        return match rest.trim() {
+            "on" => Command::Explore(Some(true)),
+            "off" => Command::Explore(Some(false)),
+            _ => Command::Unknown(input.to_string()),
+        };
     }
     if let Some(rest) = input.strip_prefix("/mcp ") {
         return Command::Mcp(rest.trim().to_string());
@@ -680,7 +688,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /provider          add, edit or remove a provider in the config\n\
                     /skill:name [request]  run a skill on a request\n\
                     /new               start a new session\n\
-                    /explore           switch explore mode: the model reads but cannot change files\n\
+                    /explore [on|off]  switch explore mode (or set it): the model reads, cannot change files\n\
                     !cmd               run a shell command; its output joins the context\n\
                     /help              the commands, the keys and where the config lives\n\
                     /exit, /quit       quit\n\
@@ -2297,10 +2305,10 @@ impl Session {
         let turn_queue = queue.clone();
         // Everything the live prompt owns: the waiting lines, the interrupt,
         // and the unfinished line. The turn's thread owns the history.
-        let mut held = Held {
+        let mut held = TurnState {
             shown: self.shown(),
             thoughts: Arc::new(AtomicBool::new(self.state.thoughts != owed)),
-            ..Held::default()
+            ..TurnState::default()
         };
         // What the prompt shows, for the turn to read at its next boundary.
         let explore = AtomicBool::new(self.mode.explore());
@@ -2637,8 +2645,12 @@ impl Session {
                 ));
                 Cmd::Continue
             }
-            Command::Explore => {
-                self.toggle_explore(console);
+            Command::Explore(want) => {
+                // `on`/`off` name a side; a session already on it is left as
+                // it is. Bare `/explore` toggles.
+                if want.is_none_or(|on| on != self.mode.explore()) {
+                    self.toggle_explore(console);
+                }
                 Cmd::Continue
             }
             Command::Mcp(rest) => {
@@ -2734,7 +2746,7 @@ impl Session {
 /// finished line yet. The turn's thread owns the history; this owns what a key
 /// or an event does to the frame.
 #[derive(Default)]
-struct Held {
+struct TurnState {
     /// Submitted lines, oldest first.
     queued: Vec<Pending>,
     /// Lines Up took back after the turn had read them: their echo is still
@@ -2770,7 +2782,7 @@ struct Held {
     read: Vec<String>,
 }
 
-impl Held {
+impl TurnState {
     /// One event from a producer. Returns whether the turn is over.
     fn event(
         &mut self,
@@ -5415,9 +5427,9 @@ mod tests {
         let row = vec![(ui::Info::Selection, "m".to_string())];
         let mut read_only = row.clone();
         read_only.push((ui::Info::Mode, "read-only".to_string()));
-        let mut held = Held {
+        let mut held = TurnState {
             shown: Shown::new(false, [row, read_only]),
-            ..Held::default()
+            ..TurnState::default()
         };
         let mut used = None;
         let tab = || Event::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
@@ -5450,7 +5462,7 @@ mod tests {
         let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
         let cancel = http::Cancel::new();
         let mut screen = ui::Screen::test_screen(60, 20);
-        let mut held = Held::default();
+        let mut held = TurnState::default();
         let mut used = None;
         let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
         assert!(
@@ -5480,11 +5492,40 @@ mod tests {
     /// A line of nothing but spaces is no message: it never becomes a queue
     /// row or a `█` block.
     #[test]
+    fn explore_takes_on_and_off() {
+        assert!(matches!(parse_command("/explore"), Command::Explore(None)));
+        assert!(matches!(
+            parse_command("/explore on"),
+            Command::Explore(Some(true))
+        ));
+        assert!(matches!(
+            parse_command("/explore off"),
+            Command::Explore(Some(false))
+        ));
+        assert!(matches!(
+            parse_command("/explore sideways"),
+            Command::Unknown(_)
+        ));
+        // Setting the side the session is already on changes nothing.
+        let mut session = bare_session();
+        session.set_mode(tools::Mode::Normal);
+        let before = session.messages.all().len();
+        let mut console = Console::Stdout;
+        session.dispatch("/explore off", &mut console);
+        assert!(!session.mode.explore());
+        assert_eq!(session.messages.all().len(), before, "no note for a no-op");
+        session.dispatch("/explore on", &mut console);
+        assert!(session.mode.explore());
+        session.dispatch("/explore off", &mut console);
+        assert!(!session.mode.explore());
+    }
+
+    #[test]
     fn a_whitespace_line_is_not_submitted() {
         let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
         let mut screen = ui::Screen::test_screen(40, 12);
         screen.insert_text("   ");
-        let mut held = Held::default();
+        let mut held = TurnState::default();
         held.submit(&mut screen, &queue);
         assert!(held.queued.is_empty(), "a blank line takes no queue row");
         assert!(screen.is_empty(), "and the prompt is cleared");
@@ -5495,7 +5536,7 @@ mod tests {
         let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
         let cancel = http::Cancel::new();
         let mut screen = ui::Screen::test_screen(60, 20);
-        let mut held = Held::default();
+        let mut held = TurnState::default();
         let mut used = None;
         let esc = || Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         held.event(esc(), &mut screen, &queue, &cancel, &mut used);

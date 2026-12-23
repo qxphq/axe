@@ -24,7 +24,7 @@ invariants a change must not break.
    not in it. MCP servers are the one addition that is a capability
    axe will never build in, and they are additive — no built-in tool moves
    behind one. One feature per change.
-3. **Small surface.** Twenty-six modules; a new module needs a separate concern,
+3. **Small surface.** Twenty-seven modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
    SSE only. Express differences as config (`base_url`, `models_url`,
@@ -441,8 +441,9 @@ invariants a change must not break.
   the body left open — the call was not run, and it says so — and drops a
   result whose call is not there, in memory only: the body stays append-only
   and reading it again gives the same repair, with one warning naming it.
-  Compaction is manual (`/compact`) and automatic when the request comes
-  within `config::COMPACT_RESERVE` of the window, or at the token count
+  Compaction is manual (`/compact`) and automatic when the request plus its
+  reserve crosses the window — the reserve is `config::COMPACT_RESERVE` or the
+  provider's `max_tokens`, capped at half the window — or at the token count
   `/compact --at N` keeps on the session's sidecar (`0` clears it); the tail is
   `config::COMPACT_KEEP` tokens cut at a user or assistant message so a tool
   result never loses its call, and a history inside the tail is summarized

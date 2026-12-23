@@ -71,6 +71,10 @@ pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
         "/model" => scope_words(base, &snap.models),
         "/thinking" => scope_words(base, &snap.thinking),
         "/compact" => compact_words(base),
+        "/explore" => match base {
+            [] => vec!["on".to_string(), "off".to_string()],
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     };
     let head = if base.is_empty() {

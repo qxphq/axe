@@ -83,7 +83,7 @@ reaches the model at the next round boundary, after the call running now.
 | `agent(prompt, cwd?, model?, thinking?)` | a prompt in a fresh axe session (piped, sessionless, this mode, model and thinking level) as a `bg` task: its id back at once and its final text the task's output, which `bg wait` blocks for or a `[bg]` note brings; its trace is display-only, except a failed child's last words; the prompt is one message, never parsed as commands |
 | `about()` | this file |
 | `fetch(url, start?, chars?)` | a web page as text, explore mode only: 1 MiB off the wire, 50 000 characters, `start`/`chars` page through; HTML reduced to text; labelled untrusted |
-| `web_search(query, count?)` | ranked results, explore mode only: Brave when a token resolves, else DuckDuckGo; `count` defaults to 10, caps at 20; labelled untrusted |
+| `web_search(query, count?)` | ranked results, explore mode only: Brave when a token resolves, else DuckDuckGo; `count` defaults to 10, caps at 20; labelled untrusted; 30 000 characters, cut head and tail with the middle named gone |
 
 An argument of a wrong type is an error, never a default. Output cut to fit
 inside the character cap — `bash`, `bg`, a failed `agent` child, an MCP result —
@@ -207,6 +207,7 @@ state directory) and the question lists the commands and `$NAME` variables.
 | `args` | strings for a command; `~` is home, `$NAME` expands at start |
 | `env` | for a command: name → value, or an array of names as shorthand |
 | `headers` | for a url: name → value (the bearer axe sends, and nothing else) |
+| `type` | `stdio`, `http` or `streamable-http`, agreeing with the entry |
 | `autoload` | `false` starts it only on `/mcp load <name>` |
 | `timeout` | seconds per call; 60 by default |
 
@@ -264,7 +265,9 @@ generated after the first answer, falling back to the first request. A session
 belongs to one running axe: selection is last-write-wins.
 
 `/compact` replaces the history with a summary, and so does axe on its own when
-the request comes within 16384 tokens of the window, or at the token count
+the request plus its reserve would cross the window — the reserve is 16384
+tokens or the provider's `max_tokens`, whichever is larger, capped at half the
+window — or at the token count
 `/compact --at N` kept on the sidecar (`0` clears it); the trigger is checked at
 the start of a turn, not between its rounds. A compaction that fails, is cut or
 comes back empty leaves the history as it was and is not retried on every turn
@@ -332,7 +335,7 @@ reads goes to the provider on the next request.
 
 ## Commands
 
-`/model` `/model -g` `/thinking` `/thinking -g` `/thoughts` `/explore` `/new`
+`/model` `/model -g` `/thinking` `/thinking -g` `/thoughts` `/explore [on|off]` `/new`
 `/sessions` `/compact` `/compact --at N` `/skills` `/mcp` `/provider`
 `/skill:name` `/help` `/exit` `/quit` `!cmd`. `/help` prints what each does,
 the key bindings, and where the config and MCP files live.

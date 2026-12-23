@@ -318,7 +318,8 @@ pub fn system_prompt() -> String {
          is in force. In explore mode, read the working directory, read the web \
          through `fetch` and `web_search`, and run commands to understand it, answer, \
          and propose changes: `write` and `edit` are unavailable, `bash` runs only \
-         a fixed allowlist and has its writes confined by the kernel. Outside explore \
+         the built-in allowlist plus the config's `explore_commands`, and has its writes \
+         confined by the kernel. Outside explore \
          mode, `write`, `edit` and a full `bash` are available, and `fetch` and \
          `web_search` are unavailable.\n",
     );

@@ -1,5 +1,10 @@
 //! Agent Skills: discovery, frontmatter, the prompt catalogue, and the body
 //! read on demand.
+//!
+//! Project roots stop at the repository root (only cwd without a `.git`), the
+//! first name wins over later roots, symlinked directories are not followed,
+//! and discovery is capped (200 skills, 16 KB of catalogue, depth 6) with a
+//! warning naming each cap that bites.
 
 use std::collections::HashSet;
 use std::fs;
