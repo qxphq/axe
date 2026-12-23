@@ -150,20 +150,20 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
         tools::Mode::Normal
     });
     // The directory's sessions, read before the banner so a directory with no
-    // sessions gets the line that says where to start. The old bodies are
-    // compressed on a thread of their own: a cold directory with hundreds of
-    // old sessions must not hold the first frame.
+    // sessions gets the line that says where to start. Old bodies are
+    // compressed first, on this thread and before any screen is up: a
+    // background archiver would race a session resumed from the chooser (its
+    // sidecar and body write under the archiver) and warn under a live screen.
     let mut startup = Vec::new();
     if let Some(dir) = &cwd {
         if !options.no_session {
+            sessions::archive_old(dir, sessions::KEEP);
             let (metas, skipped) = sessions::list_checked(dir);
             for line in skipped {
                 warn(&mut log, &line);
             }
             startup = metas;
             startup.truncate(15);
-            let dir = dir.clone();
-            std::thread::spawn(move || sessions::archive_old(&dir, sessions::KEEP));
         }
     }
     if startup.is_empty() {

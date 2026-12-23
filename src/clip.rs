@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::ui;
@@ -268,13 +269,26 @@ fn ask(candidates: &[(&str, &[&str])]) -> Option<String> {
             continue;
         };
         // The pipe drains on its own thread: a tool that writes more than the
-        // pipe holds must not block on its own output while this waits.
+        // pipe holds must not block on its own output while this waits. The
+        // bytes come back over a channel, so a descendant that escaped the
+        // tool's process group and still holds the pipe open cannot keep the
+        // screen thread waiting past the deadline.
         let pipe = child.stdout.take().map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                bytes
-            })
+            let (tx, rx) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            (reader, rx)
         });
         let tool_start = Instant::now();
         let wait = left.min(ASK_WAIT);
@@ -297,14 +311,33 @@ fn ask(candidates: &[(&str, &[&str])]) -> Option<String> {
                 }
             }
         };
-        let bytes = pipe.map(|h| h.join().unwrap_or_default());
         let Some(status) = status else {
             continue;
         };
         if !status.success() {
             continue;
         }
-        let bytes = bytes.unwrap_or_default();
+        let bytes = match pipe {
+            Some((reader, rx)) => {
+                let mut bytes = Vec::new();
+                loop {
+                    let left = ASK_TOTAL.saturating_sub(started.elapsed());
+                    if left.is_zero() {
+                        break;
+                    }
+                    match rx.recv_timeout(left) {
+                        Ok(chunk) => bytes.extend_from_slice(&chunk),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            let _ = reader.join();
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    }
+                }
+                bytes
+            }
+            None => Vec::new(),
+        };
         let text = String::from_utf8_lossy(&bytes);
         let text = text.trim();
         if !text.is_empty() {
@@ -350,6 +383,16 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "the walk waited {:?}",
+            started.elapsed()
+        );
+        // A descendant that outlives the tool and still holds stdout open must
+        // not hold the answer past the bound: what it printed is kept.
+        let started = Instant::now();
+        let held = ask(&[("sh", &["-c", "sleep 2 & printf quick"])]);
+        assert_eq!(held.as_deref(), Some("quick"));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the pipe held the walk for {:?}",
             started.elapsed()
         );
     }

@@ -2117,9 +2117,10 @@ impl Session {
             }
         }
         let before = self.messages.bytes();
-        let queued = self.compact(console);
-        if self.messages.bytes() == before {
-            // Refused, cut or failed: the history stayed as it was.
+        let (queued, cancelled) = self.compact_run(console);
+        if !cancelled && self.messages.bytes() == before {
+            // Refused, cut or failed: the history stayed as it was. A cancel
+            // is the user's choice, not a failure to latch on.
             self.compact_failed = Some((before, spec));
         }
         queued
@@ -2128,9 +2129,15 @@ impl Session {
     /// `/compact`, always tried: a summary the provider cut, returned empty or
     /// refused leaves the history as it was.
     fn compact(&mut self, console: &mut Console) -> Option<String> {
+        self.compact_run(console).0
+    }
+
+    /// `compact`, and whether the user cancelled it: automatic compaction must
+    /// not latch a cancel as a failed request.
+    fn compact_run(&mut self, console: &mut Console) -> (Option<String>, bool) {
         if !self.messages.answered() {
             console.output("◦ nothing to compact\n");
-            return None;
+            return (None, false);
         }
         // Half the window, as characters (four characters to a token), capped
         // at 200 000; a provider that reports no window gets 60 000, a
@@ -2201,11 +2208,15 @@ impl Session {
             ),
         };
 
+        let mut cancelled = false;
         match result {
             // The user stopped it: closing the socket ends the read early, so
             // the reply comes back cut and that is the cancellation, not the
             // provider's doing.
-            Ok(_) | Err(_) if cancel.cancelled() => console.output("× Compaction cancelled\n"),
+            Ok(_) | Err(_) if cancel.cancelled() => {
+                cancelled = true;
+                console.output("× Compaction cancelled\n")
+            }
             // A summary the provider cut is only part of the session: the
             // history stays as it was, and the line says why. It is the same
             // test a turn's answer gets.
@@ -2261,7 +2272,7 @@ impl Session {
         if shown.explore != self.mode.explore() {
             self.toggle_explore(console);
         }
-        queued
+        (queued, cancelled)
     }
 
     /// The command and its output as a user message. The `!` is the prompt's
@@ -4636,16 +4647,55 @@ mod tests {
         tx.send(down(KeyCode::Esc)).unwrap();
         tx.send(down(KeyCode::Esc)).unwrap();
         let mut screen = ui::Screen::test_screen(60, 20);
-        let left = session.compact(&mut Console::Screen {
+        let (left, cancelled) = session.compact_run(&mut Console::Screen {
             screen: &mut screen,
             rx: &rx,
         });
         assert!(left.is_none());
+        assert!(cancelled, "the cancel is reported to the caller");
         assert_eq!(session.messages.all(), before, "the history is unchanged");
         let rows = screen.transcript();
         assert!(
             rows.iter().any(|row| row.contains("Compaction cancelled")),
             "{rows:?}"
+        );
+        drop(tx);
+    }
+
+    #[test]
+    fn a_cancelled_auto_compaction_is_not_latched_as_a_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                held.push(stream);
+            }
+        });
+        let mut session = bare_session();
+        session.providers[0].ep = http::parse_url(&format!("http://127.0.0.1:{port}")).unwrap();
+        session.providers[0].models[0].context = Some(8_192);
+        session.record(json!({ "role": "assistant", "content": "an answer" }));
+        session.used = Some(8_000);
+        session.used_bytes = session.messages.bytes();
+        assert!(session.over_threshold("hi"));
+        let before = session.messages.all().to_vec();
+        let (tx, rx) = events();
+        tx.send(down(KeyCode::Esc)).unwrap();
+        tx.send(down(KeyCode::Esc)).unwrap();
+        let mut screen = ui::Screen::test_screen(60, 20);
+        let left = session.auto_compact(
+            "hi",
+            &mut Console::Screen {
+                screen: &mut screen,
+                rx: &rx,
+            },
+        );
+        assert!(left.is_none());
+        assert_eq!(session.messages.all(), before, "the history is unchanged");
+        assert!(
+            session.compact_failed.is_none(),
+            "a cancel is not a failed request to latch on"
         );
         drop(tx);
     }
