@@ -24,7 +24,7 @@ invariants a change must not break.
    not in it. MCP servers are the one addition that is a capability
    axe will never build in, and they are additive — no built-in tool moves
    behind one. One feature per change.
-3. **Small surface.** Twenty-seven modules; a new module needs a separate concern,
+3. **Small surface.** Twenty-eight modules; a new module needs a separate concern,
    not a line count.
 4. **Provider-agnostic through the OpenAI-compatible API.** `chat/completions` +
    SSE only. Express differences as config (`base_url`, `models_url`,
@@ -350,6 +350,9 @@ invariants a change must not break.
   streamable HTTP with session ids and SSE), the headers a remote request
   carries, tool names, the fixed catalogue, `/mcp`, and the restart a mode flip
   needs.
+- `upgrade.rs` — `axe upgrade`: a store binary belongs to a nix profile element
+  and is upgraded through it; every other install is `install.sh`'s tarball,
+  so the script is asked again.
 
 ## Conventions
 

@@ -29,6 +29,7 @@ mod text;
 mod tools;
 mod turn;
 mod ui;
+mod upgrade;
 mod web;
 
 use std::cell::RefCell;
@@ -85,6 +86,8 @@ enum Cli {
     Run(Options),
     Version,
     Help,
+    /// `axe upgrade`: the install that owns this binary brings it up to date.
+    Upgrade,
     /// An argument axe does not take. Ignored, it would look like a setting
     /// that did nothing; named, it is the usage line.
     Unknown(String),
@@ -123,6 +126,15 @@ fn cli(mut args: impl Iterator<Item = String>) -> Cli {
         match arg.as_str() {
             "--version" | "-V" => return Cli::Version,
             "--help" | "-h" => return Cli::Help,
+            "upgrade" => {
+                if options != Options::default() {
+                    return Cli::Unknown(arg);
+                }
+                return match args.next() {
+                    Some(extra) => Cli::Unknown(extra),
+                    None => Cli::Upgrade,
+                };
+            }
             "--unsafe" | "-u" => options.unsafe_mode = true,
             "--explore" => options.explore = true,
             "--no-session" => options.no_session = true,
@@ -155,7 +167,7 @@ impl Cli {
 /// config lives. The manual is `INTERNAL.md`, which `about` hands the model.
 fn usage() -> String {
     format!(
-        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--thinking LEVEL] [--prompt TEXT] [--no-session] [--version | --help]
+        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--thinking LEVEL] [--prompt TEXT] [--no-session] [--version | --help | upgrade]
 
   axe            interactive session in the working directory
   axe < prompts  one request per line; stdout is the model's text
@@ -168,6 +180,8 @@ fn usage() -> String {
   --prompt TEXT  one request on a pipe: stdout is its answer, then axe exits
   --version      print the version and exit
   --help         print this and exit
+  upgrade        replace this install with the latest release (nix profile or
+                 install.sh, whichever owns the binary)
 
 config: {}
 commands: /help inside a session; the model reads the manual with `about`
@@ -188,6 +202,16 @@ fn main() {
         }
         Cli::Help => {
             crate::text::out(&usage());
+            return;
+        }
+        Cli::Upgrade => {
+            match upgrade::run() {
+                Ok(line) => crate::text::out(&format!("{line}\n")),
+                Err(e) => {
+                    crate::text::warn(&format!("upgrade: {e}"));
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         Cli::Unknown(arg) => {
@@ -3640,6 +3664,15 @@ mod tests {
         for flag in ["--help", "-h"] {
             assert_eq!(cli(args(flag).into_iter()), Cli::Help, "{flag}");
         }
+        assert_eq!(cli(args("upgrade").into_iter()), Cli::Upgrade);
+        assert_eq!(
+            cli(args("--explore upgrade").into_iter()),
+            Cli::Unknown("upgrade".to_string())
+        );
+        assert_eq!(
+            cli(args("upgrade --nope").into_iter()),
+            Cli::Unknown("--nope".to_string())
+        );
         // Anything else is named, not ignored: a flag that does nothing reads
         // as a setting that did nothing.
         for arg in ["--nope", "notes.txt"] {
@@ -3662,6 +3695,7 @@ mod tests {
             "--no-session",
             "< prompts",
             "commands:",
+            "upgrade",
         ] {
             assert!(text.contains(needle), "{needle} missing from usage");
         }
