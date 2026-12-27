@@ -1272,22 +1272,40 @@ fn endpoint(
     rx: &mpsc::Receiver<Event>,
     was: &config::Endpoint,
 ) -> Option<config::Endpoint> {
+    let name = repl::field(screen, rx, "Name:", &was.name)?;
+    let base_url = repl::field(screen, rx, "Base URL (with /v1):", &was.base_url)?;
+    let api_key_env = repl::field(
+        screen,
+        rx,
+        "API key variable (blank: no key):",
+        &was.api_key_env,
+    )?;
+    let models = if was.models_url.is_empty() {
+        derived_models_url(&base_url)
+    } else {
+        was.models_url.clone()
+    };
     Some(config::Endpoint {
-        name: repl::field(screen, rx, "Name:", &was.name)?,
-        base_url: repl::field(screen, rx, "Base URL (with /v1):", &was.base_url)?,
-        api_key_env: repl::field(
-            screen,
-            rx,
-            "API key variable (blank: no key):",
-            &was.api_key_env,
-        )?,
+        name,
+        base_url,
+        api_key_env,
         models_url: repl::field(
             screen,
             rx,
             "Models URL (blank: base URL + /models):",
-            &was.models_url,
+            &models,
         )?,
     })
+}
+
+/// What a blank `models_url` resolves to, prefilled so Enter accepts it.
+fn derived_models_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() {
+        String::new()
+    } else {
+        format!("{base}/models")
+    }
 }
 
 /// The body fields a request carries because of what the provider is, never
