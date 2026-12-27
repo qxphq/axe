@@ -179,6 +179,23 @@ jobs:
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "axe ${TAG#v}" \
             --notes-file notes.md --latest
 
+  # A runner GitHub could not acquire fails the job with no build behind it:
+  # one more attempt on the same run, bounded, keeps an infrastructure hiccup
+  # from holding the release until a person reruns it. `run_attempt` counts the
+  # whole run, so two reruns are the ceiling.
+  rerun:
+    needs: [targets, build]
+    if: >-
+      failure() && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.run_attempt < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run rerun "$GITHUB_RUN_ID" --failed
+
   interactive:
     runs-on: ubuntu-latest
     steps:
