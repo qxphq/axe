@@ -77,6 +77,7 @@ git clone https://github.com/qxphq/axe && cd axe && cargo build --release
 axe              # a session in this directory
 axe --unsafe     # -u: start with write, edit and a full bash
 axe < prompts    # no terminal: one request per line, answers on stdout
+axe upgrade      # the latest release: the nix profile element, or install.sh
 ```
 
 The first start in a terminal asks which providers to add and writes
@@ -91,6 +92,7 @@ the model and its reasoning level, Shift+Tab flips the mode.
 | `--explore` / `--unsafe` | name the starting mode, whatever the config says |
 | `--prompt TEXT` | one request, answer on stdout, then exit |
 | `--no-session` | keep no session file and nothing under the state tree |
+| `axe upgrade` | replace this install with the latest release |
 
 ## Modes
 
