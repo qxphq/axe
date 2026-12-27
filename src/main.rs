@@ -3456,6 +3456,9 @@ mod tests {
     /// call instead, so the break costs the call and not the session.
     #[test]
     fn a_body_a_kill_broke_resumes_into_a_request_the_provider_takes() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = crate::state::testenv::dir("main-resume-unanswered");
         let meta = sessions::Meta::new("abc123");
         meta.save(&dir).unwrap();
@@ -3842,6 +3845,9 @@ mod tests {
 
     #[test]
     fn session_switches_model_and_new_session() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut session = Session {
             used: Some(10),
             picks: vec!["old".into()],
@@ -4969,6 +4975,9 @@ mod tests {
     /// with it: the row must not show the last session's cache.
     #[test]
     fn a_count_is_dropped_with_its_cache_hit() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut session = bare_session();
         session.used = Some(1_000);
         session.cached = 900;
@@ -5779,6 +5788,9 @@ mod tests {
     /// got falls back to its first request.
     #[test]
     fn a_resume_closes_the_session_it_leaves() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         crate::state::testenv::home("main-resume-finalize", |home| {
             let cwd = home.join("work");
             std::fs::create_dir_all(&cwd).unwrap();
@@ -5799,6 +5811,9 @@ mod tests {
     /// resume are both that boundary.
     #[test]
     fn a_session_switch_cancels_the_title_request_it_leaves() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         crate::state::testenv::home("main-naming-cancel", |home| {
             let cwd = home.join("work");
             std::fs::create_dir_all(&cwd).unwrap();
@@ -5879,6 +5894,9 @@ mod tests {
     /// like the header does.
     #[test]
     fn a_new_session_carries_its_id_in_the_body_field_too() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut session = bare_session();
         session.providers[0].cfg.session_field = Some("prompt_cache_key".into());
         session.new_session(None);
@@ -5993,6 +6011,9 @@ mod tests {
 
     #[test]
     fn a_new_session_keeps_the_store_and_takes_a_new_id() {
+        let _guard = crate::tools::TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = crate::state::testenv::dir("main-new");
         let mut session = bare_session();
         session.store = Some(Store::fresh(dir.clone(), "abc123"));
