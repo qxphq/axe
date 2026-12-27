@@ -226,7 +226,7 @@ description. They are read once, when the server starts — the catalogue is par
 of the cached prompt prefix, so an edit needs a restart and `/mcp` says when a
 file changed. `autoload: false` keeps a server's tools out of the context until
 `/mcp load <name>` appends them, which starts the provider's prompt cache over;
-nothing unloads a server. At most 256 tools and 64 KiB of schema and
+nothing unloads a server. At most 256 tools and 256 KiB of schema and
 descriptions per server — a server past it is not loaded, and startup says so,
 4 MiB per stdio message (an HTTP body is read up to 8 MiB and one SSE line up
 to 1 MiB), 30 000 characters per result with the whole text in a temporary file
