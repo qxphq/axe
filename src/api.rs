@@ -108,7 +108,7 @@ impl Usage {
     pub fn speed(&self) -> Option<f64> {
         let span = self.decode.filter(|span| *span >= SPAN_MIN)?;
         let tokens = self.completion.saturating_sub(1);
-        (tokens > 0).then(|| tokens as f64 / span.as_secs_f64())
+        (tokens > 0).then_some(tokens as f64 / span.as_secs_f64())
     }
 }
 
