@@ -209,7 +209,7 @@ jobs:
             exit 0
           fi
           echo "$failed job(s) failed or were cancelled; retrying them on this run"
-          gh run rerun "${{ github.run_id }}" --failed
+          gh run rerun "${{ github.run_id }}" --failed -R "${{ github.repository }}"
 
   interactive:
     runs-on: ubuntu-latest
