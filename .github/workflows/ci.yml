@@ -182,12 +182,16 @@ jobs:
   # A runner GitHub could not acquire fails the job with no build behind it:
   # one more attempt on the same run, bounded, keeps an infrastructure hiccup
   # from holding the release until a person reruns it. `run_attempt` counts the
-  # whole run, so two reruns are the ceiling.
+  # whole run, so two reruns are the ceiling. A job whose runner never came
+  # ends `cancelled`, which `failure()` does not see; the results are read
+  # directly, and `skipped` (a push that changed no version) is not a retry.
   rerun:
     needs: [targets, build]
     if: >-
-      failure() && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' && github.run_attempt < 3
+      always() && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.run_attempt < 3 &&
+      (needs.targets.result == 'failure' || needs.targets.result == 'cancelled' ||
+       needs.build.result == 'failure' || needs.build.result == 'cancelled')
     runs-on: ubuntu-latest
     permissions:
       actions: write
