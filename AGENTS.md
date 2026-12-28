@@ -215,12 +215,13 @@ invariants a change must not break.
     No second copy and no generated file — except `src/catalog.txt`, the
     models.dev reasoning snapshot `catalog.py` writes and `catalog.rs` embeds.
     CI makes the release: a push to `main` whose version has no `v<version>`
-    release yet builds the four targets and publishes one, marked latest,
-    with the commits since the previous version as its notes; a push that
-    keeps the version publishes nothing, so a release never changes once it
-    exists. `install.sh` downloads GitHub's latest release (on NixOS it
-    installs the flake instead). Nobody tags by hand: CI's release makes the
-    tag.
+    release yet builds the four targets and publishes those the runner gave,
+    marked latest, with the commits since the previous version as its notes;
+    a target that never got a runner holds nothing back — a rerun of the run
+    uploads its tarball when it comes. A push that keeps the version publishes
+    nothing, so a release never changes once it exists. `install.sh` downloads
+    GitHub's latest release (on NixOS it installs the flake instead). Nobody
+    tags by hand: CI's release makes the tag.
 
 ## Architecture
 
