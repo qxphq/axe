@@ -187,14 +187,29 @@ jobs:
   # directly, and `skipped` (a push that changed no version) is not a retry.
   rerun:
     needs: [targets, build]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt < 3 && (needs.targets.result == 'failure' || needs.targets.result == 'cancelled' || needs.build.result == 'failure' || needs.build.result == 'cancelled')
+    if: always()
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - env:
+      - name: Retry
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh run rerun "$GITHUB_RUN_ID" --failed
+        run: |
+          if [ "${{ github.event_name }}" != push ] ||
+             [ "${{ github.ref }}" != refs/heads/main ] ||
+             [ "${{ github.run_attempt }}" -ge 3 ]; then
+            echo "not a failed push on main within three attempts; no retry"
+            exit 0
+          fi
+          failed=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --paginate -q '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | length')
+          if [ "$failed" -eq 0 ]; then
+            echo "no job failed or was cancelled; no retry"
+            exit 0
+          fi
+          echo "$failed job(s) failed or were cancelled; retrying them on this run"
+          gh run rerun "${{ github.run_id }}" --failed
 
   interactive:
     runs-on: ubuntu-latest
