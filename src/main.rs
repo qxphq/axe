@@ -713,7 +713,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /mcp load <name>   start a server marked autoload: false\n\
                     /mcp add <name> ...  add a server (--project, --url, --env, --header)\n\
                     /mcp remove <name>  drop a server from the MCP config\n\
-                    /mcp forget [--project]  forget the project file's approval\n\
+                    /mcp forget        forget the project file's approval\n\
                     /mcp list          every server and whether it is running\n\
                     /mcp help          the verbs and their flags\n\
                     /provider          add, edit or remove a provider in the config\n\
