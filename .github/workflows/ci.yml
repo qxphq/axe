@@ -196,8 +196,8 @@ jobs:
           # A click on a failed call's row opens the whole result under it, in
           # the transcript, and Esc puts it away again.
           ./harness.py --size 80x24 --scroll 0 --wait 1 --timeout 15 \
-            'tool:bash:{"command":"ls /no/such/path"}' '!Escape' '!Escape' \
-            '@mouse:down:6:14' '@mouse:up:6:14' --expect '✗ bash' \
+            'once:tool:bash:{"command":"ls /no/such/path"}' \
+            '@mouse:down:6:13' '@mouse:up:6:13' --expect '✗ bash' \
             --expect 'exit: 2'
 
       - name: a child session runs as a bg task and reports its answer
