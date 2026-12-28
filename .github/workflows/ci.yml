@@ -179,38 +179,6 @@ jobs:
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "axe ${TAG#v}" \
             --notes-file notes.md --latest
 
-  # A runner GitHub could not acquire fails the job with no build behind it:
-  # one more attempt on the same run, bounded, keeps an infrastructure hiccup
-  # from holding the release until a person reruns it. `run_attempt` counts the
-  # whole run, so two reruns are the ceiling. A job whose runner never came
-  # ends `cancelled`, which `failure()` does not see; the results are read
-  # directly, and `skipped` (a push that changed no version) is not a retry.
-  rerun:
-    needs: [targets, build]
-    if: always()
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Retry
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "${{ github.event_name }}" != push ] ||
-             [ "${{ github.ref }}" != refs/heads/main ] ||
-             [ "${{ github.run_attempt }}" -ge 3 ]; then
-            echo "not a failed push on main within three attempts; no retry"
-            exit 0
-          fi
-          failed=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
-            --paginate -q '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | length')
-          if [ "$failed" -eq 0 ]; then
-            echo "no job failed or was cancelled; no retry"
-            exit 0
-          fi
-          echo "$failed job(s) failed or were cancelled; retrying them on this run"
-          gh run rerun "${{ github.run_id }}" --failed -R "${{ github.repository }}"
-
   interactive:
     runs-on: ubuntu-latest
     steps:
