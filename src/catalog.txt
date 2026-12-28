@@ -458,6 +458,7 @@ m	aihubmix	gemini-4-argon	28	-	0
 m	aihubmix	gemini-4-carbon	28	-	0
 m	aihubmix	gemini-4-hydrogen	60	-	0
 m	aihubmix	gemini-4-neon	60	-	0
+m	aihubmix	gemini-helium	62	-	0
 m	aihubmix	glm-5.2	80	-	0
 m	aihubmix	glm-5.3	84	-	0
 m	aihubmix	glm-5.3-flash	84	-	0
@@ -1644,8 +1645,6 @@ m	engy	glm-5.3-flash	84	-	0
 m	engy	glm-5.4	84	-	0
 m	engy	qwen3.8-27b	44	-	t
 m	engy	qwen4-35b-a3b	52	4	t
-m	entrim	deepseek-ai/DeepSeek-V4.1-Flash-1017	85	4	0
-m	entrim	deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored	85	4	0
 m	entrim	deepseek-ai/DeepSeek-V4.1-Flash-1214	85	4	0
 m	entrim	deepseek-ai/DeepSeek-V4.1-Flash-1214-Uncensored	85	4	0
 m	entrim	zai-org/GLM-5.3	84	6	0
@@ -1802,7 +1801,6 @@ m	fortytwo	deepseek/deepseek-v4.1-flash-1214	61	3	0
 m	fortytwo	fortytwo/laser-blue	61	3	0
 m	fortytwo	qwen/qwen3.8-27b	53	4	0
 m	fortytwo	qwen/qwen4-35b-a3b	53	4	0
-m	friendli	zai-org/GLM-5.2	80	-	t
 m	friendli	zai-org/GLM-5.3	84	-	0
 m	friendli	zai-org/GLM-5.3-Flash	84	-	0
 m	friendli	zai-org/GLM-5.4	84	-	0
@@ -2237,6 +2235,7 @@ m	kenari	glm-4-7-flash:free	29	-	0
 m	kenari	glm-5-3	84	-	0
 m	kenari	glm-5-3-flash	84	-	0
 m	kenari	glm-5-4	84	-	0
+m	kenari	glm-5-4-abliterated	84	-	t
 m	kenari	gpt-5-6-luna	125	-	0
 m	kenari	gpt-5-6-sol	125	-	0
 m	kenari	gpt-6-1-sol	124	-	0
@@ -3739,6 +3738,7 @@ m	nano-gpt	deepseek/deepseek-v4.1-flash-1214	85	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash-1214-uncensored	127	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash-1214-uncensored:thinking	127	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash-1214:thinking	85	-	0
+m	nano-gpt	deepseek/deepseek-v4.1-flash-abliterated-fast	93	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash-uncensored	29	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash-uncensored:thinking	29	-	0
 m	nano-gpt	deepseek/deepseek-v4.1-flash:thinking	85	-	0
@@ -5803,7 +5803,6 @@ m	venice	deepseek-v4-1-flash-uncensored	85	-	0
 m	venice	deepseek-v4-flash	29	-	0
 m	venice	deepseek-v4-flash-0731	85	-	0
 m	venice	deepseek-v4-flash-0731-fast	85	-	0
-m	venice	deepseek-v4-pro	29	-	0
 m	venice	deepseek-v4-pro-0813	85	-	0
 m	venice	gemini-3-1-pro-preview	28	-	0
 m	venice	gemini-3-5-flash	28	-	0
@@ -5951,7 +5950,6 @@ m	vercel	google/gemini-4-neon	60	-	0
 m	vercel	google/gemini-4-neon-fast	60	-	0
 m	vercel	google/gemini-helium	62	-	0
 m	vercel	humansand/ampersand-v0.1	92	-	0
-m	vercel	inception/mercury-3	28	-	0
 m	vercel	interfaze/interfaze-beta	28	-	0
 m	vercel	liquid/lfm2.5-24b-a2b	126	-	0
 m	vercel	meta/muse-ember	126	-	0

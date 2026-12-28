@@ -26,6 +26,7 @@ const MCP_VERBS: &[&str] = &["load", "add", "remove", "forget", "list", "help"];
 /// The flags `/mcp add` takes, in the order the menu lists them.
 const MCP_ADD_FLAGS: &[&str] = &[
     "--project",
+    "--replace",
     "--no-autoload",
     "--url",
     "--timeout",
@@ -47,7 +48,8 @@ pub struct Snapshot {
 /// The full-line candidates for `line` with the cursor at its end. A bare
 /// command name is matched fuzzily — the typed characters in order, gaps
 /// allowed — in table order with a prefix first; an argument is matched as a
-/// prefix, and only the menu its command opens is listed.
+/// prefix, and only the menu its command opens is listed — a flag (`-g`,
+/// `--at`) only once the argument being typed has opened with `-`.
 pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
     if cursor != line.chars().count() || !line.starts_with('/') {
         return Vec::new();
@@ -84,26 +86,31 @@ pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
     };
     words
         .into_iter()
-        .filter(|word| word.starts_with(partial))
+        // A flag is offered once the word being typed has opened with `-`: an
+        // empty argument lists choices, never a flag nobody asked for.
+        .filter(|word| {
+            word.starts_with(partial) && (partial.starts_with('-') || !word.starts_with('-'))
+        })
         .map(|word| format!("{head} {word}"))
         .collect()
 }
 
-/// The candidates after a command that takes `-g` and a value: the flag and
-/// the values on the first word, the values alone after the flag.
+/// The candidates after a command that takes `-g`/`--global` and a value: the
+/// flags and the values on the first word, the values alone after the flag.
 fn scope_words(base: &[&str], values: &[String]) -> Vec<String> {
     if base.is_empty() {
-        let mut words = vec!["-g".to_string()];
+        let mut words: Vec<String> = ["-g", "--global"].iter().map(|f| f.to_string()).collect();
         words.extend(values.iter().cloned());
         words
-    } else if base.len() == 1 && base[0] == "-g" {
+    } else if base.len() == 1 && matches!(base[0], "-g" | "--global") {
         values.to_vec()
     } else {
         Vec::new()
     }
 }
 
-/// `/compact --at N`: the flag comes first; the number is typed, not listed.
+/// `/compact --at N`: the flag comes first, offered once `-` is typed; the
+/// number is typed, not listed.
 fn compact_words(base: &[&str]) -> Vec<String> {
     match base {
         [] => vec!["--at".to_string()],
@@ -223,10 +230,13 @@ mod tests {
             at("/mcp remove "),
             vec!["/mcp remove alpha", "/mcp remove beta", "/mcp remove gamma"]
         );
+        // A flag is offered once the `-` opens it, not on an empty argument.
+        assert!(at("/mcp add ").is_empty());
         assert_eq!(
-            at("/mcp add "),
+            at("/mcp add -"),
             vec![
                 "/mcp add --project",
+                "/mcp add --replace",
                 "/mcp add --no-autoload",
                 "/mcp add --url",
                 "/mcp add --timeout",
@@ -234,7 +244,7 @@ mod tests {
                 "/mcp add --header",
             ]
         );
-        assert_eq!(at("/mcp add --"), at("/mcp add "));
+        assert_eq!(at("/mcp add --"), at("/mcp add -"));
         // A command or name already given takes no further candidates.
         assert!(at("/mcp load beta ").is_empty());
         assert!(at("/mcp list ").is_empty());
@@ -245,7 +255,13 @@ mod tests {
     fn model_and_thinking_complete_the_flag_and_their_values() {
         assert_eq!(
             at("/model "),
-            vec!["/model -g", "/model mock/big", "/model mock/small"]
+            vec!["/model mock/big", "/model mock/small"],
+            "no flag until it is opened with `-`"
+        );
+        assert_eq!(at("/model -"), vec!["/model -g", "/model --global"]);
+        assert_eq!(
+            at("/model --global m"),
+            vec!["/model --global mock/big", "/model --global mock/small"]
         );
         assert_eq!(
             at("/model -g "),
@@ -257,9 +273,10 @@ mod tests {
         );
         assert_eq!(at("/model mock/b"), vec!["/model mock/big"]);
         assert!(at("/model mock/big ").is_empty());
+        assert_eq!(at("/thinking "), vec!["/thinking low", "/thinking high"]);
         assert_eq!(
-            at("/thinking "),
-            vec!["/thinking -g", "/thinking low", "/thinking high"]
+            at("/thinking -"),
+            vec!["/thinking -g", "/thinking --global"]
         );
         assert_eq!(at("/thinking -g h"), vec!["/thinking -g high"]);
         assert!(at("/thinking high ").is_empty());
@@ -267,7 +284,8 @@ mod tests {
 
     #[test]
     fn compact_offers_the_flag_and_then_nothing() {
-        assert_eq!(at("/compact "), vec!["/compact --at"]);
+        assert!(at("/compact ").is_empty());
+        assert_eq!(at("/compact -"), vec!["/compact --at"]);
         assert_eq!(at("/compact --"), vec!["/compact --at"]);
         assert!(at("/compact --at ").is_empty());
         assert!(at("/compact --at 3").is_empty());
