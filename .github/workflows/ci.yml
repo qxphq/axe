@@ -187,11 +187,7 @@ jobs:
   # directly, and `skipped` (a push that changed no version) is not a retry.
   rerun:
     needs: [targets, build]
-    if: >-
-      always() && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' && github.run_attempt < 3 &&
-      (needs.targets.result == 'failure' || needs.targets.result == 'cancelled' ||
-       needs.build.result == 'failure' || needs.build.result == 'cancelled')
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt < 3 && (needs.targets.result == 'failure' || needs.targets.result == 'cancelled' || needs.build.result == 'failure' || needs.build.result == 'cancelled')
     runs-on: ubuntu-latest
     permissions:
       actions: write
