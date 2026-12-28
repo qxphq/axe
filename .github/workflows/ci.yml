@@ -65,19 +65,29 @@ jobs:
       - run: test -z "$(git status --porcelain flake.lock)"
 
   # One release per version: a push to main whose Cargo.toml version has no
-  # release yet builds the four targets and publishes `v<version>`, marked
-  # latest, which is where install.sh downloads from. A push that keeps the
-  # version publishes nothing, so a release never changes once it exists.
+  # release yet publishes `v<version>`, marked latest, which is where
+  # install.sh downloads from. A push that keeps the version publishes nothing,
+  # so a release never changes once it exists.
   version:
     # The interactive journeys gate it too: a regression in the screen or the
-    # confinement must not reach the binaries install.sh serves.
+    # confinement must not reach the binaries install.sh serves. A job that
+    # never got a runner ends `cancelled`, not `failure`, and does not hold
+    # the release: the artifacts it owed are uploaded when a rerun builds them.
     needs: [test, targets, flake, interactive, coverage]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       new: ${{ steps.version.outputs.new }}
     steps:
+      - name: Gate
+        env:
+          RESULTS: test=${{ needs.test.result }} targets=${{ needs.targets.result }} flake=${{ needs.flake.result }} interactive=${{ needs.interactive.result }} coverage=${{ needs.coverage.result }}
+        run: |
+          case "$RESULTS" in
+            *failure*) echo "a job failed; no release: $RESULTS" >&2; exit 1 ;;
+          esac
+          echo "no job failed: $RESULTS"
       - uses: actions/checkout@v4
       - id: version
         env:
@@ -99,7 +109,7 @@ jobs:
     if: needs.version.outputs.new == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           # Static musl: a glibc build from these runners needs the runner's
@@ -138,46 +148,6 @@ jobs:
           name: axe-${{ matrix.target }}
           path: axe-${{ matrix.target }}.tar.gz*
           if-no-files-found: error
-
-  # One job creates the release with every binary in it, so a failed target
-  # leaves no release at all rather than one missing a platform.
-  publish:
-    needs: [version, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    # Two pushes of the same new version: the second waits, sees the release
-    # the first made, and publishes nothing.
-    concurrency:
-      group: publish
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "$TAG was published by an earlier run"
-            exit 0
-          fi
-          [ "$(ls dist/*.tar.gz | wc -l)" -eq 4 ] || { ls dist; echo "expected four targets" >&2; exit 1; }
-          # What changed since the previous version: its commit subjects.
-          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
-          if [ -n "$prev" ]; then
-            { echo "Changes since $prev:"; echo; git log --no-merges --format='- %s' "$prev..$GITHUB_SHA"; } > notes.md
-          else
-            echo "The first versioned release." > notes.md
-          fi
-          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "axe ${TAG#v}" \
-            --notes-file notes.md --latest
 
   interactive:
     runs-on: ubuntu-latest
