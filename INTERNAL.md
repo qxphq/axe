@@ -32,7 +32,9 @@ PageUp/PageDown/Alt+↑↓ scroll it, a drag selects and copies, Alt+Q quotes th
 selection, and a click on a call's row opens its whole text under that row
 (Esc closes it): a finished `bash` command echoes as one row — its first
 line, capped at 120 cells, with `…` when more follows — and a click opens the
-whole command. The
+whole command. A viewport scrolled back holds the rows it shows while text
+arrives; the row above the prompt box counts what came in since (`↓ N new ·
+Ctrl+End`), and Ctrl+End takes the viewport down to the newest row. The
 prompt box answers the mouse the same way: a drag selects and copies what is
 typed there, and a click puts the cursor where it landed. A copy goes to the
 terminal itself as OSC 52 and to the first clipboard tool that takes it

@@ -604,6 +604,13 @@ pub struct Screen {
     folded: usize,
     /// Rows scrolled back from the tail. Zero follows the newest row.
     view: usize,
+    /// Rows appended since the viewport left the tail: the count the row above
+    /// the prompt reports, and what Ctrl+End dismisses. Zero at the tail.
+    unseen: usize,
+    /// The items of `log` whose rows the fold that follows rebuilds rather
+    /// than writes: a refold puts existing text back, which is not text that
+    /// arrived while the viewport was held back.
+    rebuilt: usize,
     /// The item of `log` whose detail is open in place, when one is.
     expanded: Option<usize>,
     /// The drag over the transcript: where the button went down and where the
@@ -780,6 +787,8 @@ impl Screen {
             wrap: 0,
             folded: 0,
             view: 0,
+            unseen: 0,
+            rebuilt: 0,
             expanded: None,
             drag: None,
             pdrag: None,
@@ -986,11 +995,36 @@ impl Screen {
     }
 
     /// Scroll the transcript `delta` rows: positive is back into the history,
-    /// negative toward the tail.
+    /// negative toward the tail. Back at the tail, the count of what arrived
+    /// since the viewport left it goes.
     fn scroll(&mut self, delta: isize) {
-        self.view = self.view.saturating_add_signed(delta);
+        // A viewport cannot scroll back past the first row: at the tail of a
+        // transcript that fits, the wheel is no step at all, so rows that
+        // arrive later are followed rather than held against.
+        let viewport = self.viewport_rows();
+        let tail = self.rows.len().saturating_sub(viewport);
+        self.view = self.view.saturating_add_signed(delta).min(tail);
+        if self.view == 0 {
+            self.unseen = 0;
+        }
         self.drag = None;
         self.dirty = true;
+    }
+
+    /// The rows the transcript's viewport has, as the next `draw` lays it out.
+    fn viewport_rows(&mut self) -> usize {
+        let Ok(size) = self.term.size() else { return 0 };
+        let cols = self.cols();
+        let (rows, _, _) = self.prompt_extent(cols);
+        let height = size.height.max(1);
+        let layout = Frame::layout(height, self.mode(), self.shown(rows));
+        usize::from(height.saturating_sub(layout.height()))
+    }
+
+    /// The viewport follows the newest row again.
+    fn follow_tail(&mut self) {
+        self.view = 0;
+        self.unseen = 0;
     }
 
     /// A page, less four rows of context: what one screen holds, or eight rows
@@ -1033,8 +1067,7 @@ impl Screen {
             // else: it belongs to the row, not to the turn.
             KeyCode::Esc if self.expanded.is_some() => {
                 self.expanded = None;
-                self.rows.clear();
-                self.folded = 0;
+                self.refold();
                 return Action::None;
             }
             // The transcript scrolls under its own keys as well as the wheel: a
@@ -1053,6 +1086,12 @@ impl Screen {
             }
             KeyCode::Down if alt => {
                 self.scroll(-1);
+                return Action::None;
+            }
+            // Ctrl+End takes a scrolled-back viewport to the tail: what the row
+            // above the prompt counts waits there for it.
+            KeyCode::End if ctrl => {
+                self.follow_tail();
                 return Action::None;
             }
             // A new line, not a submission: Alt is the ESC-prefixed form every
@@ -1361,10 +1400,16 @@ impl Screen {
             self.wrap = cols;
             self.rows.clear();
             self.folded = 0;
+            self.rebuilt = self.log.len();
         }
+        let mut added = 0usize;
         while self.folded < self.log.len() {
             let index = self.folded;
             self.folded += 1;
+            // What a refold rebuilds is the text that was already there; only
+            // an item past `rebuilt` arrived while the viewport was held back.
+            let fresh = index >= self.rebuilt;
+            let before = self.rows.len();
             // The detail a click opened goes under the row it came from, and
             // the rows after it keep their own item.
             let detail = self.log[index].opens.clone();
@@ -1381,6 +1426,17 @@ impl Screen {
                     });
                 }
             }
+            if fresh {
+                added += self.rows.len() - before;
+            }
+        }
+        self.rebuilt = 0;
+        // A viewport scrolled back holds what it shows: the rows appended since
+        // it left the tail push `view` out with them, so the rows stay where
+        // they are on the screen, and `unseen` says how many arrived.
+        if added > 0 && self.view > 0 {
+            self.view += added;
+            self.unseen += added;
         }
     }
 
@@ -1389,6 +1445,7 @@ impl Screen {
     fn refold(&mut self) {
         self.folded = 0;
         self.rows.clear();
+        self.rebuilt = self.log.len();
     }
 
     /// Model text, a line at a time. The lines are markdown: they are collected
@@ -1515,7 +1572,7 @@ impl Screen {
         self.last = None;
         self.log.clear();
         self.refold();
-        self.view = 0;
+        self.follow_tail();
         self.expanded = None;
         self.drop_selection();
         self.copied = None;
@@ -1554,6 +1611,9 @@ impl Screen {
         let total = self.rows.len();
         let tail = total.saturating_sub(viewport);
         self.view = self.view.min(tail);
+        if self.view == 0 {
+            self.unseen = 0;
+        }
         let start = tail - self.view;
         let end = (start + viewport).min(total);
         // A transcript shorter than the screen sits on the bottom of the
@@ -1680,6 +1740,12 @@ impl Screen {
         let info = info_line(&self.info, info_cols);
         let status = clip(&left, status_cols);
         let alert = self.search_label().or_else(|| self.alert.clone());
+        // The row above the box: what arrived while the viewport was held back
+        // from the tail, and the key that takes the viewport down to it.
+        let unseen = match self.unseen {
+            0 => None,
+            n => Some(format!("↓ {n} new · Ctrl+End")),
+        };
         let mut cursor = Position::default();
         let box_height = (visible.len() as u16 + edge).min(layout.prompt.height);
         self.term.draw(|frame| {
@@ -1776,6 +1842,18 @@ impl Screen {
                     .map(|row| Line::raw(format!("{pad}{row}")))
                     .collect();
                 frame.render_widget(Paragraph::new(text), field.intersection(screen));
+            }
+            // Above the box: the rows that arrived while the viewport was held
+            // back, and the key that comes down to them. They take the blank
+            // row the box keeps over itself — the frame's first row when there
+            // is no list or queue above it — and nothing else draws there.
+            if let Some(text) = &unseen {
+                if layout.prompt.y > top {
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(clip(text, cols), DIM)),
+                        line(layout.prompt.y - 1),
+                    );
+                }
             }
             // One row per waiting line, oldest first, under the blank row that
             // keeps the stack off the transcript; the hint under them says what
@@ -2197,7 +2275,7 @@ impl Screen {
 
     fn insert_char(&mut self, c: char) {
         // Typing is the user back at the prompt: the viewport follows the tail.
-        self.view = 0;
+        self.follow_tail();
         // Typing at startup is the choice: the session begins fresh and the
         // chooser's list goes with it.
         if self
@@ -2220,7 +2298,7 @@ impl Screen {
         if text.is_empty() {
             return;
         }
-        self.view = 0;
+        self.follow_tail();
         if self
             .menu
             .as_ref()
@@ -5956,6 +6034,176 @@ mod tests {
         screen.apply_key(alt(KeyCode::Down));
         screen.draw().unwrap();
         assert!(shown(&screen).contains("row 40"), "{}", shown(&screen));
+    }
+
+    /// A viewport scrolled back holds the rows it shows while text arrives: it
+    /// is not pushed up, the row above the box counts what came in, and
+    /// Ctrl+End takes the viewport down to the tail.
+    #[test]
+    fn a_scrolled_view_holds_still_and_counts_what_arrived() {
+        let mut screen = Screen::test_screen(40, 10);
+        for i in 1..=30 {
+            screen.output(&format!("row {i}\n"));
+        }
+        screen.draw().unwrap();
+        let shown = |screen: &Screen| -> String {
+            screen
+                .test_buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        for _ in 0..2 {
+            screen.mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+        screen.draw().unwrap();
+        let (_, start, _) = screen.viewport().unwrap();
+        let before = shown(&screen);
+        assert!(before.contains("↑ 6"), "{before}");
+        assert!(!before.contains("Ctrl+End"), "{before}");
+        // Two rows arrive while the viewport is held back: the first row it
+        // shows stays the same one, and the count sits over the box.
+        let had = screen.rows.len();
+        screen.output("row 31\nrow 32\n");
+        screen.draw().unwrap();
+        assert_eq!(screen.viewport().unwrap().1, start);
+        let added = screen.rows.len() - had;
+        let after = shown(&screen);
+        assert!(
+            after.contains(&format!("↓ {added} new · Ctrl+End")),
+            "{after}"
+        );
+        assert!(!after.contains("row 32"), "{after}");
+        // Scrolling down to the tail is the same as coming down by key.
+        for _ in 0..4 {
+            screen.mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+        screen.draw().unwrap();
+        let tail = shown(&screen);
+        assert!(tail.contains("row 32"), "{tail}");
+        assert!(!tail.contains("new"), "{tail}");
+        // Back up again, one more row arrives, and Ctrl+End takes the viewport
+        // down to the tail and puts the count away.
+        screen.apply_key(alt(KeyCode::Up));
+        screen.output("row 33\n");
+        screen.draw().unwrap();
+        let held = shown(&screen);
+        assert!(held.contains("new · Ctrl+End"), "{held}");
+        screen.apply_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+        screen.draw().unwrap();
+        let tail = shown(&screen);
+        assert!(tail.contains("row 33"), "{tail}");
+        assert!(!tail.contains("new"), "{tail}");
+        assert!(!tail.contains('↑'), "{tail}");
+    }
+
+    /// A refold puts the rows back without counting them as arrived: closing a
+    /// detail with Esc or rewrapping the transcript by a resize while scrolled
+    /// back leaves the count alone, and only rows written after it count.
+    #[test]
+    fn a_refold_while_scrolled_back_counts_nothing() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ tool".to_string(),
+                text: "detail text\n".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "✚ tool");
+        click(&mut screen, row, PAD);
+        assert!(screen.detail_open());
+        for i in 1..=30 {
+            screen.output(&format!("row {i}\n"));
+        }
+        screen.draw().unwrap();
+        screen.apply_key(alt(KeyCode::Up));
+        screen.draw().unwrap();
+        assert_eq!(screen.unseen, 0);
+        // Esc closes the detail: the rows come back, none of them is news.
+        screen.apply_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        screen.draw().unwrap();
+        assert!(!screen.detail_open());
+        assert_eq!(screen.unseen, 0);
+        // A resize rewraps the transcript: still nothing arrived.
+        match &mut screen.term {
+            Term::Test(term) => term.backend_mut().resize(20, 24),
+            Term::Real { .. } => unreachable!(),
+        }
+        screen.invalidate();
+        screen.draw().unwrap();
+        assert_eq!(screen.unseen, 0);
+        // Text written after the refold is what counts.
+        let had = screen.rows.len();
+        screen.output("row 31\n");
+        screen.draw().unwrap();
+        let added = screen.rows.len() - had;
+        assert_eq!(screen.unseen, added);
+    }
+
+    /// A wheel at the tail of a transcript that fits is no step: nothing is
+    /// held back, so rows that arrive later are followed.
+    #[test]
+    fn the_wheel_at_the_tail_of_a_short_transcript_does_nothing() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("row 1\n");
+        screen.draw().unwrap();
+        screen.mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        screen.draw().unwrap();
+        assert_eq!(screen.view, 0);
+        assert_eq!(screen.unseen, 0);
+        screen.output("row 2\n");
+        screen.draw().unwrap();
+        assert_eq!(screen.unseen, 0);
+        let shown = &screen
+            .test_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(shown.contains("row 2"), "{shown}");
+    }
+
+    /// A refold and a row arriving before the next paint are one fold: the row
+    /// the transcript already had is not counted, and the row that arrived is.
+    #[test]
+    fn a_refold_and_an_arrival_in_one_batch_counts_only_the_arrival() {
+        let mut screen = Screen::test_screen(40, 24);
+        for i in 1..=30 {
+            screen.output(&format!("row {i}\n"));
+        }
+        screen.draw().unwrap();
+        screen.apply_key(alt(KeyCode::Up));
+        screen.draw().unwrap();
+        assert_eq!(screen.unseen, 0);
+        let old = screen.log.len();
+        // A detail opening refolds the transcript; a row lands before the next
+        // paint, so both are folded back in together.
+        screen.expanded = Some(0);
+        screen.refold();
+        screen.output("row 31\n");
+        screen.draw().unwrap();
+        let fresh = screen.rows.iter().filter(|row| row.item >= old).count();
+        assert!(fresh > 0, "{:?}", screen.rows.len());
+        assert_eq!(screen.unseen, fresh);
     }
 
     /// The row of a 40-cell screen that says `needle`, as the click sees it.

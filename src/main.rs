@@ -732,6 +732,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     Shift+Tab          switch explore mode\n\
                     PageUp, PageDown   scroll the transcript a page\n\
                     Alt+↑ ↓            scroll the transcript a row\n\
+                    Ctrl+End           jump the transcript to the newest row\n\
                     Esc                close a list or a row opened in place; \n\
                                        press twice to stop the model\n\
                     Ctrl+J, Alt+Enter  new line\n\

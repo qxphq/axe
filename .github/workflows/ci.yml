@@ -255,6 +255,18 @@ jobs:
             'text:one' 'text:two' 'text:three' 'text:four' 'text:five' \
             '@wheel:up:10:5' --expect '↑ 3'
 
+      - name: a scrolled-up view sticks and counts what arrived
+        run: |
+          ./harness.py --size 80x24 --wait 1 --timeout 40 \
+            'text:one' 'text:two' 'text:three' 'text:four' 'text:five' 'text:six' \
+            'once:tool:bash:{"command":"python3 -c \"import time;time.sleep(60)\""}' \
+            '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' \
+            '!Escape' '!Escape' --expect 'new · Ctrl+End'
+          ./harness.py --size 80x24 --wait 1 --timeout 20 \
+            'text:one' 'text:two' 'text:three' 'text:four' 'text:five' 'text:six' \
+            '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' \
+            '!C-End' --expect 'six' --refute '↑ 12'
+
       - name: a resize, fetch paging, the host guard and /compact
         run: |
           set -ex

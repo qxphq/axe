@@ -116,13 +116,19 @@ invariants a change must not break.
     in the alternate screen (`Viewport::Fullscreen`) and the mouse reports
     always: the transcript is a list of rows `ui` keeps, wraps to the width and
     paints into a viewport above the live frame, and the wheel and PageUp /
-    PageDown / Alt+↑↓ scroll it. The terminal's scrollback is not this
+    PageDown / Alt+↑↓ scroll it, Ctrl+End taking it back to the tail. A
+    viewport scrolled back holds the rows it shows while text arrives — the
+    rows appended push `view` out with them — and the row above the prompt
+    box says how many came in since (`↓ N new · Ctrl+End`). The terminal's
+    scrollback is not this
     session's history — it is given back on exit — and nothing is written
     above the frame.
     The frame is the live region at the bottom: a blank row, the candidate
     list or a chooser's header and entries, a blank row, the queued lines and
     the row that hints at `↑`, a blank row, the wrapped prompt, a blank row,
-    status, a blank row. It is as tall as what it shows and no taller —
+    status, a blank row. That blank row over the prompt carries the unseen
+    count while the viewport is scrolled back; nothing else draws there. It is
+    as tall as what it shows and no taller —
     `ui::Frame::layout` takes the rows the prompt wrapped to (as many as the
     terminal can spare, and no more), the queued lines and the candidates —
     and it gives up the list and the queue first, drops the status to keep the
@@ -130,8 +136,9 @@ invariants a change must not break.
     spent on the prompt), crops the box only while a text row still fits
     inside its borders, and draws the prompt as one plain row where even the
     box cannot stand. One row above the frame is the transcript's from three
-    rows up. Its first row is blank whatever it draws, so
-    nothing in the frame touches the transcript. A chooser is the one part the
+    rows up. Its first row is blank whatever it draws — except the unseen
+    count, which takes it when there is no list or queue to sit above the
+    prompt — so nothing in the frame touches the transcript. A chooser is the one part the
     terminal sizes: its header and entries take the rows, and when it closes
     without resuming its rows join the transcript — except startup's chooser,
     whose list vanishes on the first typed key: typing is the choice of a new
