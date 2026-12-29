@@ -1,13 +1,11 @@
 #!/bin/sh
-# Install axe from the latest release: one per version, made by CI when a push
-# to main carries a new Cargo.toml version.
+# Install axe, always from source: on NixOS the flake, anywhere else cargo,
+# which needs a Rust toolchain on the machine.
 #   curl -fsSL https://raw.githubusercontent.com/qxphq/axe/main/install.sh | sh
 # AXE_INSTALL_DIR overrides the destination; the default is ~/.local/bin.
-# NixOS installs the flake instead: nix profile add --no-write-lock-file github:qxphq/axe#default.
 set -eu
 
 repo=qxphq/axe
-base="https://github.com/$repo/releases/latest/download"
 dir=${AXE_INSTALL_DIR:-"${HOME:-}/.local/bin"}
 
 die() {
@@ -31,58 +29,33 @@ if [ -e /etc/NIXOS ]; then
 	exit 0
 fi
 
-os=$(uname -s)
-arch=$(uname -m)
-
-case $os in
-Darwin) os=apple-darwin ;;
-Linux) os=unknown-linux-musl ;;
-*) die "unsupported system: $os (Linux and macOS only)" ;;
-esac
-
-case $arch in
-x86_64 | amd64) arch=x86_64 ;;
-arm64 | aarch64) arch=aarch64 ;;
-*) die "unsupported machine: $arch (x86_64 and aarch64 only)" ;;
-esac
-
-triple=$arch-$os
-tar=axe-$triple.tar.gz
-
-# Each tool named up front: a missing one would otherwise read as a failed
-# download or, worse, a checksum mismatch.
-command -v curl >/dev/null 2>&1 || die "curl is required"
-if command -v sha256sum >/dev/null 2>&1; then
-	sum="sha256sum -c"
-elif command -v shasum >/dev/null 2>&1; then
-	sum="shasum -a 256 -c"
-else
-	die "sha256sum or shasum is required to check the download"
+# Everywhere else axe is built here, from the repository's main branch.
+# Cargo is the one requirement, and it is named before anything is downloaded.
+if ! command -v cargo >/dev/null 2>&1; then
+	die "axe is built from source here and cargo is not on PATH.
+  install a Rust toolchain with rustup (https://rustup.rs):
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  then open a new shell (or source ~/.cargo/env) and run this again"
 fi
+command -v git >/dev/null 2>&1 ||
+	die "git is required to fetch the source; install it and run this again"
 
 tmp=$(mktemp -d) || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP
 
-curl -fsSL -o "$tmp/$tar" "$base/$tar" || die "download failed: $base/$tar"
-curl -fsSL -o "$tmp/$tar.sha256" "$base/$tar.sha256" ||
-	die "download failed: $base/$tar.sha256"
-
-(cd "$tmp" && $sum "$tar.sha256") >/dev/null 2>&1 || die "checksum mismatch for $tar"
-
-tar -xzf "$tmp/$tar" -C "$tmp" axe || die "extract failed: $tar"
+cargo install --git "https://github.com/$repo" --locked --root "$tmp/root" ||
+	die "cargo install failed"
 
 # The binary is the authority on whether it runs here, and it is asked before
 # it replaces anything: a failure leaves an existing install as it was.
-chmod 755 "$tmp/axe"
-version=$("$tmp/axe" --version) ||
-	die "the binary does not run on this system ($(uname -s)/$(uname -m)); build from source with
-  cargo install --git https://github.com/$repo --locked"
+version=$("$tmp/root/bin/axe" --version) ||
+	die "the built binary does not run on this system ($(uname -s)/$(uname -m))"
 
 mkdir -p "$dir" || die "cannot create $dir"
 # Beside the destination and renamed over it: a copy cut short (Ctrl-C, a full
 # disk) must leave the previous binary as it was.
-cp "$tmp/axe" "$dir/.axe.$$" && chmod 755 "$dir/.axe.$$" &&
+cp "$tmp/root/bin/axe" "$dir/.axe.$$" && chmod 755 "$dir/.axe.$$" &&
 	mv -f "$dir/.axe.$$" "$dir/axe" || {
 	rm -f "$dir/.axe.$$"
 	die "cannot install to $dir"

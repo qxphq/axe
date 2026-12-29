@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/qxphq/axe/releases/latest"><img src="https://img.shields.io/github/v/release/qxphq/axe?color=black&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-stable-b7410e.svg?logo=rust&logoColor=white" alt="Rust: stable"></a>
   <a href="#design"><img src="https://img.shields.io/badge/dependencies-7-lightgrey.svg" alt="Dependencies: 7"></a>
@@ -48,24 +47,23 @@ compete in features with your shell, your tools or your OS.
 
 ## Install
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/qxphq/axe/main/install.sh | sh
-```
+Every install builds from source; there are no prebuilt binaries.
 
-Fetches the latest release, checks its sha256, installs to `~/.local/bin`
-(`AXE_INSTALL_DIR` overrides). Static x86_64 and aarch64 Linux, and Apple
-Silicon and Intel macOS.
-
-On NixOS, the flake instead:
+On NixOS — the flake, which wraps what a confined `bash` needs: `sh`, `git`,
+`gzip`, `kill`, `sha256sum`, `rg`, `fd`:
 
 ```sh
 nix profile add --no-write-lock-file github:qxphq/axe#default
 ```
 
-It builds from source and wraps what a confined `bash` needs: `sh`, `git`,
-`gzip`, `kill`, `sha256sum`, `rg`, `fd`.
+Everywhere else — with [stable Rust](https://rustup.rs) and `git`:
 
-From source, with [stable Rust](https://rustup.rs):
+```sh
+curl -fsSL https://raw.githubusercontent.com/qxphq/axe/main/install.sh | sh
+```
+
+It runs `cargo install --git` and installs to `~/.local/bin` (`AXE_INSTALL_DIR`
+overrides); without cargo it says so and stops. Or by hand:
 
 ```sh
 git clone https://github.com/qxphq/axe && cd axe && cargo build --release
@@ -77,7 +75,7 @@ git clone https://github.com/qxphq/axe && cd axe && cargo build --release
 axe              # a session in this directory
 axe --unsafe     # -u: start with write, edit and a full bash
 axe < prompts    # no terminal: one request per line, answers on stdout
-axe upgrade      # the latest release: the nix profile element, or install.sh
+axe upgrade      # rebuild this install: nix profile, or install.sh
 ```
 
 The first start in a terminal asks which providers to add and writes
@@ -92,7 +90,7 @@ the model and its reasoning level, Shift+Tab flips the mode.
 | `--explore` / `--unsafe` | name the starting mode, whatever the config says |
 | `--prompt TEXT` | one request, answer on stdout, then exit |
 | `--no-session` | keep no session file and nothing under the state tree |
-| `axe upgrade` | replace this install with the latest release |
+| `axe upgrade` | rebuild this install: nix profile, or install.sh |
 
 ## Modes
 

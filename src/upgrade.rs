@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-/// Where a binary install gets its script, the one `README.md` names.
+/// Where a source install gets its script, the one `README.md` names.
 const INSTALL_SH: &str = "https://raw.githubusercontent.com/qxphq/axe/main/install.sh";
 
 pub fn run() -> Result<String, String> {
@@ -15,6 +15,13 @@ pub fn run() -> Result<String, String> {
         .map_err(|e| format!("current exe: {e}"))?;
     if exe.starts_with("/nix/store") {
         nix(&exe)
+    } else if exe.starts_with("/usr/") {
+        // The distro's tree: its package owns the binary, and its package
+        // manager is the only upgrade that keeps the database honest.
+        Err(format!(
+            "{} belongs to the system package manager; upgrade it there",
+            exe.display()
+        ))
     } else {
         installer()
     }
@@ -82,9 +89,9 @@ fn owner(doc: &Value, exe: &Path) -> Option<String> {
     })
 }
 
-/// Every other install is the tarball `install.sh` put there, so the same
-/// script, asked again, is the upgrade: it picks this machine, checks the
-/// checksum, and replaces the binary only once the new one runs.
+/// Every other install is the cargo build `install.sh` put in place, so the
+/// same script, asked again, is the upgrade: it rebuilds from the repository
+/// and replaces the binary only once the new one runs.
 fn installer() -> Result<String, String> {
     let out = Command::new("curl")
         .args(["-fsSL", INSTALL_SH])

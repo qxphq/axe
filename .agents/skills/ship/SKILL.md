@@ -15,14 +15,15 @@ do not fix speculatively.
    patch for a fix, refactor, doc or internal change; minor for a new
    user-facing capability; a breaking change bumps minor too, until
    `1.0.0` is declared. That file is the only place the number lives.
-   The build refreshes `Cargo.lock`, so both are staged. Do not tag: a push
-   of a new version to `main` makes CI publish `v<version>` with its binaries.
+   The build refreshes `Cargo.lock`, so both are staged. Do not tag: nothing
+   is published — every install builds from source, so the version is just
+   the number the build and the banner carry.
 2. Refresh the embedded thinking catalog: `python3 catalog.py` (fetches
    models.dev v2 and rewrites `src/catalog.txt`). Stage it only if it changed;
    a network failure stops the ship.
 3. `cargo fmt`, then `cargo clippy --all-targets -- -D warnings`, then
    `cargo test --locked`. That is the local gate; CI also runs a release build,
-   a musl build, the flake job, the interactive harness journeys and coverage —
+   the flake job, the interactive harness journeys and coverage —
    see `.github/workflows/ci.yml`.
 4. If `flake.nix` exists and `nix` is on PATH: `nix flake lock`. It adds a
    missing input node and leaves existing ones alone; never `nix flake

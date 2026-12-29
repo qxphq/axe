@@ -221,14 +221,11 @@ invariants a change must not break.
     harness, CI or doc-only change keeps the version, so it releases nothing.
     No second copy and no generated file — except `src/catalog.txt`, the
     models.dev reasoning snapshot `catalog.py` writes and `catalog.rs` embeds.
-    CI makes the release: a push to `main` whose version has no `v<version>`
-    release yet builds the four targets and publishes those the runner gave,
-    marked latest, with the commits since the previous version as its notes;
-    a target that never got a runner holds nothing back — a rerun of the run
-    uploads its tarball when it comes. A push that keeps the version publishes
-    nothing, so a release never changes once it exists. `install.sh` downloads
-    GitHub's latest release (on NixOS it installs the flake instead). Nobody
-    tags by hand: CI's release makes the tag.
+    There are no prebuilt binaries: every install builds from source.
+    `install.sh` installs the flake on NixOS and elsewhere builds with
+    `cargo install --git` (naming cargo and stopping when the machine has
+    none). `axe upgrade` upgrades the nix profile element of a store binary,
+    refuses one the system package manager owns, and else re-runs `install.sh`.
 
 ## Architecture
 
@@ -359,8 +356,9 @@ invariants a change must not break.
   carries, tool names, the fixed catalogue, `/mcp`, and the restart a mode flip
   needs.
 - `upgrade.rs` — `axe upgrade`: a store binary belongs to a nix profile element
-  and is upgraded through it; every other install is `install.sh`'s tarball,
-  so the script is asked again.
+  and is upgraded through it; a binary under `/usr` is the package manager's;
+  every other install is the source build `install.sh` made, so the script is
+  asked again.
 
 ## Conventions
 

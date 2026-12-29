@@ -18,8 +18,8 @@ axe --explore    # start in explore mode whatever the config says
 axe -u --unsafe  # start with the writing side of explore mode (naming both is an error)
 axe --no-session # keep no session file and nothing under the state tree
 axe --version / --help
-axe upgrade      # replace this install with the latest release: `nix profile
-                 # upgrade` when the binary lives in the store, else install.sh
+axe upgrade      # replace this install: `nix profile upgrade` when the binary
+                 # lives in the store, else install.sh rebuilds from source
 ```
 
 Without a terminal stdout is the model's text and the harness's own lines (tool

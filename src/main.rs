@@ -180,8 +180,8 @@ fn usage() -> String {
   --prompt TEXT  one request on a pipe: stdout is its answer, then axe exits
   --version      print the version and exit
   --help         print this and exit
-  upgrade        replace this install with the latest release (nix profile or
-                 install.sh, whichever owns the binary)
+  upgrade        rebuild and replace this install from source (the nix profile
+                 element, or install.sh, whichever owns the binary)
 
 config: {}
 commands: /help inside a session; the model reads the manual with `about`

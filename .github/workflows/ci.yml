@@ -21,35 +21,9 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
 
-  # Every release target is built on every push: a change that breaks one fails
-  # the push rather than the release.
-  targets:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - run: strip target/${{ matrix.target }}/release/axe
-
-  # NixOS installs the flake, not the tarball, so the flake is evaluated on
-  # every change: a renamed input, a stale cargoLock or a nixpkgs platform
-  # error would otherwise reach the first user who runs install.sh.
+  # NixOS installs the flake and is the one build CI can run itself, so the
+  # flake is evaluated on every change: a renamed input, a stale cargoLock or
+  # a nixpkgs platform error would otherwise reach the first user who installs.
   flake:
     runs-on: ubuntu-latest
     steps:
@@ -63,91 +37,6 @@ jobs:
       # A missing or stale lock is resolved and written by nix: the tree's own
       # lock must be the one that built.
       - run: test -z "$(git status --porcelain flake.lock)"
-
-  # One release per version: a push to main whose Cargo.toml version has no
-  # release yet publishes `v<version>`, marked latest, which is where
-  # install.sh downloads from. A push that keeps the version publishes nothing,
-  # so a release never changes once it exists.
-  version:
-    # The interactive journeys gate it too: a regression in the screen or the
-    # confinement must not reach the binaries install.sh serves. A job that
-    # never got a runner ends `cancelled`, not `failure`, and does not hold
-    # the release: the artifacts it owed are uploaded when a rerun builds them.
-    needs: [test, targets, flake, interactive, coverage]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      new: ${{ steps.version.outputs.new }}
-    steps:
-      - name: Gate
-        env:
-          RESULTS: test=${{ needs.test.result }} targets=${{ needs.targets.result }} flake=${{ needs.flake.result }} interactive=${{ needs.interactive.result }} coverage=${{ needs.coverage.result }}
-        run: |
-          case "$RESULTS" in
-            *failure*) echo "a job failed; no release: $RESULTS" >&2; exit 1 ;;
-          esac
-          echo "no job failed: $RESULTS"
-      - uses: actions/checkout@v4
-      - id: version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          [ -n "$version" ] || { echo "no version in Cargo.toml" >&2; exit 1; }
-          tag="v$version"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "new=false" >> "$GITHUB_OUTPUT"
-            echo "$tag is already released; nothing to publish"
-          else
-            echo "new=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  build:
-    needs: version
-    if: needs.version.outputs.new == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Static musl: a glibc build from these runners needs the runner's
-          # own glibc (2.39), which most servers do not have.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          # Cross-compiled: GitHub retired the Intel macOS runner.
-          - os: macos-latest
-            target: x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      # ring compiles C, and a musl target needs musl's compiler for it.
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - run: strip target/${{ matrix.target }}/release/axe
-      - name: Package
-        run: |
-          tar=axe-${{ matrix.target }}.tar.gz
-          cp target/${{ matrix.target }}/release/axe axe
-          tar -czf "$tar" axe
-          if command -v sha256sum >/dev/null; then
-            sha256sum "$tar" > "$tar.sha256"
-          else
-            shasum -a 256 "$tar" > "$tar.sha256"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: axe-${{ matrix.target }}
-          path: axe-${{ matrix.target }}.tar.gz*
-          if-no-files-found: error
 
   interactive:
     runs-on: ubuntu-latest
