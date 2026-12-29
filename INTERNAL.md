@@ -38,7 +38,7 @@ Ctrl+End`), and Ctrl+End takes the viewport down to the newest row. The
 prompt box answers the mouse the same way: a drag selects and copies what is
 typed there, and a click puts the cursor where it landed. A copy goes to the
 terminal itself as OSC 52 and to the first clipboard tool that takes it
-(tmux, wl-copy, xclip, xsel, pbcopy); inside
+(tmux, wl-copy, xclip, xsel); inside
 tmux the sequence goes out plain and in a DCS passthrough, so it lands
 whether tmux's `set-clipboard` answers it or only the outer terminal would,
 and a selection past 100 KB is cut for the escape while the tools take it
@@ -290,9 +290,9 @@ history stays as it was.
 
 ## Sandbox
 
-`bash` is confined by the kernel: Landlock plus seccomp on Linux, Seatbelt on
-macOS. Normal mode keeps only `no_new_privs` and a scrubbed environment. On a
-target with neither (`not(any(linux, macos))`), no child is ever spawned:
+`bash` is confined by the kernel: Landlock plus seccomp on Linux. Normal mode
+keeps only `no_new_privs` and a scrubbed environment. On a target without
+Landlock (`not(linux)`), no child is ever spawned:
 `bash` and MCP servers are refused in both modes and startup says so. A Linux
 kernel without Landlock, or an architecture with no seccomp filter numbers,
 still spawns children in normal mode; in explore mode it degrades, and startup
@@ -309,8 +309,7 @@ state tree; neither is executable. Left off on purpose: daemons that write
 through another process (`docker`, `systemctl`), setuid (`sudo`, `mount`), and
 mode/timestamp tools (`chmod`, `touch`), whose effect Landlock cannot mediate:
 on Linux seccomp refuses mode, owner and xattr calls itself, in scratch
-included, while timestamp changes are not confined at all; on macOS the write
-rule covers them. The allowlist is imposed on `bash` only: a stdio MCP server
+included, while timestamp changes are not confined at all. The allowlist is imposed on `bash` only: a stdio MCP server
 keeps exec, and has the same write rule and seccomp filter.
 `nix` and `brew` are off too. The list is a convenience guard, not the
 boundary: the kernel contains the side effect, so `npm install` may start and

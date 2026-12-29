@@ -14,7 +14,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-stable-b7410e.svg?logo=rust&logoColor=white" alt="Rust: stable"></a>
   <a href="#design"><img src="https://img.shields.io/badge/dependencies-7-lightgrey.svg" alt="Dependencies: 7"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/platform-Linux_%7C_macOS-333333.svg?logo=linux&logoColor=white" alt="Platforms: Linux and macOS"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-Linux-333333.svg?logo=linux&logoColor=white" alt="Platform: Linux"></a>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@ compete in features with your shell, your tools or your OS.
 - 🧰 **Nine tools** — `read`, `write`, `edit`, `bash`, `bg`, `agent`, `about`,
   `fetch`, `web_search`.
 - 🔒 **Explore mode**, the default: the writing tools are gone, `bash` runs an
-  allowlist and is write-confined by Landlock (Linux) or Seatbelt (macOS).
+  allowlist and is write-confined by Landlock.
 - 📚 **Context** — `AGENTS.md`, skills and MCP, global and project-scoped.
 - 🗂️ **Sessions** — append-only JSONL per directory, searchable, compactive,
   resumable, `0600`.
@@ -122,8 +122,7 @@ cache it.
 The model gets nine tools: `read`, `write`, `edit`, `bash`, `bg`, `agent`,
 `about`, `fetch` and `web_search`, plus MCP servers' own. There is no `glob`,
 `grep` or `list`; `bash` with `rg` and `fd` covers those. Confinement is in the
-kernel, never a leading-word check: Landlock plus seccomp on Linux, Seatbelt on
-macOS.
+kernel, never a leading-word check: Landlock plus seccomp on Linux.
 
 ## Documentation
 

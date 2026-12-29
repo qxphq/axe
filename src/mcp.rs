@@ -600,7 +600,7 @@ fn trust_file(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The digest of a file's bytes, from the host's `sha256sum` — or `shasum -a
-/// 256`, which is the name macOS has. The approval binds the content, so it
+/// 256`, the BSD name for the same. The approval binds the content, so it
 /// must not ride on a hash that can be inverted or collided; `None` when the
 /// host has neither, and the file goes unapproved rather than trusted on a
 /// weaker sum.

@@ -6,8 +6,7 @@
   outputs = { self, nixpkgs }:
     let
       each = f: nixpkgs.lib.genAttrs
-        # nixpkgs 26.11 errors out on x86_64-darwin, so it is not claimed here.
-        [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ]
+        [ "x86_64-linux" "aarch64-linux" ]
         (system: f nixpkgs.legacyPackages.${system});
     in
     {
@@ -49,7 +48,7 @@
           meta = {
             description = "Minimal coding agent harness";
             mainProgram = "axe";
-            platforms = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+            platforms = [ "x86_64-linux" "aarch64-linux" ];
           };
         };
       });

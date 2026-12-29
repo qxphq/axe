@@ -533,8 +533,8 @@ fn fingerprint(path: &Path) -> Result<(u64, Option<SystemTime>), String> {
     Ok((meta.len(), meta.modified().ok()))
 }
 
-/// Compression is the host's: `gzip` is essential on Debian, in every BSD base
-/// and shipped by macOS, so nothing is vendored for it. A machine without it
+/// Compression is the host's: `gzip` is essential on Debian and in every BSD
+/// base, so nothing is vendored for it. A machine without it
 /// keeps bodies plain instead of failing a startup over compression.
 /// A test that needs the host's gzip says so when it skips: a silent return
 /// reports a pass for a path that never ran.
