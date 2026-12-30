@@ -970,6 +970,7 @@ m	chutes	thinkingmachines/Inkling-2-Mini-TEE	126	-	0
 m	chutes	zai-org/GLM-5.3	84	-	0
 m	chutes	zai-org/GLM-5.3-Prime	84	-	0
 m	chutes	zai-org/GLM-5.4	84	-	0
+m	chutes	zai-org/GLM-5.4-TEE	84	-	0
 m	claudinio	deepseek-v4.1-flash	85	-	0
 m	cline-pass	cline-pass/deepseek-v4-flash	85	-	0
 m	cline-pass	cline-pass/deepseek-v4-pro	81	-	0
@@ -1747,6 +1748,7 @@ m	fireworks-ai	accounts/fireworks/models/inkling-2-mini	126	-	0
 m	fireworks-ai	accounts/fireworks/models/inkling-2-small	127	-	0
 m	fireworks-ai	accounts/fireworks/models/kimi-k3	92	-	t
 m	fireworks-ai	accounts/fireworks/models/kimi-k3p1-pro	92	-	t
+m	fireworks-ai	accounts/fireworks/models/kimi-k3p2-flash	85	4	0
 m	fireworks-ai	accounts/fireworks/models/minimax-m3	28	-	0
 m	fireworks-ai	accounts/fireworks/models/minimax-m3p1-flash	124	-	0
 m	fireworks-ai	accounts/fireworks/models/minimax-m4	124	-	0
@@ -2239,7 +2241,7 @@ m	kenari	deepseek-v4-1-flash-1017	85	-	0
 m	kenari	deepseek-v4-1-flash-1214	85	-	0
 m	kenari	deepseek-v4-1-flash-1214-fast	85	-	0
 m	kenari	deepseek-v4-flash-0731	85	-	0
-m	kenari	deepseek-v4-pro	84	-	0
+m	kenari	deepseek-v4-pro-0813	85	-	0
 m	kenari	gemini-4-carbon	28	-	0
 m	kenari	gemini-4-hydrogen	60	-	0
 m	kenari	gemini-4-neon	60	-	0
@@ -4735,6 +4737,7 @@ m	prime	anthropic/claude-sonnet-5.5	124	-	0
 m	prime	deepseek/deepseek-v4-flash	49	-	0
 m	prime	deepseek/deepseek-v4-flash-0731	84	-	0
 m	prime	deepseek/deepseek-v4-pro	49	-	0
+m	prime	deepseek/deepseek-v4.1-flash	116	-	0
 m	prime	deepseek/deepseek-v4.1-flash-1017	85	-	0
 m	prime	deepseek/deepseek-v4.1-flash-1214	85	-	0
 m	prime	google/gemini-3-flash-preview	31	-	0

@@ -1266,6 +1266,25 @@ static NOTES: Mutex<VecDeque<(usize, String)>> = Mutex::new(VecDeque::new());
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// Whether a task still owes the session something: one is running, its exit
+/// note has not been handed over, or the prompt has not read a note yet. A
+/// turn that ends in that state is not the end of the work, so it does not
+/// tell the user it is their move.
+pub(crate) fn busy() -> bool {
+    if !NOTES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+    {
+        return true;
+    }
+    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    tasks.iter_mut().any(|task| {
+        reap(task);
+        task.status.is_none() || !task.notified
+    })
+}
+
 /// Every note waiting, joined, for the prompt to turn into one turn.
 pub(crate) fn take_note() -> Option<String> {
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2448,6 +2467,24 @@ mod tests {
         assert!(rest.contains("two"), "{rest}");
         let all = format!("{out}{rest}");
         assert_eq!(all.matches("one").count(), 1, "{all}");
+    }
+
+    /// A task still running, or a note the prompt has not read, is work in
+    /// flight: a turn ending there is not the user's move.
+    #[test]
+    fn busy_while_a_task_owes_a_report() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        while take_note().is_some() {}
+        end_session();
+        assert!(!busy(), "nothing owes a report at a fresh session");
+        let id = bg_start("sleep 30");
+        assert!(busy(), "a running task is work in flight");
+        end_session();
+        assert!(!busy(), "a boundary ended the task and dropped its note");
+        deliver_note(id as usize, format!("[bg] task {id}: exit 0 (1s)\n"));
+        assert!(busy(), "an unread note is work in flight");
+        take_note();
+        assert!(!busy(), "the prompt read the note");
     }
 
     #[test]

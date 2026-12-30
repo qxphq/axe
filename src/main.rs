@@ -2580,6 +2580,12 @@ impl Session {
         if started.elapsed() < notify.after {
             return;
         }
+        // A task still running, or a note the prompt has not read, means the
+        // model will answer again on its own: that answer is the user's move,
+        // not this one.
+        if crate::tools::busy() {
+            return;
+        }
         let name = self.title().or_else(|| {
             let cwd = std::env::current_dir().ok()?;
             Some(cwd.file_name()?.to_string_lossy().into_owned())

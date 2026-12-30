@@ -133,7 +133,7 @@ each by listing its models; MCP is a second input, `mcp.json` beside it.
 | `system` | text appended to the built-in prompt (uncapped) |
 | `agents` | extra instructions file; `~/` expands, relative to the config |
 | `skills` | extra skill directories or `SKILL.md` files |
-| `notify` | `{"via": "bell" \| "osc9" \| "osc777", "after": seconds}`: ping the terminal when a turn that long ends; nothing is sent without the key |
+| `notify` | `{"via": "bell" \| "osc9" \| "osc777", "after": seconds}`: ping the terminal when a turn that long ends with nothing left in flight (a `bg` task still running or its note unread sends nothing); nothing is sent without the key |
 
 | provider key | meaning |
 | --- | --- |
