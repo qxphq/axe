@@ -18,7 +18,10 @@ invariants a change must not break.
    `--no-session`, `--prompt`, on this session's mode, model and thinking
    level, in a session and process group of its own — always a `bg` task, whose
    output is the child's final text and whose trace is display-only: the call
-   returns the id at once, and `bg wait` or the `[bg]` note brings the answer.
+   returns the id at once, and the `[bg]` note brings the answer — a run reading
+   its lines from a pipe waits for that note at the end of its input (one
+   `--prompt` run does not: it is one request), since it has no prompt for the
+   note to wake.
    The prompt arrives as one message, so no line of it
    is ever parsed as a command. Recursive agents are not allowed: the child
    gets `--subagents false`, which keeps `agent` out of its tool array and
@@ -336,8 +339,8 @@ invariants a change must not break.
   the request and hands to replay.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
   task registry (a task is a child the turn does not wait for — `bg start`, or
-  a `bash` call past its timeout — which `bg wait` blocks for and `bg check`
-  polls; confined when it starts, and killed
+  a `bash` call past its timeout — which `bg check` polls; confined when it
+  starts, and killed
   with the session: at a boundary, `end_session`, and at exit, `cleanup`), `about`,
   `agent` (the binary spawned again, sessionless, always a `bg` task: the
   child's stdout is the task's output, its stderr the trace, its record

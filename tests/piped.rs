@@ -479,17 +479,6 @@ fn working_dir_of(body: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-/// A parent's reply that blocks on a child `agent` task: a child is a `bg`
-/// task, so the answer is read off the task, never off the call that started it.
-fn bg_wait(id: usize) -> String {
-    sse(
-        &format!(
-            "{{\"tool_calls\":[{{\"index\":0,\"id\":\"w{id}\",\"type\":\"function\",\"function\":{{\"name\":\"bg\",\"arguments\":\"{{\\\"action\\\":\\\"wait\\\",\\\"id\\\":{id}}}\"}}}}]}}"
-        ),
-        "\"tool_calls\"",
-    )
-}
-
 /// A provider for a parent session whose model calls `agent`, and a child
 /// session in `sub/` that runs a tool call of its own before answering. Every
 /// chat body it was sent is recorded, so the test can read what the parent's
@@ -528,10 +517,9 @@ fn agent_provider(sub: &Path) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<Strin
                 ),
                 (true, true, _) => sse("{\"content\":\"child answer\"}", "null"),
                 (false, true, true) => sse("{\"content\":\"parent done\"}", "null"),
-                (false, true, false) => sse(
-                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"bg\",\"arguments\":\"{\\\"action\\\":\\\"wait\\\",\\\"id\\\":1}\"}}]}",
-                    "\"tool_calls\"",
-                ),
+                // The task's id came back and the turn ends: the exit note
+                // starts the next one.
+                (false, true, false) => sse("{\"content\":\"started\"}", "null"),
                 (false, false, _) => sse(
                     "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"child-prompt\\\\n/explore off\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
                     "\"tool_calls\"",
@@ -558,12 +546,13 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
-    // The parent reads the child's answer and answers.
+    // The parent reads the child's answer and answers, from the note the
+    // task's exit delivers: a piped run has no prompt to wake.
     assert!(stdout.contains("parent done"), "{stdout:?}");
     // The transcript carries the child's summary row, not its trace; the
-    // answer is the task's output, which the parent read with `bg wait`.
+    // answer is the task's output, which the exit note brought.
     assert!(stderr.contains("⏺  agent (child-prompt"), "{stderr:?}");
-    assert!(stderr.contains("bg wait"), "{stderr:?}");
+    assert!(stderr.contains("◦ [bg] task 1: exit 0"), "{stderr:?}");
     assert!(
         !stderr.contains("about ✓"),
         "the trace is not the transcript: {stderr:?}"
@@ -665,8 +654,8 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
             // Two children, each answering its own prompt; the parent asks for
             // one without a level and one with. A body alone cannot tell the
             // two apart — a parent's history carries the child's prompt — so
-            // the directory does. A child is a `bg` task, so each start is
-            // followed by the `bg wait` that reads its answer.
+            // the directory does. A child is a `bg` task: its start ends the
+            // turn, and the exit note that follows starts the next one.
             let reply = if working_dir_of(&body).as_deref() == Some(sub_marker.as_str()) {
                 let answer = if body.contains("kid-one") {
                     "one"
@@ -677,13 +666,15 @@ fn a_thinking_level_is_handed_to_the_child_and_a_call_can_name_another() {
             } else {
                 parent += 1;
                 match parent {
-                    2 => bg_wait(1),
+                    // The agent call's tool result ends the turn: the task's
+                    // exit note starts the next one.
+                    2 => sse("{\"content\":\"started\"}", "null"),
                     // This child with a level named.
                     3 => sse(
                         "{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-two\\\",\\\"cwd\\\":\\\"sub\\\",\\\"thinking\\\":\\\"high\\\"}\"}}]}",
                         "\"tool_calls\"",
                     ),
-                    4 => bg_wait(2),
+                    4 => sse("{\"content\":\"started\"}", "null"),
                     5 => sse("{\"content\":\"done\"}", "null"),
                     _ => sse(
                         "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid-one\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",
@@ -781,7 +772,7 @@ fn a_model_switch_hands_the_settled_level_to_the_child() {
             } else {
                 parent += 1;
                 match parent {
-                    2 => bg_wait(1),
+                    2 => sse("{\"content\":\"started\"}", "null"),
                     3 => sse("{\"content\":\"done\"}", "null"),
                     _ => sse(
                         "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"kid\\\",\\\"cwd\\\":\\\"sub\\\"}\"}}]}",

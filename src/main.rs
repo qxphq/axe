@@ -987,6 +987,7 @@ impl Session {
         // top of stdout. Any other line may have printed, and closes the
         // question — a command, a `!cmd`, a blank line no one can see.
         let mut opening = true;
+        let mut exited = false;
         while let Some(line) = ui::cooked_line() {
             crate::signals::exit_if_requested();
             self.poll_joining(None);
@@ -996,7 +997,10 @@ impl Session {
             };
             let turning = matches!(&cmd, Cmd::Turn(_));
             match cmd {
-                Cmd::Exit => break,
+                Cmd::Exit => {
+                    exited = true;
+                    break;
+                }
                 Cmd::Continue => {}
                 Cmd::Turn(input) => {
                     let mut sink = if std::mem::take(&mut opening) {
@@ -1016,6 +1020,7 @@ impl Session {
                     if let Err(e) = self.turn(&mut sink, &cancel) {
                         crate::text::warn(&e);
                     }
+                    self.piped_notes(false);
                 }
                 Cmd::Shell(command) => {
                     // The user's own shell, and the same line and glyph the
@@ -1035,9 +1040,37 @@ impl Session {
             }
             self.flush_warnings(None);
         }
+        // `/exit` is the user ending the run: no turn after it.
+        if !exited {
+            self.piped_notes(true);
+        }
         self.finalize_session();
         self.flush_warnings(None);
         Ok(())
+    }
+
+    /// A `[bg]` note is the harness's, not the user's: a task's end, and the
+    /// turn it asks for. Piped has no prompt for it to wake, so the run hands
+    /// it over here — what has arrived after a turn, and with `block` the
+    /// reports still owed when the input is over.
+    fn piped_notes(&mut self, block: bool) {
+        loop {
+            let note = if block {
+                crate::tools::await_note()
+            } else {
+                crate::tools::take_note()
+            };
+            let Some(note) = note else { break };
+            crate::text::err(&format!("◦ {}\n", note.trim_end()));
+            self.auto_compact(&note, &mut Console::Stdout);
+            let cancel = http::Cancel::new();
+            let mut sink = PlainSink::default().with_thoughts(self.state.thoughts);
+            self.record(json!({ "role": "user", "content": note }));
+            if let Err(e) = self.turn(&mut sink, &cancel) {
+                crate::text::warn(&e);
+            }
+            self.flush_warnings(None);
+        }
     }
 
     /// Persist a message and add it to the history. Mode notes stay out: the
