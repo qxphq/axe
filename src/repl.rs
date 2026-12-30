@@ -50,7 +50,7 @@ pub(crate) enum Event {
         error: Option<String>,
         full: Option<Arc<Detail>>,
     },
-    /// A transient label for the status row.
+    /// A transient label for the pending row: what the harness is doing.
     Status(String),
     /// The round is not a whole answer: a provider cut or a stream that died.
     /// The harness's own line, under the text it is about.

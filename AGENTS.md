@@ -130,18 +130,23 @@ invariants a change must not break.
     session's history — it is given back on exit — and nothing is written
     above the frame.
     The frame is the live region at the bottom: a blank row, the candidate
-    list or a chooser's header and entries, a blank row, the queued lines and
-    the row that hints at `↑`, a blank row, the wrapped prompt, a blank row,
-    status, a blank row. That blank row over the prompt carries the unseen
-    count while the viewport is scrolled back; nothing else draws there. It is
+    list or a chooser's header and entries, the pending row — a braille
+    spinner and what the harness is doing, in magenta — a blank row, the
+    queued lines and the row that hints at `↑`, a blank row, the wrapped
+    prompt, a blank row, the session's name on the left of the status row and
+    the info pieces on the right, a blank row. The pending row sits above the
+    queue, one blank row off it, and its spinner turns on the clock: a changed
+    glyph marks the screen dirty, so an idle turn still animates. That blank
+    row over the prompt carries the unseen count while the viewport is
+    scrolled back; nothing else draws there. It is
     as tall as what it shows and no taller —
     `ui::Frame::layout` takes the rows the prompt wrapped to (as many as the
     terminal can spare, and no more), the queued lines and the candidates —
-    and it gives up the list and the queue first, drops the status to keep the
-    box's rows (the blank row above the status is part of the frame, never
-    spent on the prompt), crops the box only while a text row still fits
-    inside its borders, and draws the prompt as one plain row where even the
-    box cannot stand. One row above the frame is the transcript's from three
+    and it gives up the list first, then the pending row, then the queue,
+    drops the status to keep the box's rows (the blank row above the status is
+    part of the frame, never spent on the prompt), crops the box only while a
+    text row still fits inside its borders, and draws the prompt as one plain
+    row where even the box cannot stand. One row above the frame is the transcript's from three
     rows up. Its first row is blank whatever it draws — except the unseen
     count, which takes it when there is no list or queue to sit above the
     prompt — so nothing in the frame touches the transcript. A chooser is the one part the

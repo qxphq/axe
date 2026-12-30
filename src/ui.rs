@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use ratatui::backend::CrosstermBackend;
 #[cfg(test)]
@@ -60,6 +61,11 @@ const MARK: &str = "█";
 const DIM: Style = Paint::Dim.style();
 /// Under the queued lines: the key that takes them back, and nothing else.
 const RECALL_HINT: &str = "↑ to edit";
+/// The pending row's spinner: braille cells, one step of the turn each.
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+/// How long one spinner glyph stays: the row turns at the idle loop's pace,
+/// not at the paint's.
+const SPIN_MS: u128 = 100;
 /// The most candidates the frame lists at once. The list is a window: past
 /// this, the edge row carries an arrow saying which way it goes.
 const MAX_HINTS: usize = 15;
@@ -68,6 +74,10 @@ const ERROR_STYLE: Style = Paint::Red.style();
 /// that cannot write, a window that is nearly full. Also explore mode's box,
 /// which says the tool set is read-only.
 const CAUTION: Style = Paint::Yellow.style();
+/// The pending row: what the harness is doing, while it is doing it, on its own
+/// row above the queued lines, in magenta — the level's hue, on a row of its
+/// own.
+const PENDING_STYLE: Style = Paint::Magenta.style();
 /// Mouse reporting: press, release, drag and the wheel (`1000`, `1002`) in SGR
 /// (`1006`), so a drag over the transcript is axe's to read and the wheel is
 /// axe's to answer. Motion with no button down (`1003`) is not asked for: it
@@ -101,8 +111,6 @@ pub fn info_text(parts: &[(Info, String)]) -> String {
 /// user chose decides what it actually is.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Info {
-    /// The session's name. Prose, so it keeps the terminal's default color.
-    Title,
     /// The directory the session runs in: dim, the color of what is only there
     /// to be read.
     Dir,
@@ -125,7 +133,6 @@ pub enum Info {
 impl Info {
     fn style(self) -> Style {
         match self {
-            Info::Title => Paint::Plain.style(),
             Info::Dir => DIM,
             Info::Selection => PROMPT_STYLE,
             Info::Level => Paint::Magenta.style(),
@@ -245,20 +252,25 @@ enum FrameShape {
 struct Frame {
     /// Candidates, or a chooser's header and its entries. Blank when unused.
     list: Rect,
+    /// The pending row: the spinner and what the harness is doing, above the
+    /// queued lines and a blank row apart from them. Blank while nothing is
+    /// pending; none at all on a terminal too short to spare it.
+    pending: Rect,
     /// The lines waiting for the turn boundary: a blank row, a row each, and
     /// the row that says Up takes them back. None at all while nothing waits.
     queued: Rect,
     /// The prompt. It grows with what was typed: one row per line, as many as
     /// the terminal can show, and only what no longer fits scrolls inside it.
     prompt: Rect,
-    /// What the turn is doing on the left, what the session points at on the
-    /// right, or the one question that outranks both.
+    /// The session's name on the left, what it points at on the right, or the
+    /// one question that outranks both.
     status: Rect,
 }
 
 /// The rows the frame asks for above its own: the prompt's wrapped rows, the
-/// queued lines with their hint, and the candidates. Clamped by
-/// `Frame::layout`, which decides how many of them the terminal can spare.
+/// queued lines with their hint, the candidates, and whether the harness has
+/// something pending to say. Clamped by `Frame::layout`, which decides how many
+/// of them the terminal can spare.
 #[derive(Clone, Copy, Default)]
 struct Shown {
     prompt: u16,
@@ -266,6 +278,8 @@ struct Shown {
     /// above them and the hint row below are the layout's.
     queued: u16,
     hints: u16,
+    /// Whether there is a status to show on the pending row.
+    pending: bool,
 }
 
 impl Frame {
@@ -288,20 +302,33 @@ impl Frame {
         // A blank row, the box, a blank row, the status and its blank row.
         let base = prompt_rows.saturating_add(4);
         if budget >= base {
-            // What the box and the frame's own rows leave goes to the queue
-            // and then the list; the row above either is the same rule as
-            // the blank row above the prompt.
+            // What the box and the frame's own rows leave goes to the pending
+            // row first, then the queue, then the list; the row above either
+            // is the same rule as the blank row above the prompt.
             let mut extra = budget - base;
             let mut lead = 0u16;
+            let mut pending_rows = 0u16;
             let mut queued_rows = 0u16;
+            // The queue first: a line waiting for the boundary is nowhere else
+            // on screen, so the pending row gives way to it, not the reverse.
             if shown.queued > 0 && extra >= 1 {
                 let wanted = shown.queued.saturating_add(2);
-                let rows = wanted.min(extra - 1);
-                if rows >= 3 {
-                    lead = 1;
-                    queued_rows = rows;
-                    extra -= 1 + rows;
+                if extra > 1 {
+                    let rows = wanted.min(extra - 1);
+                    if rows >= 3 {
+                        lead = 1;
+                        queued_rows = rows;
+                        extra -= 1 + rows;
+                    }
                 }
+            }
+            // The pending row costs its one row, and the frame's blank first
+            // row when the queue has not claimed it already.
+            let pending_cost = 1 + u16::from(lead == 0);
+            if shown.pending && extra >= pending_cost {
+                lead = 1;
+                pending_rows = 1;
+                extra -= pending_cost;
             }
             let mut list_rows = 0u16;
             let (wanted, least) = match mode {
@@ -315,15 +342,20 @@ impl Frame {
                 lead = 1;
                 list_rows = rows;
             }
-            let rows = lead + list_rows + queued_rows + base;
+            let rows = lead + list_rows + pending_rows + queued_rows + base;
             let area = Rect::new(0, 0, 0, rows);
             let list = Rect {
                 y: lead,
                 height: list_rows,
                 ..area
             };
-            let queued = Rect {
+            let pending = Rect {
                 y: lead + list_rows,
+                height: pending_rows,
+                ..area
+            };
+            let queued = Rect {
+                y: lead + list_rows + pending_rows,
                 height: queued_rows,
                 ..area
             };
@@ -334,9 +366,10 @@ impl Frame {
             };
             return Frame {
                 list,
+                pending,
                 queued,
                 prompt: Rect {
-                    y: lead + list_rows + queued_rows + 1,
+                    y: lead + list_rows + pending_rows + queued_rows + 1,
                     height: prompt_rows,
                     ..area
                 },
@@ -356,6 +389,7 @@ impl Frame {
             let area = Rect::new(0, 0, 0, rows);
             return Frame {
                 list: bare,
+                pending: bare,
                 queued: bare,
                 prompt: Rect {
                     y: 1,
@@ -383,6 +417,7 @@ impl Frame {
             };
             return Frame {
                 list: bare,
+                pending: bare,
                 queued: bare,
                 prompt: Rect {
                     y: 1,
@@ -401,6 +436,11 @@ impl Frame {
         let area = Rect::new(0, 0, 0, rows);
         Frame {
             list: Rect {
+                y: 0,
+                height: 0,
+                ..area
+            },
+            pending: Rect {
                 y: 0,
                 height: 0,
                 ..area
@@ -431,6 +471,7 @@ impl Frame {
         };
         Frame {
             list: shift(self.list),
+            pending: shift(self.pending),
             queued: shift(self.queued),
             prompt: shift(self.prompt),
             status: shift(self.status),
@@ -550,7 +591,10 @@ pub struct Screen {
     term: Term,
     /// The line being typed, its cursor and the last killed text.
     ed: Buffer,
-    /// Left half of the row under the prompt: thinking, or what is running.
+    /// The session's name, on the left of the row under the prompt.
+    name: String,
+    /// The pending row: what the turn is doing, or what an operation is
+    /// waiting on. Empty when the harness is idle.
     status: String,
     /// A question the user must answer, on the row under the prompt with the
     /// info row cleared: the status is metadata and can be cut, this cannot.
@@ -624,6 +668,13 @@ pub struct Screen {
     /// The text the last drag copied, for Alt+Q to quote without asking the
     /// host for a selection it does not have.
     copied: Option<String>,
+    /// The pending row's spinner step, and when the screen was made: the step
+    /// follows the clock, not the paint rate.
+    spin: usize,
+    spin_epoch: Instant,
+    /// Whether the last frame drew the pending row: a row the layout dropped
+    /// has no glyph to turn, and spinning it would paint for nothing.
+    spin_shown: bool,
 }
 
 /// One row of the transcript as a block wrote it, before the width that wraps
@@ -766,6 +817,7 @@ impl Screen {
         Screen {
             term,
             ed: Buffer::default(),
+            name: String::new(),
             status: String::new(),
             alert: None,
             queued: Vec::new(),
@@ -793,6 +845,9 @@ impl Screen {
             drag: None,
             pdrag: None,
             copied: None,
+            spin: 0,
+            spin_epoch: Instant::now(),
+            spin_shown: false,
         }
     }
 
@@ -851,6 +906,13 @@ impl Screen {
 
     pub fn set_status(&mut self, text: &str) {
         self.status = text.to_string();
+        self.dirty = true;
+    }
+
+    /// The session's name, on the left of the row under the prompt: the
+    /// bottom-left corner is the name's alone.
+    pub fn set_name(&mut self, name: &str) {
+        self.name = name.to_string();
         self.dirty = true;
     }
 
@@ -1292,6 +1354,7 @@ impl Screen {
             prompt: u16::try_from(prompt).unwrap_or(u16::MAX),
             queued: u16::try_from(self.queued.len()).unwrap_or(u16::MAX),
             hints: u16::try_from(hints).unwrap_or(u16::MAX),
+            pending: !self.status.is_empty(),
         }
     }
 
@@ -1577,6 +1640,7 @@ impl Screen {
         self.drop_selection();
         self.copied = None;
         self.menu = None;
+        self.name.clear();
         self.status.clear();
         self.alert = None;
         self.queued.clear();
@@ -1604,6 +1668,7 @@ impl Screen {
             self.mode(),
             self.shown_with(total_rows, candidates.0.len()),
         );
+        self.spin_shown = layout.pending.height > 0;
         let top = height.saturating_sub(layout.height());
         let layout = layout.at(top);
         // The transcript's viewport is everything above the frame.
@@ -1720,25 +1785,30 @@ impl Screen {
             })
             .collect();
         let queued = self.queued.clone();
-        // Not at the tail: the status says so, and how far back the viewport
-        // is. It rides the status row, which is the only row the frame always
-        // has, and is part of what the status asks for.
-        let (left, (status_cols, info_cols)) = match self.view {
-            0 => (
-                self.status.clone(),
-                shared_row(&self.status, &self.info, cols),
-            ),
+        // The pending row, rendered apart from the status row: it carries the
+        // spinner while the harness has something in flight.
+        let pending = (layout.pending.height > 0).then(|| {
+            clip(
+                &format!("{} {}", SPINNER[self.spin % SPINNER.len()], self.status),
+                cols,
+            )
+        });
+        // Not at the tail: the row says so, and how far back the viewport is.
+        // It rides the status row, which is the only row the frame always
+        // has, beside the session's name.
+        let (left, (name_cols, info_cols)) = match self.view {
+            0 => (self.name.clone(), shared_row(&self.name, &self.info, cols)),
             back => {
-                let text = match self.status.as_str() {
+                let text = match self.name.as_str() {
                     "" => format!("↑ {back}"),
-                    doing => format!("↑ {back} · {doing}"),
+                    name => format!("↑ {back} · {name}"),
                 };
-                let (status_cols, info_cols) = shared_row(&text, &self.info, cols);
-                (text, (status_cols, info_cols))
+                let (name_cols, info_cols) = shared_row(&text, &self.info, cols);
+                (text, (name_cols, info_cols))
             }
         };
         let info = info_line(&self.info, info_cols);
-        let status = clip(&left, status_cols);
+        let name = clip(&left, name_cols);
         let alert = self.search_label().or_else(|| self.alert.clone());
         // The row above the box: what arrived while the viewport was held back
         // from the tail, and the key that takes the viewport down to it.
@@ -1855,6 +1925,14 @@ impl Screen {
                     );
                 }
             }
+            // The pending row: the harness's activity, spun and colored as
+            // its own, one blank row above the queued lines.
+            if let Some(text) = pending {
+                frame.render_widget(
+                    Paragraph::new(Line::styled(text, PENDING_STYLE)),
+                    line(layout.pending.y),
+                );
+            }
             // One row per waiting line, oldest first, under the blank row that
             // keeps the stack off the transcript; the hint under them says what
             // takes them back.
@@ -1885,7 +1963,7 @@ impl Screen {
                 Some(_) => {}
                 None if layout.status.height > 0 => {
                     frame.render_widget(
-                        Paragraph::new(Line::styled(status.clone(), DIM)),
+                        Paragraph::new(Line::raw(name.clone())),
                         line(layout.status.y),
                     );
                     frame.render_widget(
@@ -1924,6 +2002,9 @@ impl Screen {
     /// Paint only when something changed. This is what the loops call: a setter
     /// marks the screen dirty, so no caller has to remember a draw.
     pub fn repaint(&mut self) {
+        if self.spin_step() {
+            self.dirty = true;
+        }
         if self.dirty {
             self.term.sync(true);
             let _ = self.draw();
@@ -1932,6 +2013,21 @@ impl Screen {
         if let Some(bytes) = self.notice.take() {
             self.term.emit(&bytes);
         }
+    }
+
+    /// Advance the pending row's spinner off the clock while there is a status
+    /// to spin. A changed glyph is a change to paint; a streaming turn paints
+    /// many frames a second and must not spin it faster than the clock does.
+    fn spin_step(&mut self) -> bool {
+        if self.status.is_empty() || !self.spin_shown {
+            return false;
+        }
+        let step = (self.spin_epoch.elapsed().as_millis() / SPIN_MS) as usize % SPINNER.len();
+        if step == self.spin {
+            return false;
+        }
+        self.spin = step;
+        true
     }
 
     /// Queue an escape for the next repaint: a notification, or the
@@ -3794,7 +3890,7 @@ mod tests {
 
     #[test]
     fn live_region_renders_prompt_status_info_and_queue() {
-        let mut screen = Screen::test_screen(40, 12);
+        let mut screen = Screen::test_screen(40, 14);
         screen.ed.buf = "hi".into();
         screen.ed.cursor = 2;
         screen.set_status("Thinking…");
@@ -3838,6 +3934,102 @@ mod tests {
             .map(|x| screen.test_buffer()[(x, row + 1)].symbol().to_string())
             .collect();
         assert!(label.contains("Queued: later"), "{label:?}");
+    }
+
+    #[test]
+    fn the_pending_row_sits_above_the_queue_a_blank_row_apart() {
+        let mut screen = Screen::test_screen(40, 14);
+        screen.set_status("▸ Responding");
+        screen.set_queued(&["one".to_string()]);
+        screen.draw().unwrap();
+        let frame = screen.frame();
+        assert_eq!(frame.pending.height, 1);
+        let row = |screen: &Screen, y: u16| -> String {
+            (0..40)
+                .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+                .collect()
+        };
+        // The frame's first row is the blank that keeps it off the transcript.
+        assert_eq!(row(&screen, frame.pending.y - 1).trim(), "");
+        let pending = row(&screen, frame.pending.y);
+        let glyph = pending.trim_start().chars().next().unwrap();
+        assert!(SPINNER.contains(&glyph), "{pending:?}");
+        assert!(pending.contains("Responding"), "{pending:?}");
+        // One blank row, then the queued line.
+        assert_eq!(row(&screen, frame.pending.y + 1).trim(), "");
+        assert!(row(&screen, frame.pending.y + 2).contains("Queued: one"));
+    }
+
+    #[test]
+    fn the_queue_beats_the_pending_row_for_the_last_rows() {
+        // Twelve rows while a turn runs: the pending row gives way so the
+        // line the user just queued stays on screen.
+        let mut screen = Screen::test_screen(40, 12);
+        screen.set_status("▸ Responding");
+        screen.set_queued(&["hello".to_string()]);
+        screen.draw().unwrap();
+        let frame = screen.frame();
+        assert_eq!(frame.pending.height, 0, "{:?}", frame.pending);
+        assert_eq!(frame.queued.height, 3);
+        let row = |screen: &Screen, y: u16| -> String {
+            (0..40)
+                .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+                .collect()
+        };
+        assert!(row(&screen, frame.queued.y + 1).contains("Queued: hello"));
+        assert!(row(&screen, frame.queued.y + 2).contains("↑ to edit"));
+    }
+
+    #[test]
+    fn a_pending_row_the_layout_dropped_does_not_spin() {
+        // Eight rows: no room for the pending row, so the status still paints
+        // nowhere and the clock must not mark the screen dirty for it.
+        let mut screen = Screen::test_screen(40, 8);
+        screen.set_status("Thinking…");
+        screen.set_name("t");
+        screen.draw().unwrap();
+        assert_eq!(screen.frame().pending.height, 0);
+        screen.repaint();
+        assert!(!screen.is_dirty());
+        screen.spin_epoch = Instant::now() - std::time::Duration::from_millis(150);
+        screen.repaint();
+        assert!(!screen.is_dirty(), "a hidden spinner painted");
+        // The status row still carries the name.
+        let frame = screen.frame();
+        let text: String = (0..40)
+            .map(|x| {
+                screen.test_buffer()[(x, frame.status.y)]
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        assert!(text.trim().starts_with('t'), "{text:?}");
+    }
+
+    #[test]
+    fn the_spinner_turns_on_the_clock_not_on_the_paint() {
+        let mut screen = Screen::test_screen(40, 14);
+        screen.set_status("Thinking…");
+        screen.draw().unwrap();
+        let glyph = |screen: &mut Screen| {
+            let frame = screen.frame();
+            screen.test_buffer()[(1, frame.pending.y)]
+                .symbol()
+                .to_string()
+        };
+        screen.repaint();
+        let first = glyph(&mut screen);
+        // The same instant is the same frame: no repaint.
+        screen.repaint();
+        assert!(!screen.is_dirty());
+        assert_eq!(glyph(&mut screen), first);
+        // A hundred milliseconds on, the glyph has turned and the screen is
+        // marked to paint it.
+        screen.spin_epoch = Instant::now() - std::time::Duration::from_millis(150);
+        screen.repaint();
+        let turned = glyph(&mut screen);
+        assert_ne!(turned, first);
+        assert_eq!(turned, SPINNER[1].to_string());
     }
 
     #[test]
@@ -3911,36 +4103,50 @@ mod tests {
     }
 
     #[test]
-    fn a_long_info_does_not_squeeze_out_the_status() {
-        let mut screen = Screen::test_screen(40, 10);
-        screen.set_status("Responding…");
+    fn a_long_info_does_not_cut_the_pending_row() {
+        let mut screen = Screen::test_screen(40, 12);
+        screen.set_status("Responding after a long wait");
+        screen.set_name("a long session title");
         screen.set_info([
-            (Info::Title, "a long session title".to_string()),
             (Info::Selection, "mock/mock-1".to_string()),
             (Info::Level, "default".to_string()),
             (Info::Fill(Some(13)), "1125/8192 (13%)".to_string()),
         ]);
         screen.draw().unwrap();
-        let text: String = screen
-            .test_buffer()
-            .content
-            .chunks(40)
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("Responding…"), "{text}");
-        // The info keeps its half, clipped, rather than taking the row.
-        assert!(text.contains("a long session tit"), "{text}");
+        let frame = screen.frame();
+        let row = |screen: &Screen, y: u16| -> String {
+            (0..40)
+                .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+                .collect()
+        };
+        // The pending row has the whole width, whatever the info asks for:
+        // only the screen edge clips the harness's own activity.
+        let pending = row(&screen, frame.pending.y);
+        assert!(
+            pending.contains("Responding after a long wait"),
+            "{pending:?}"
+        );
+        let glyph = pending.trim_start().chars().next().unwrap();
+        assert!(SPINNER.contains(&glyph), "{pending:?}");
+        assert_eq!(
+            screen.test_buffer()[(1, frame.pending.y)].fg,
+            Color::Magenta,
+            "{pending:?}"
+        );
+        // The name and the info share the row under the prompt, each half.
+        let status = row(&screen, frame.status.y);
+        assert!(status.contains("a long session tit"), "{status:?}");
+        assert!(status.contains("mock/mock-1"), "{status:?}");
     }
 
     #[test]
     fn a_row_with_room_does_not_cut_the_info() {
-        // The info takes what the status leaves: only the row itself bounds it,
+        // The info takes what the name leaves: only the row itself bounds it,
         // so a window wide enough for both shows every piece whole.
         let mut screen = Screen::test_screen(120, 10);
+        screen.set_name("a long session title");
         screen.set_status("Thinking…");
         screen.set_info([
-            (Info::Title, "a long session title".to_string()),
             (Info::Selection, "mock/mock-1".to_string()),
             (Info::Level, "default".to_string()),
             (Info::Fill(Some(3)), "34k/1.0M (3%)".to_string()),
@@ -3954,14 +4160,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("Thinking…"), "{text}");
+        assert!(text.contains("a long session title"), "{text}");
         assert!(text.contains("34k/1.0M (3%)"), "{text}");
     }
 
     #[test]
     fn every_info_piece_carries_its_own_color() {
         let mut screen = Screen::test_screen(100, 12);
+        screen.set_name("zz");
         screen.set_info([
-            (Info::Title, "t".to_string()),
             (Info::Dir, "w".to_string()),
             (Info::Selection, "p/m".to_string()),
             (Info::Level, "high".to_string()),
@@ -3988,7 +4195,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{first} is not on the row: {cells:?}"))
         };
         let color = |first: &str| find(first).1;
-        assert_eq!(color("t"), Color::Reset);
+        assert_eq!(color("z"), Color::Reset);
         assert_eq!(color("w"), Color::Reset);
         assert!(find("w").2.contains(Modifier::DIM));
         assert_eq!(color("p"), Color::Cyan);
@@ -4169,9 +4376,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("press ESC again to interrupt"), "{text}");
-        // The question is whole, so the metadata it outranks is not drawn.
+        // The question is whole, so the metadata it outranks is not drawn;
+        // the pending row is above it with its own status.
         assert!(!text.contains("p/m · default"), "{text}");
-        assert!(!text.contains("Thinking…"), "{text}");
+        assert!(text.contains("Thinking…"), "{text}");
     }
 
     fn press(screen: &mut Screen, code: KeyCode, modifiers: KeyModifiers) -> Action {

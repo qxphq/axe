@@ -48,11 +48,14 @@ whole. The terminal's own scrollback is not the session's history.
 ## REPL
 
 The live region at the bottom of the screen is the frame: a blank first row, the
-candidate list or a chooser's header and entries, a blank row, the queued lines
-with the row that hints at `↑`, a blank row, the wrapped prompt in its box (a
-row of it above the text and below; a terminal too short for that draws the
-typed row plain), a blank row, the status and info row, and a blank row. It is
-as tall as what it shows and no taller, giving up the list and queue first. The
+candidate list or a chooser's header and entries, the pending row (a braille
+spinner and what the harness is doing, colored on its own, above the queue and a
+blank row off it), the queued lines with the row that hints at `↑`, a blank row,
+the wrapped prompt in its box (a row of it above the text and below; a terminal
+too short for that draws the typed row plain), a blank row, the status row (the
+session's name on the left, the info pieces on the right), and a blank row. It
+is as tall as what it shows and no taller, giving up the list, then the pending
+row, then the queue. The
 transcript above it is axe's own and is never the terminal's scrollback: a
 chooser closed without resuming joins it, and `/new` clears it. Keys, the
 chooser and completion are listed under `/help`.

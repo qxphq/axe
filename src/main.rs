@@ -816,7 +816,7 @@ impl Session {
             let menu = Rc::clone(&menu);
             move |line, cursor| slash::complete(line, cursor, &menu.borrow())
         });
-        screen.set_info(self.info());
+        self.show_row(&mut screen);
         screen.set_history(state::read_history(&self.state.cwd));
         screen.set_completer(complete::paths);
         let (tx, rx) = mpsc::channel();
@@ -1442,7 +1442,7 @@ impl Session {
             }
             screen.output(&format!("◦ Resumed: {title}\n"));
             self.replay(screen, &body.subagents);
-            screen.set_info(self.info());
+            self.show_row(screen);
         } else {
             for warning in warnings {
                 crate::text::warn(&warning);
@@ -1570,7 +1570,7 @@ impl Session {
         self.set_session_header();
         if let Some(screen) = screen {
             screen.reset();
-            screen.set_info(self.info());
+            self.show_row(screen);
         }
     }
 
@@ -1643,7 +1643,7 @@ impl Session {
                 // The title is part of the selection row: marking it is
                 // enough, the idle tick repaints.
                 if let Some(screen) = screen.as_deref_mut() {
-                    screen.set_info(self.info());
+                    self.show_row(screen);
                 }
                 self.flush_warnings(screen);
                 true
@@ -1800,18 +1800,23 @@ impl Session {
 
     /// The live region's last row: what this session is pointed at, how much of
     /// the window it has filled, and the mode when that changes the tool set.
-    /// One piece per thing, so the screen can color each on its own.
+    /// One piece per thing, so the screen can color each on its own. The
+    /// session's name is not one of them: it owns the bottom-left corner.
     fn info(&self) -> Vec<(ui::Info, String)> {
         self.info_in(self.mode)
+    }
+
+    /// Put the session's name and info pieces on the live row: the name is the
+    /// status row's left half, the pieces fill its right.
+    fn show_row(&self, screen: &mut ui::Screen) {
+        screen.set_name(self.title().as_deref().unwrap_or(""));
+        screen.set_info(self.info());
     }
 
     /// The row as it reads in `mode`: a switch pressed while work runs shows
     /// at once, before the session takes it.
     fn info_in(&self, mode: tools::Mode) -> Vec<(ui::Info, String)> {
         let mut parts = Vec::new();
-        if let Some(title) = self.title() {
-            parts.push((ui::Info::Title, title));
-        }
         // Where it runs, then what it talks to: the directory is the session's
         // own setting and sits left of the model it names. A session with no
         // working directory has nothing to say here.
@@ -1847,10 +1852,9 @@ impl Session {
         )
     }
 
-    /// The name on the selection row: the generated title, or, until the model
-    /// has named the session, the first request — what `finalize` would write at
-    /// the end. It rides in the right group, left of the model, so the transient
-    /// status keeps its own left half.
+    /// The session's name, on the bottom left of the live row: the generated
+    /// title, or, until the model has named the session, the first request —
+    /// what `finalize` would write at the end.
     fn title(&self) -> Option<String> {
         if let Some(meta) = self.store.as_ref().and_then(|store| store.meta.as_ref()) {
             let title = meta.title.trim();
@@ -2130,7 +2134,7 @@ impl Session {
             "role": "user",
             "content": format!("$ {command}\n{result}"),
         }));
-        screen.set_info(self.info());
+        self.show_row(screen);
         screen.repaint();
         // A Shift+Tab typed while the command ran showed at once; the mode is
         // the session's, so it is taken once the command is over.
@@ -2294,7 +2298,7 @@ impl Session {
                 // again, and the estimate stands in until then.
                 self.forget_count();
                 if let Some(screen) = console.screen() {
-                    screen.set_info(self.info());
+                    self.show_row(screen);
                 }
                 let kept = match kept {
                     0 => String::new(),
@@ -2365,7 +2369,7 @@ impl Session {
         self.record(json!({ "role": "user", "content": input }));
         // The first request is the session's name until the model gives it one:
         // show it now, not once the turn is over.
-        screen.set_info(self.info());
+        self.show_row(screen);
 
         let cancel = http::Cancel::new();
         // A line typed while this turn runs, handed to the turn's own thread so
@@ -2451,6 +2455,9 @@ impl Session {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 let Some(first) = first else {
+                    // Nothing arrived: the clock still turns the pending row's
+                    // spinner, and repaint paints only when it changed.
+                    screen.repaint();
                     continue;
                 };
                 let mut done = false;
@@ -2490,7 +2497,7 @@ impl Session {
         }
         self.ended |= held.ended;
         self.count(used);
-        screen.set_info(self.info());
+        self.show_row(screen);
 
         // Lines the turn read are submitted lines: the prompt was never the
         // one to commit them, so Up and the next session learn them here.
@@ -2887,7 +2894,7 @@ impl TurnState {
                 let tail = std::mem::take(&mut self.thought);
                 screen.thought(&tail);
                 // The command that was running is in the transcript now; the
-                // status row goes back to being empty.
+                // pending row goes back to being empty.
                 screen.set_status("");
                 screen.insert_opens(
                     rows.iter().map(|row| line_of(row)).collect(),
@@ -2899,7 +2906,7 @@ impl TurnState {
                 }
             }
             // Reasoning, dim: it precedes the answer and is not the answer, and
-            // it must not disturb the status row.
+            // it must not disturb the pending row.
             Event::Thought(text) => self.reasoned(&text, screen),
             Event::Status(text) => {
                 if screen.status() != text {
@@ -2907,7 +2914,7 @@ impl TurnState {
                 }
             }
             // The round is not a whole answer: the line says what cut it, and
-            // the status row belongs to the next round.
+            // the pending row belongs to the next round.
             Event::Cut(why) => {
                 screen.set_status("");
                 screen.error(&format!("axe: {why}\n"));
@@ -3978,7 +3985,7 @@ mod tests {
     }
 
     /// A script is one row: its first line, the mark on it, and a click opens
-    /// the whole command; the status row keeps one line too.
+    /// the whole command; the pending row keeps one line too.
     #[test]
     fn a_multi_line_command_collapses_to_one_row() {
         let script = "cd \"$TMPDIR\"\ncat > a.py <<'EOF'\n\tprint(1)\nEOF\npython3 a.py";
@@ -4204,7 +4211,7 @@ mod tests {
     }
 
     #[test]
-    fn session_info_carries_the_title_left_of_the_model() {
+    fn the_session_name_is_the_title_or_the_first_request() {
         let meta = sessions::Meta::new("abc");
         let mut session = Session {
             mode: tools::Mode::Normal,
@@ -4215,7 +4222,9 @@ mod tests {
             },
             ..bare_session()
         };
-        // Untitled and empty history: the row starts with the model.
+        // Untitled and empty history: no name, and the info row starts with
+        // the model — the name has a corner of its own.
+        assert_eq!(session.title(), None);
         assert!(
             info_text(&session).starts_with("p/m"),
             "{}",
@@ -4231,21 +4240,13 @@ mod tests {
                 json!({ "role": "user", "content": "why is the row blank" }),
             ],
         );
-        assert!(
-            info_text(&session).starts_with("why is the row blank  ·  p/m"),
-            "{}",
-            info_text(&session)
-        );
+        assert_eq!(session.title().as_deref(), Some("why is the row blank"));
         // A generated title wins over the prompt.
         session.store.as_mut().unwrap().meta.as_mut().unwrap().title = "Fix the status row".into();
-        assert!(info_text(&session).starts_with("Fix the status row  ·  p/m"));
+        assert_eq!(session.title().as_deref(), Some("Fix the status row"));
         // A title of spaces is no title: the prompt is back.
         session.store.as_mut().unwrap().meta.as_mut().unwrap().title = "  ".into();
-        assert!(
-            info_text(&session).starts_with("why is the row blank"),
-            "{}",
-            info_text(&session)
-        );
+        assert_eq!(session.title().as_deref(), Some("why is the row blank"));
     }
 
     #[test]
@@ -4326,7 +4327,7 @@ mod tests {
         assert_eq!(session.messages.conversation()[1]["role"], "assistant");
         assert_eq!(session.messages.conversation()[1]["content"], "hello\n");
         assert_eq!(session.used, Some(4), "the round counted its tokens");
-        assert!(screen.status().is_empty(), "the status row is cleared");
+        assert!(screen.status().is_empty(), "the pending row is cleared");
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("hello")), "{rows:?}");
     }
