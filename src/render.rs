@@ -103,17 +103,30 @@ fn shell_head(text: String, explore: Option<bool>) -> (Row, Paint) {
 
 // A shell command, the user's (`!cmd`) or the model's, on the status row's one
 // line: the glyph says what runs, and the command follows it, since `bash` has
-// no call syntax. A leading blank line would leave the row with no command.
+// no call syntax.
 pub(crate) fn shell_line(command: &str, explore: bool) -> Row {
-    // The same reading `shell_whole` gives the finished row: blank lines gone,
-    // tabs expanded, control bytes dropped.
+    shell_head(shell_text(command), Some(explore)).0
+}
+
+/// The command on one line: blank lines gone, tabs expanded, control bytes
+/// dropped, and a script cut to its first row. The same reading `shell_whole`
+/// gives the finished row, so a row and its click judge the same text. A
+/// leading blank line would leave the row with no command.
+fn shell_text(command: &str) -> String {
     let mut lines = command.lines().filter(|line| !line.trim().is_empty());
     let first = lines.next().unwrap_or("");
     let mut shown = text::displayable(&first.replace('\t', "    "));
     if lines.next().is_some() {
         shown.push('…');
     }
-    shell_head(text::oneline(&shown, 120), Some(explore)).0
+    text::oneline(&shown, 120)
+}
+
+/// The command as the pending row shows it, without `shell_line`'s glyph: the
+/// spinner already marks the row, and a second glyph beside it says the same
+/// thing twice.
+pub(crate) fn shell_status(command: &str) -> String {
+    plain_text(&[(Paint::Plain, shell_text(command))])
 }
 
 /// A command as the transcript shows it: blank lines dropped, tabs expanded

@@ -332,7 +332,7 @@ pub fn run_turn(
                 // A running server cannot be narrowed or widened, so it
                 // restarts under the new mode; the row says so meanwhile.
                 if mcp::configured() {
-                    sink.status("▣ Restarting MCP servers");
+                    sink.status("Restarting MCP servers");
                 }
                 let notices = mcp::restart(mode.explore());
                 sink.mode(mode, &notices);
@@ -352,7 +352,7 @@ pub fn run_turn(
         // and the arguments of a tool call arrive as deltas the sinks never
         // see. The row says what the turn is doing until a more specific state
         // — the answer, a thought, the command being run — replaces it.
-        sink.status("⋯ Waiting for provider");
+        sink.status("Waiting for provider");
         // A speed belongs to the round that measured it: one that reports no
         // count, or is cut, leaves none rather than an earlier round's.
         if let Some(count) = &mut used {
@@ -865,9 +865,7 @@ mod tests {
             .expect("the call is shown");
         assert!(echoed.contains("about") && echoed.contains('✓'), "{echoed}");
         assert!(
-            sink.seen
-                .iter()
-                .any(|e| e == "status:⋯ Waiting for provider"),
+            sink.seen.iter().any(|e| e == "status:Waiting for provider"),
             "{:?}",
             sink.seen
         );

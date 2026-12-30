@@ -3943,7 +3943,7 @@ mod tests {
     #[test]
     fn the_pending_row_sits_above_the_queue_a_blank_row_apart() {
         let mut screen = Screen::test_screen(40, 14);
-        screen.set_status("▸ Responding");
+        screen.set_status("Responding");
         screen.set_queued(&["one".to_string()]);
         screen.draw().unwrap();
         let frame = screen.frame();
@@ -3969,7 +3969,7 @@ mod tests {
         // Twelve rows while a turn runs: the pending row gives way so the
         // line the user just queued stays on screen.
         let mut screen = Screen::test_screen(40, 12);
-        screen.set_status("▸ Responding");
+        screen.set_status("Responding");
         screen.set_queued(&["hello".to_string()]);
         screen.draw().unwrap();
         let frame = screen.frame();

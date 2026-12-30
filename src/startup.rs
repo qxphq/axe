@@ -1152,7 +1152,7 @@ fn settle(
                 }
             }
         };
-        screen.set_status(&format!("▣ Checking {name}"));
+        screen.set_status(&format!("Checking {name}"));
         screen.repaint();
         // The check is a provider request with a ten-second bound: the prompt
         // stays live and keys are folded into a line while it runs, never a

@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 use prompt::mode_note;
 use render::{
     body, call_rows, command_opens, detail, failed, line_of, mark, marked, opens, plain_rows,
-    plain_text, shell_echo, shell_line, shell_rows, Row,
+    shell_echo, shell_rows, shell_status, Row,
 };
 use repl::{
     choose, narrow, pump, readline, recall_lines, show_queue, spawn_keys, take_back, Event, Input,
@@ -2010,7 +2010,7 @@ impl Session {
         // are. The row says so while it runs: a handshake can take seconds.
         let restarting = mcp::configured();
         if let (true, Some(screen)) = (restarting, console.screen()) {
-            screen.set_status("▣ Restarting MCP servers");
+            screen.set_status("Restarting MCP servers");
             screen.repaint();
         }
         let notices = mcp::restart(self.mode.explore());
@@ -2101,7 +2101,7 @@ impl Session {
     ) -> Option<String> {
         // What is running, while it runs: the finished line appears below once
         // there is a result to put on it, the same way a tool call does.
-        screen.set_status(&plain_text(&shell_line(command, false)));
+        screen.set_status(&shell_status(command));
         screen.repaint();
         let cancel = http::Cancel::new();
         let args = json!({ "command": command }).to_string();
@@ -2235,7 +2235,7 @@ impl Session {
         let mut ended = false;
         let result = match console {
             Console::Screen { screen, rx } => {
-                screen.set_status("▣ Compacting");
+                screen.set_status("Compacting");
                 screen.repaint();
                 let result = thread::scope(|scope| {
                     let handle = scope.spawn(|| {
@@ -2395,7 +2395,7 @@ impl Session {
         let explore = AtomicBool::new(self.mode.explore());
         let turn_explore = &explore;
 
-        screen.set_status("⋯ Waiting for provider");
+        screen.set_status("Waiting for provider");
         screen.repaint();
 
         // What the last round counted, handed back by the turn's thread. The
@@ -2733,7 +2733,7 @@ impl Session {
                 // A load is a handshake that can take seconds: the row says so.
                 let loading = rest.split_whitespace().next() == Some("load");
                 if let (true, Some(screen)) = (loading, console.screen()) {
-                    screen.set_status("▣ Loading MCP server");
+                    screen.set_status("Loading MCP server");
                     screen.repaint();
                 }
                 let out = mcp::dispatch(&rest);
@@ -3090,7 +3090,7 @@ impl TurnState {
         }
         // The unfinished line is not the status: the row says what the turn is
         // doing, not what it says.
-        screen.set_status("▸ Responding");
+        screen.set_status("Responding");
     }
 
     fn reasoned(&mut self, text: &str, screen: &mut ui::Screen) {
@@ -3286,7 +3286,7 @@ impl Sink for ChannelSink {
     fn reasoning(&mut self, text: &str) {
         // The model working, shown or not: the row says so either way. The
         // turn loop drops a repeat, so one per delta costs nothing extra.
-        self.send(Event::Status("⋯ Thinking".to_string()));
+        self.send(Event::Status("Thinking".to_string()));
         if self.thoughts.load(Ordering::Relaxed) {
             // Shown from here on: what was hidden so far is its duration, a
             // paragraph of its own above the text that follows.
@@ -3312,7 +3312,7 @@ impl Sink for ChannelSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{call_line, Paint};
+    use crate::render::{call_line, plain_text, shell_line, Paint};
 
     use ratatui::crossterm::event::KeyModifiers;
 
@@ -3989,6 +3989,18 @@ mod tests {
         assert_eq!(plain_text(&write), "✚  write(a.txt)");
         let shell = shell_line("echo hi", false);
         assert!(plain_text(&shell).contains("echo hi"));
+    }
+
+    /// The pending row's shell line carries no glyph: the spinner in front of
+    /// it already marks the row, and a `▷` the command itself typed is the
+    /// user's, not the row's.
+    #[test]
+    fn the_pending_shell_row_carries_the_command_alone() {
+        assert_eq!(shell_status("echo hi"), "echo hi");
+        assert_eq!(shell_status("echo ▷ hi"), "echo ▷ hi");
+        // A script is still one row, and still cut.
+        assert_eq!(shell_status("cd src\nmake"), "cd src…");
+        assert_eq!(shell_status(""), "");
     }
 
     /// A script is one row: its first line, the mark on it, and a click opens
