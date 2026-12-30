@@ -383,8 +383,8 @@ def write_config(root, port, notify=None):
             {
                 **extra,
                 "providers": {
-                    # Levels, so `/thinking` has a chooser to walk; the mock
-                    # reads the body and ignores the extra field.
+                    # Levels for `/thinking`; the mock reads the body and
+                    # ignores the extra field.
                     "mock": {
                         "base_url": f"http://127.0.0.1:{port}/v1",
                         "thinking": {

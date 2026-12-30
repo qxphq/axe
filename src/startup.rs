@@ -320,20 +320,6 @@ pub(crate) fn run(start: Option<tools::Mode>, options: &super::Options) -> Resul
     }
 }
 
-pub(crate) fn thinking_label(
-    provider: &config::ProviderConfig,
-    shape: Option<&crate::catalog::Shape>,
-    level: &Option<String>,
-) -> String {
-    match level {
-        Some(level) => format!(
-            "{level}  (levels: {})",
-            level_names(provider, shape).join(", ")
-        ),
-        None => "default (not set)".to_string(),
-    }
-}
-
 /// The levels a model offers: the config's own table when it has one, else the
 /// catalog shape, else the historical single synthetic `off`.
 pub(crate) fn level_names(

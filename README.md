@@ -80,8 +80,8 @@ axe upgrade      # rebuild this install: nix profile, or install.sh
 
 The first start in a terminal asks which providers to add and writes
 `~/.config/axe/config.json`; their keys are only ever read from the
-environment. `/help` lists the commands and keys, `/model` and `/thinking` pick
-the model and its reasoning level, Shift+Tab flips the mode.
+environment. `/help` lists the commands and keys, `/model` picks the model and
+`/thinking` shows or sets its reasoning level, Shift+Tab flips the mode.
 
 | flag | what it does |
 | --- | --- |

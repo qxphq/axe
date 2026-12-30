@@ -56,7 +56,7 @@ use repl::{
 use sessions::COMPACT_NOTE;
 use startup::{
     dir_label, find, fullness, level, level_names, level_of, models, percent, place, scaled,
-    session_id, set_thinking, settle_level, thinking_body, thinking_label, NO_SESSIONS,
+    session_id, set_thinking, settle_level, thinking_body, NO_SESSIONS,
 };
 use store::{weight, Live, Messages, Store};
 use text::{strip_control, terminal_text};
@@ -572,12 +572,12 @@ enum Command {
     Exit,
     Help,
     New,
-    /// None lists and opens the picker; Some is a `provider/id` or bare model id.
+    /// None lists or opens the picker; Some is a `provider/id` or bare model id.
     /// The scope says whose selection it becomes: this directory's, or the
     /// default every directory without one starts on.
     Model(Option<String>, Scope),
-    /// None prints the current level; Some sets it. The scope says whose
-    /// default it becomes.
+    /// None prints the current level and the available levels; Some sets one.
+    /// The scope says whose default it becomes.
     Thinking(Option<String>, Scope),
     Thoughts,
     /// `/explore [on|off]`: `None` toggles, `Some` sets the side asked for.
@@ -725,8 +725,8 @@ fn safe_name(name: &str) -> bool {
 
 const HELP: &str = "/model [id]        list the models, or switch to one for this directory\n\
                     /model -g [id]     set the model new directories start with\n\
-                    /thinking [level]  show or set the model's thinking level\n\
-                    /thinking -g [level]  set the level new directories start with\n\
+                    /thinking [level]  show the current and available levels, or set one\n\
+                    /thinking -g [level]  show or set the level new directories start with\n\
                     /thoughts          show or hide the model's reasoning\n\
                     /sessions [query]  list, search and resume sessions\n\
                     /compact           replace the history with a summary of itself\n\
@@ -1208,18 +1208,22 @@ impl Session {
         if let Err(e) = saved {
             self.warn(format!("state: {e}"));
         }
-        let label = thinking_label(
-            &self.providers[self.provider].cfg,
-            self.shape.as_ref(),
-            &self.thinking,
-        );
-        if scope == Scope::Global {
-            console.output(&format!(
-                "◦ Default thinking: {label} (a directory without one starts here)\n"
-            ));
-        } else {
-            console.output(&format!("Thinking: {label}\n"));
-        }
+        self.report_thinking(scope, self.thinking.as_deref(), console);
+    }
+
+    /// What `/thinking` prints, for a level just set and one already in force
+    /// alike: the level in that scope and the levels the model offers.
+    fn report_thinking(&self, scope: Scope, level: Option<&str>, console: &mut Console) {
+        let levels =
+            level_names(&self.providers[self.provider].cfg, self.shape.as_ref()).join(", ");
+        let level = level.unwrap_or("default (not set)");
+        let line = match scope {
+            Scope::Dir => format!("Thinking: {level}"),
+            Scope::Global => {
+                format!("◦ Default thinking: {level} (a directory without one starts here)")
+            }
+        };
+        console.output(&format!("{line}\nLevels: {levels}\n"));
     }
 
     /// Recompute the catalog shape for the current model and settle the level
@@ -1715,44 +1719,6 @@ impl Session {
         };
         let mut console = Console::Screen { screen, rx };
         self.choose_model(provider, id, scope, &mut console);
-    }
-
-    /// `/thinking`: a chooser over the levels this provider configures. A
-    /// provider with one level has nothing to pick and never gets here. The
-    /// pick becomes the default `scope` names.
-    fn browse_levels(
-        &mut self,
-        screen: &mut ui::Screen,
-        rx: &Receiver<Event>,
-        query: &str,
-        scope: Scope,
-    ) {
-        let names = level_names(&self.providers[self.provider].cfg, self.shape.as_ref());
-        let items: Vec<(String, String)> = names
-            .iter()
-            .map(|name| (name.clone(), name.clone()))
-            .collect();
-        let on = match scope {
-            Scope::Dir => self.thinking.clone(),
-            Scope::Global => self.defaults().thinking_for(&self.spec()),
-        };
-        let header = match scope {
-            Scope::Dir => "Thinking levels",
-            Scope::Global => "Default thinking level",
-        };
-        let Some(level) = choose(
-            screen,
-            rx,
-            header,
-            "narrow",
-            query,
-            on.as_deref(),
-            |query| narrow(&items, query),
-        ) else {
-            return;
-        };
-        let mut console = Console::Screen { screen, rx };
-        self.choose_level(level, scope, &mut console);
     }
 
     /// The no-tty form: a numbered list, and a number to resume. A search
@@ -2670,29 +2636,21 @@ impl Session {
             Command::Thinking(rest, scope) => {
                 self.ensure_shape(console);
                 let input = rest.as_deref().unwrap_or("").trim().to_string();
-                let label = thinking_label(
-                    &self.providers[self.provider].cfg,
-                    self.shape.as_ref(),
-                    &self.thinking,
-                );
-                let levels = level_names(&self.providers[self.provider].cfg, self.shape.as_ref());
                 if input.is_empty() {
-                    match console {
-                        // One level is not a choice: the line says which it is.
-                        Console::Screen { screen, rx } if levels.len() > 1 => {
-                            self.browse_levels(screen, rx, "", scope)
+                    let level = match scope {
+                        Scope::Dir => self.thinking.clone(),
+                        Scope::Global => {
+                            let spec = self.spec();
+                            let defaults = self.defaults();
+                            let saved = defaults.thinking_for(&spec);
+                            settle_level(
+                                &self.providers[self.provider].cfg,
+                                self.shape.as_ref(),
+                                saved,
+                            )
                         }
-                        _ => match scope {
-                            Scope::Dir => console.output(&format!("Thinking: {label}\n")),
-                            Scope::Global => {
-                                let on = self.defaults().thinking_for(&self.spec());
-                                console.output(&format!(
-                                    "Default thinking: {} (a directory without one starts here)\n",
-                                    on.as_deref().unwrap_or("not set")
-                                ));
-                            }
-                        },
-                    }
+                    };
+                    self.report_thinking(scope, level.as_deref(), console);
                     return Cmd::Continue;
                 }
                 match set_thinking(
@@ -5762,12 +5720,10 @@ mod tests {
     }
 
     #[test]
-    fn the_level_chooser_sets_and_remembers_a_level() {
+    fn thinking_lists_levels_and_sets_one_without_a_chooser() {
         crate::state::testenv::home("main-levels", |home| {
             let cwd = home.join("work");
             std::fs::create_dir_all(&cwd).unwrap();
-            let (tx, rx) = events();
-            tx.send(down(KeyCode::Enter)).unwrap();
             let mut session = Session {
                 state: state::State {
                     cwd: cwd.clone(),
@@ -5779,12 +5735,23 @@ mod tests {
                 ("off".into(), json!({})),
                 ("high".into(), json!({ "reasoning_effort": "high" })),
             ];
+            let (_tx, rx) = std::sync::mpsc::channel();
             let mut screen = ui::Screen::test_screen(60, 20);
-            session.browse_levels(&mut screen, &rx, "", Scope::Dir);
+            let mut console = Console::Screen {
+                screen: &mut screen,
+                rx: &rx,
+            };
+            session.dispatch("/thinking", &mut console);
+            session.dispatch("/thinking off", &mut console);
             assert_eq!(session.thinking.as_deref(), Some("off"));
             assert_eq!(
                 session.state.thinking_for(&session.spec()).as_deref(),
                 Some("off")
+            );
+            let rows = screen.transcript();
+            assert!(
+                rows.iter().any(|row| row.contains("Levels: off, high")),
+                "{rows:?}"
             );
 
             // `-g` writes the default instead, and drops this directory's own
@@ -5817,6 +5784,67 @@ mod tests {
             let defaults = state::load_default();
             assert_eq!(defaults.model.as_deref(), Some("p/m"));
             assert_eq!(defaults.thinking_for(&spec).as_deref(), Some("high"));
+        });
+    }
+
+    #[test]
+    fn bare_global_thinking_reports_the_effective_default() {
+        crate::state::testenv::home("main-thinking-effective", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let mut session = Session {
+                state: state::State {
+                    cwd,
+                    ..state::State::default()
+                },
+                ..bare_session()
+            };
+            session.shape = Some(catalog::Shape {
+                mask: 1 << 4 | 1 << 5,
+                toggle: false,
+                default: Some("high".into()),
+            });
+            let spec = session.spec();
+            let mut defaults = state::Defaults::default();
+            defaults.set_thinking(&spec, "low");
+            session.save_defaults(&defaults).unwrap();
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut screen = ui::Screen::test_screen(80, 20);
+            session.dispatch(
+                "/thinking -g",
+                &mut Console::Screen {
+                    screen: &mut screen,
+                    rx: &rx,
+                },
+            );
+            let rows = screen.transcript();
+            assert!(
+                rows.iter().any(|row| row
+                    .contains("Default thinking: high (a directory without one starts here")),
+                "saved low clamps to the next available high: {rows:?}"
+            );
+
+            session.shape = Some(catalog::Shape {
+                mask: 1 << 4 | 1 << 5,
+                toggle: false,
+                default: None,
+            });
+            let defaults = state::Defaults::default();
+            session.save_defaults(&defaults).unwrap();
+            let mut screen = ui::Screen::test_screen(80, 20);
+            session.dispatch(
+                "/thinking -g",
+                &mut Console::Screen {
+                    screen: &mut screen,
+                    rx: &rx,
+                },
+            );
+            let rows = screen.transcript();
+            assert!(
+                rows.iter().any(|row| row
+                    .contains("Default thinking: high (a directory without one starts here")),
+                "an unset saved level uses the catalog's clamped default: {rows:?}"
+            );
         });
     }
 

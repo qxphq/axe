@@ -190,7 +190,7 @@ pub enum Action {
 // ---- the live frame ----
 
 /// A chooser above the prompt: startup's recent sessions, `/sessions`, and the
-/// models and levels `/model` and `/thinking` pick from.
+/// models `/model` picks from.
 struct Menu {
     header: String,
     rows: Vec<String>,

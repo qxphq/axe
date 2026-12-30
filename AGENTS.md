@@ -235,7 +235,8 @@ invariants a change must not break.
 - `main.rs` — what a session is: the flags (`-C`, `-m`, `--thinking`,
   `--subagents`, `--explore`, `--prompt`, `--no-session`), the lifecycle (startup chooser,
   `/sessions`, `/new`,
-  naming), model and thinking selection (a chooser that typing narrows),
+  naming), model selection (a chooser that typing narrows) and direct thinking
+  level selection,
   slash commands, driving a turn (`messages_turn`, `turn`), and the screen's sink
   (`ChannelSink`). Two producers (keys, a turn) feed
   one `mpsc` channel; the main thread applies events and draws once per batch.
@@ -247,8 +248,8 @@ invariants a change must not break.
   opens with), and the session the first line runs.
   Provider setup too — the first start's and `/provider`'s — because a
   provider is checked the way the start asks it. The
-  model-selection strings the info row and the choosers report are here too,
-  because this is where the choice is made.
+  model-selection strings the info row and the model chooser report are here
+  too, because this is where the choice is made.
 - `prompt.rs` — the system prompt: the built-in rules, then the instructions and
   the skills catalogue, built once as the prefix every request shares.
 - `clip.rs` — the clipboard and `Alt+Q` (`quote`): a copy goes to the terminal
