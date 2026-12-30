@@ -2760,6 +2760,7 @@ m	llmgateway	deepseek-v4.1-flash-1214	127	-	0
 m	llmgateway	deepseek-v4.1-flash-1214-abliterated	127	-	0
 m	llmgateway	deepseek-v4.1-flash-1214-cyber	117	-	0
 m	llmgateway	deepseek-v4.1-flash-1214-uncensored	127	-	0
+m	llmgateway	deepseek-v4.1-flash-abliterated-latest	127	-	0
 m	llmgateway	deepseek-v4.1-flash-cyber	117	-	0
 m	llmgateway	deepseek-v4.1-flash-cyber-latest	117	-	0
 m	llmgateway	deepseek-v4.1-flash-latest	127	-	0
@@ -3077,6 +3078,7 @@ m	llmgateway-providers	consensusprotocol/deepseek-v4-flash	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214-abliterated	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-1214-uncensored	127	-	0
+m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-abliterated-latest	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-latest	127	-	0
 m	llmgateway-providers	consensusprotocol/deepseek-v4.1-flash-uncensored	116	-	0
 m	llmgateway-providers	consensusprotocol/gemma-4-31b-it	113	-	0
@@ -3732,6 +3734,8 @@ m	nano-gpt	anthropic/claude-sonnet-5.5:thinking	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-5.6	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-5:thinking	124	-	0
 m	nano-gpt	anthropic/claude-sonnet-latest	124	-	0
+m	nano-gpt	arnict/deepseek-v4.1-flash-1214-uncensored	127	-	0
+m	nano-gpt	arnict/deepseek-v4.1-flash-1214-uncensored:thinking	127	-	0
 m	nano-gpt	astorias/kimi-k3.1-pro-uncensored	124	-	0
 m	nano-gpt	baidu/ernie-5.5-flash-preview	29	-	0
 m	nano-gpt	baidu/ernie-light-dt-1.0-intl	85	-	0
@@ -3841,6 +3845,7 @@ m	nano-gpt	moonshotai/kimi-k3.1-pro	84	-	0
 m	nano-gpt	moonshotai/kimi-k3.1-pro-highspeed	84	-	0
 m	nano-gpt	moonshotai/kimi-k3.2-flash	124	-	0
 m	nano-gpt	moonshotai/kimi-latest	84	-	0
+m	nano-gpt	nipux/blitz-1	53	-	0
 m	nano-gpt	nvidia/nemotron-3.5-lightning	17	-	0
 m	nano-gpt	nvidia/nemotron-3.5-lightning:thinking	17	-	0
 m	nano-gpt	nvidia/nemotron-3.5-super-vl	25	-	0

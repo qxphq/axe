@@ -1817,7 +1817,8 @@ impl Session {
     /// The live region's last row: what this session is pointed at, how much of
     /// the window it has filled, and the mode when that changes the tool set.
     /// One piece per thing, so the screen can color each on its own. The
-    /// session's name is not one of them: it owns the bottom-left corner.
+    /// directory is the one piece the screen lifts to the row's left end, and
+    /// the session's name is not a piece at all: it follows the directory.
     fn info(&self) -> Vec<(ui::Info, String)> {
         self.info_in(self.mode)
     }
@@ -1847,18 +1848,16 @@ impl Session {
         parts.push((ui::Info::Level, level(&self.thinking)));
         let (fill, fullness) = self.fill();
         parts.push((ui::Info::Fill(fullness), fill));
+        // The cache sits right behind the window it is measured against, so a
+        // narrow row keeps the pair and gives up the rate first.
+        if let Some(cache) = self.cache() {
+            parts.push(cache);
+        }
         if mode.explore() {
             parts.push((ui::Info::Mode, "read-only".to_string()));
         }
-        // A narrow row loses the measurement before the mode.
         if let Some(speed) = self.speed {
             parts.push((ui::Info::Speed, format!("{speed:.0} t/s")));
-        }
-        // Last, so a narrow row gives the cache count up before the rate, the
-        // mode and the window: those kept it while the cache was glued to the
-        // window, and the rate was what went.
-        if let Some(cache) = self.cache() {
-            parts.push(cache);
         }
         parts
     }

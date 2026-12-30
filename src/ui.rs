@@ -112,7 +112,8 @@ pub fn info_text(parts: &[(Info, String)]) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Info {
     /// The directory the session runs in: dim, the color of what is only there
-    /// to be read.
+    /// to be read. The screen lifts it to the row's left end, ahead of the
+    /// session's name.
     Dir,
     /// `provider/model`: the same cyan as the prompt, because it is the same
     /// thing, what this session is talking to.
@@ -126,8 +127,8 @@ pub enum Info {
     /// How fast the last answer was written: a measurement, read only when
     /// wanted, so dim.
     Speed,
-    /// The cache the last request hit and wrote: also a measurement, and the
-    /// first a narrow row does without.
+    /// The cache the last request hit and wrote: a measurement of the window it
+    /// rides behind.
     Cache,
     /// A mode that takes tools away.
     Mode,
@@ -1821,22 +1822,30 @@ impl Screen {
                 cols,
             )
         });
+        // The directory leads the row, so it is lifted out of the pieces that
+        // fill its right: the caller lists it first, and it is the one piece
+        // that does not join them.
+        let (dir, pieces) = match self.info.first() {
+            Some((Info::Dir, text)) => (Some(text.as_str()), &self.info[1..]),
+            _ => (None, self.info.as_slice()),
+        };
         // Not at the tail: the row says so, and how far back the viewport is.
         // It rides the status row, which is the only row the frame always
-        // has, beside the session's name.
-        let (left, (name_cols, info_cols)) = match self.view {
-            0 => (self.name.clone(), shared_row(&self.name, &self.info, cols)),
-            back => {
-                let text = match self.name.as_str() {
-                    "" => format!("↑ {back}"),
-                    name => format!("↑ {back} · {name}"),
-                };
-                let (name_cols, info_cols) = shared_row(&text, &self.info, cols);
-                (text, (name_cols, info_cols))
-            }
+        // has, after the directory and the session's name.
+        let tail = match self.view {
+            0 => self.name.clone(),
+            back => match self.name.as_str() {
+                "" => format!("↑ {back}"),
+                name => format!("↑ {back} · {name}"),
+            },
         };
-        let info = info_line(&self.info, info_cols);
-        let name = clip(&left, name_cols);
+        let left = match dir {
+            Some(dir) => format!("{dir}{SEP}{tail}"),
+            None => tail.clone(),
+        };
+        let (name_cols, info_cols) = shared_row(&left, pieces, cols);
+        let info = info_line(pieces, info_cols);
+        let left = left_line(dir, &tail, name_cols);
         let alert = self.search_label().or_else(|| self.alert.clone());
         // The row above the box: what arrived while the viewport was held back
         // from the tail, and the key that takes the viewport down to it.
@@ -1990,10 +1999,7 @@ impl Screen {
                 ),
                 Some(_) => {}
                 None if layout.status.height > 0 => {
-                    frame.render_widget(
-                        Paragraph::new(Line::raw(name.clone())),
-                        line(layout.status.y),
-                    );
+                    frame.render_widget(Paragraph::new(left.clone()), line(layout.status.y));
                     frame.render_widget(
                         Paragraph::new(info.clone()).alignment(Alignment::Right),
                         line(layout.status.y),
@@ -3195,6 +3201,27 @@ fn shared_row(status: &str, parts: &[(Info, String)], cols: usize) -> (usize, us
     (status_cols, info_cols)
 }
 
+/// The row's left end: the directory, dim, then the session's name, cut to
+/// `width` cells.
+fn left_line(dir: Option<&str>, tail: &str, width: usize) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    if let Some(dir) = dir {
+        let text = clip(dir, width);
+        used += text.width();
+        spans.push(Span::styled(text, DIM));
+        if used + SEP.width() < width && !tail.is_empty() {
+            spans.push(Span::styled(SEP, DIM));
+            used += SEP.width();
+        }
+    }
+    let text = clip(tail, width.saturating_sub(used));
+    if !text.is_empty() {
+        spans.push(Span::raw(text));
+    }
+    Line::from(spans)
+}
+
 /// The info row as styled pieces joined by `SEP`, cut to `width` cells.
 fn info_line(parts: &[(Info, String)], width: usize) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -4194,20 +4221,19 @@ mod tests {
         assert!(text.contains("34k/1.0M (3%)"), "{text}");
     }
 
-    /// The cache yields the row to everything ahead of it. Pushed last, a
-    /// terminal too short for the cache gives that up whole — the rate and the
-    /// mode stay legible — where the glued suffix kept the cache and cut the
-    /// rate instead.
+    /// The cache rides behind the window it measures, so a narrow row gives up
+    /// the rate first and then the mode, each whole rather than as a clipped
+    /// tail.
     #[test]
-    fn a_narrow_row_drops_the_cache_before_the_mode_and_the_rate() {
+    fn a_narrow_row_drops_the_rate_then_the_mode_behind_the_window() {
         let row = |width: u16| {
             let mut screen = Screen::test_screen(width, 10);
             screen.set_info([
                 (Info::Selection, "mock/mock-1".to_string()),
                 (Info::Fill(Some(3)), "34k/1.0M (3%)".to_string()),
+                (Info::Cache, "900 cached".to_string()),
                 (Info::Mode, "read-only".to_string()),
                 (Info::Speed, "42 t/s".to_string()),
-                (Info::Cache, "900 cached".to_string()),
             ]);
             screen.draw().unwrap();
             let y = screen.frame().status.y;
@@ -4215,22 +4241,23 @@ mod tests {
                 .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
                 .collect::<String>()
         };
-        // Wide enough: every piece, the cache last and whole.
+        // Wide enough: every piece, the rate last and whole.
         let wide = row(72);
         assert!(wide.contains("900 cached"), "{wide:?}");
         assert!(wide.contains("42 t/s"), "{wide:?}");
-        // Room for the window, the mode and the rate but not the cache: the
-        // cache is what goes, and at this width it goes unpainted rather than
-        // as `900 cac…`, which is where a clipped tail lands.
+        // Room for the window, the cache and the mode but not the rate: the
+        // rate is what goes.
         let narrow = row(60);
         assert!(narrow.contains("34k/1.0M (3%)"), "{narrow:?}");
+        assert!(narrow.contains("900 cached"), "{narrow:?}");
         assert!(narrow.contains("read-only"), "{narrow:?}");
-        assert!(narrow.contains("42 t/s"), "{narrow:?}");
-        assert!(!narrow.contains("cached"), "{narrow:?}");
-        // Less room still: the mode is the last thing that stays.
-        let shorter = row(50);
-        assert!(shorter.contains("read-only"), "{shorter:?}");
-        assert!(!shorter.contains("cached"), "{shorter:?}");
+        assert!(!narrow.contains("t/s"), "{narrow:?}");
+        // Less room still: the mode goes after it, the window and the cache
+        // staying.
+        let shorter = row(48);
+        assert!(shorter.contains("34k/1.0M (3%)"), "{shorter:?}");
+        assert!(shorter.contains("900 cached"), "{shorter:?}");
+        assert!(!shorter.contains("read-only"), "{shorter:?}");
         assert!(!shorter.contains("t/s"), "{shorter:?}");
     }
 
@@ -4272,6 +4299,28 @@ mod tests {
         assert_eq!(color("h"), Color::Magenta);
         assert_eq!(color("9"), Color::Red);
         assert_eq!(color("r"), Color::Yellow);
+    }
+
+    #[test]
+    fn the_directory_leads_the_row_before_the_session_name() {
+        let mut screen = Screen::test_screen(60, 10);
+        screen.set_name("a title");
+        screen.set_info([
+            (Info::Dir, "~/w".to_string()),
+            (Info::Selection, "p/m".to_string()),
+        ]);
+        screen.draw().unwrap();
+        let y = screen.frame().status.y;
+        let text: String = (0..60)
+            .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+            .collect();
+        // The directory is the row's first cell, the name behind it and the
+        // pieces at the far end: the directory is no longer one of them.
+        assert!(
+            text.trim_start().starts_with(&format!("~/w{SEP}a title")),
+            "{text:?}"
+        );
+        assert!(text.trim_end().ends_with("p/m"), "{text:?}");
     }
 
     #[test]

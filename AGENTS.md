@@ -133,8 +133,9 @@ invariants a change must not break.
     list or a chooser's header and entries, the pending row — a braille
     spinner and what the harness is doing, in magenta — a blank row, the
     queued lines and the row that hints at `↑`, a blank row, the wrapped
-    prompt, a blank row, the session's name on the left of the status row and
-    the info pieces on the right, a blank row. The pending row sits above the
+    prompt, a blank row, the directory and then the session's name on the left
+    of the status row and the info pieces on the right, a blank row. The
+    pending row sits above the
     queue, one blank row off it, and its spinner turns on the clock: a changed
     glyph marks the screen dirty, so an idle turn still animates. That blank
     row over the prompt carries the unseen count while the viewport is
