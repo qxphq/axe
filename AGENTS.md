@@ -78,7 +78,7 @@ invariants a change must not break.
 10. **One config file, and it is input.** `~/.config/axe/config.json` (respects
     `XDG_CONFIG_HOME`). A first start in a terminal asks which providers to
     write (an OpenAI-compatible endpoint the user describes, or the DeepSeek,
-    OpenCode Go and Fireworks presets, which need nothing typed), checking each
+    OpenCode Go, Fireworks and Mistral presets, which need nothing typed), checking each
     by listing its models; a piped first start writes the example and exits. Secrets only
     through `api_key_env`; never commit keys or read another app's auth store.
     Axe writes the file only there and through `/provider`, atomically and
@@ -493,6 +493,7 @@ invariants a change must not break.
   `https://opencode.ai/inference/go/v1/models`, `OPENCODE_API_KEY`, stable
   `x-opencode-session`. Free-tier models 403 outside OpenCode. Console keys expire;
   an OAuth access token also works as a Bearer token.
+- Mistral: `https://api.mistral.ai/v1`, `MISTRAL_API_KEY`.
 
 ## Build and test
 

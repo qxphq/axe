@@ -109,8 +109,8 @@ of `provider/id`). Secrets only through `api_key_env`; a literal `api_key` is
 rejected, and a provider whose variable is unset is skipped. axe writes this
 file only on a first start in a terminal and through `/provider` (atomic,
 owner-only). The first start asks which providers to add (an OpenAI-compatible
-endpoint, or the DeepSeek, OpenCode Go and Fireworks presets) and checks each by
-listing its models; MCP is a second input, `mcp.json` beside it.
+endpoint, or the DeepSeek, OpenCode Go, Fireworks and Mistral presets) and checks
+each by listing its models; MCP is a second input, `mcp.json` beside it.
 
 | key | meaning |
 | --- | --- |

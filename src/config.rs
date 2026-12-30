@@ -205,6 +205,10 @@ const EXAMPLE: &str = r#"{
     "fireworks": {
       "base_url": "https://api.fireworks.ai/inference/v1",
       "api_key_env": "FIREWORKS_API_KEY"
+    },
+    "mistral": {
+      "base_url": "https://api.mistral.ai/v1",
+      "api_key_env": "MISTRAL_API_KEY"
     }
   },
   "explore_by_default": true,
@@ -228,6 +232,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("deepseek", "DeepSeek  (key from $DEEPSEEK_API_KEY)"),
     ("opencode-go", "OpenCode Go  (key from $OPENCODE_API_KEY)"),
     ("fireworks", "Fireworks  (key from $FIREWORKS_API_KEY)"),
+    ("mistral", "Mistral  (key from $MISTRAL_API_KEY)"),
 ];
 
 /// The preset whose entry the user types.
