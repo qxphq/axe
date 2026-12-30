@@ -52,8 +52,8 @@ const EDIT: Spec = Spec {
 
 const BASH: Spec = Spec {
     name: "bash",
-    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns the exit code and the command's output, stdout and stderr interleaved in the order they were written. Waits for the command up to `timeout` seconds (default 10, max 120); a command still running then is handed to `bg`, and the call returns its task id. Its exit and output arrive as a `[bg]` note by themselves — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
-    parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"},"timeout":{"type":"integer","description":"Seconds to wait for the command before handing it to `bg` (default 10, max 120)"}},"required":["command"]}"#,
+    description: "Run a command with `sh -c` in the working directory; no state persists between calls, so do not `cd`. For builds, tests, git, pipelines — `read` for file lines, `rg`/`fd` to search. Returns the exit code and the command's output, stdout and stderr interleaved in the order they were written. Waits 10 seconds; a command still running then is handed to `bg`, and the call returns its task id. Its exit and output arrive as a `[bg]` note by themselves — never poll for it, and never `sleep` to wait: a sleep becomes a task of its own. Network unconfined. Explore mode: allowlisted commands only, writes confined by the kernel; a kernel refusal means that.",
+    parameters: r#"{"type":"object","properties":{"command":{"type":"string","description":"Command passed to sh -c"}},"required":["command"]}"#,
 };
 
 const BG: Spec = Spec {
@@ -90,11 +90,9 @@ const READ_CHARS: usize = 50_000;
 /// this keeps one call from loading a huge scratch file into memory.
 const BASH_BYTES: u64 = 1 << 20;
 
-/// Seconds `bash` waits for its command unless `timeout` says otherwise, and
-/// the most it will wait: past it the command is handed to `bg`, so an
-/// install or a server never holds the turn for good.
+/// Seconds `bash` waits for its command: past it the command is handed to
+/// `bg`, so an install or a server never holds the turn for good.
 const BASH_WAIT: u64 = 10;
-const BASH_WAIT_MAX: u64 = 120;
 
 /// Characters of a command's result the model sees. Past it the capture files
 /// are kept and named: the middle of a long log is how a build failed, and
@@ -719,10 +717,7 @@ fn bash(args: &Value, cancel: &Cancel, mode: Mode) -> String {
         Ok(command) => command,
         Err(e) => return e,
     };
-    let wait = match integer(args, "timeout") {
-        Ok(wait) => wait.unwrap_or(BASH_WAIT).min(BASH_WAIT_MAX),
-        Err(e) => return e,
-    };
+    let wait = BASH_WAIT;
 
     // Output goes to a capture file, not a pipe: a command that leaves a
     // background process behind must not be able to keep this call waiting on
@@ -2414,14 +2409,14 @@ mod tests {
         assert!(third.contains("no output"), "{third}");
     }
 
-    /// `bash` waits for its command up to `timeout` seconds: one that finishes
-    /// inside it is the plain result.
+    /// `bash` waits for its command: one that finishes inside the wait is the
+    /// plain result.
     #[test]
     fn bash_waits_for_a_command_within_its_timeout() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let out = execute(
             "bash",
-            &json!({ "command": "printf one", "timeout": 5 }).to_string(),
+            &json!({ "command": "printf one" }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
@@ -2429,7 +2424,7 @@ mod tests {
         assert!(out.contains("one"), "{out}");
     }
 
-    /// Past `timeout` the child is a task, the call returns its id, and the
+    /// Past the wait the child is a task, the call returns its id, and the
     /// report picks the log up from the start without repeating a byte the
     /// call already showed.
     #[test]
@@ -2437,12 +2432,12 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let out = execute(
             "bash",
-            &json!({ "command": "printf one; sleep 4; printf two", "timeout": 1 }).to_string(),
+            &json!({ "command": "printf one; sleep 11; printf two" }).to_string(),
             &Cancel::new(),
             Mode::Normal,
         );
         assert!(out.starts_with("task "), "{out}");
-        assert!(out.contains("still running after 1s"), "{out}");
+        assert!(out.contains("still running after 10s"), "{out}");
         let id: u64 = out
             .strip_prefix("task ")
             .and_then(|rest| rest.split(':').next())
