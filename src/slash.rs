@@ -47,9 +47,10 @@ pub struct Snapshot {
 
 /// The full-line candidates for `line` with the cursor at its end. A bare
 /// command name is matched fuzzily — the typed characters in order, gaps
-/// allowed — in table order with a prefix first; an argument is matched as a
-/// prefix, and only the menu its command opens is listed — a flag (`-g`,
-/// `--at`) only once the argument being typed has opened with `-`.
+/// allowed — in table order with a prefix first; an argument is a
+/// case-insensitive substring match, prefix hits first, and only the menu its
+/// command opens is listed — a flag (`-g`, `--at`) only once the argument being
+/// typed has opened with `-`.
 pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
     if cursor != line.chars().count() || !line.starts_with('/') {
         return Vec::new();
@@ -84,13 +85,20 @@ pub fn complete(line: &str, cursor: usize, snap: &Snapshot) -> Vec<String> {
     } else {
         format!("{} {}", cmd, base.join(" "))
     };
-    words
+    let folded = partial.to_lowercase();
+    let mut words: Vec<String> = words
         .into_iter()
         // A flag is offered once the word being typed has opened with `-`: an
-        // empty argument lists choices, never a flag nobody asked for.
+        // empty argument lists choices, never a flag nobody asked for, and a
+        // word opened with `-` lists flags and nothing else.
         .filter(|word| {
-            word.starts_with(partial) && (partial.starts_with('-') || !word.starts_with('-'))
+            word.to_lowercase().contains(&folded)
+                && word.starts_with('-') == partial.starts_with('-')
         })
+        .collect();
+    words.sort_by_key(|word| !word.to_lowercase().starts_with(&folded));
+    words
+        .into_iter()
         .map(|word| format!("{head} {word}"))
         .collect()
 }
@@ -222,7 +230,10 @@ mod tests {
                 "/mcp gamma",
             ]
         );
-        assert_eq!(at("/mcp l"), vec!["/mcp load", "/mcp list"]);
+        assert_eq!(
+            at("/mcp l"),
+            vec!["/mcp load", "/mcp list", "/mcp help", "/mcp alpha"]
+        );
         // Only a server that is not running can be loaded; a failed one can.
         assert_eq!(at("/mcp load "), vec!["/mcp load beta", "/mcp load gamma"]);
         assert_eq!(at("/mcp load b"), vec!["/mcp load beta"]);
@@ -272,6 +283,8 @@ mod tests {
             vec!["/model mock/big", "/model mock/small"]
         );
         assert_eq!(at("/model mock/b"), vec!["/model mock/big"]);
+        assert_eq!(at("/model BIG"), vec!["/model mock/big"]);
+        assert_eq!(at("/model all"), vec!["/model mock/small"]);
         assert!(at("/model mock/big ").is_empty());
         assert_eq!(at("/thinking "), vec!["/thinking low", "/thinking high"]);
         assert_eq!(
@@ -280,6 +293,38 @@ mod tests {
         );
         assert_eq!(at("/thinking -g h"), vec!["/thinking -g high"]);
         assert!(at("/thinking high ").is_empty());
+    }
+
+    #[test]
+    fn argument_substrings_are_case_insensitive_and_prefixes_come_first() {
+        let snap = Snapshot {
+            models: vec!["mock/glm".into(), "glm/mock".into(), "other".into()],
+            ..Snapshot::default()
+        };
+        let complete_at = |line: &str| complete(line, line.chars().count(), &snap);
+        assert_eq!(
+            complete_at("/model GLM"),
+            vec!["/model glm/mock", "/model mock/glm"]
+        );
+        assert_eq!(complete_at("/model mock/g"), vec!["/model mock/glm"]);
+        assert!(complete_at("/model missing").is_empty());
+    }
+
+    #[test]
+    fn a_dash_offers_flags_and_never_a_hyphenated_value() {
+        let snap = Snapshot {
+            models: vec!["mock/deepseek-v4.1-flash".into()],
+            ..Snapshot::default()
+        };
+        let complete_at = |line: &str| complete(line, line.chars().count(), &snap);
+        assert_eq!(
+            complete_at("/model -"),
+            vec!["/model -g", "/model --global"]
+        );
+        assert_eq!(
+            complete_at("/model flash"),
+            vec!["/model mock/deepseek-v4.1-flash"]
+        );
     }
 
     #[test]

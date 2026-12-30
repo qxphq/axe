@@ -295,7 +295,8 @@ invariants a change must not break.
 - `slash.rs` — the slash-command menu: what can follow each command, from a
   snapshot of the session (model specs, thinking levels, skill names, MCP
   servers and whether each is running). Bare names match fuzzily in table
-  order with a prefix first; arguments match as a prefix and only the command's
+  order with a prefix first; arguments match case-insensitive substrings with
+  prefix hits first, and only the command's
   own menu is listed. `main` pushes a fresh snapshot into the screen's shared
   completion closure whenever the session state changes, so `ui` holds no
   command table and no session state.
