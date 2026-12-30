@@ -142,11 +142,16 @@ jobs:
 
       - name: a scrolled-up view sticks and counts what arrived
         run: |
+          # A bg task's note is what arrives while the viewport is held back:
+          # the harness settles on a quiet screen, and a turn's own rows land
+          # before the wheel steps get their chance. The note lands a few
+          # seconds in, so the steps keep the run open past it.
           ./harness.py --size 80x24 --wait 1 --timeout 40 \
             'text:one' 'text:two' 'text:three' 'text:four' 'text:five' 'text:six' \
-            'once:tool:bash:{"command":"python3 -c \"import time;time.sleep(60)\""}' \
+            'once:tool:bg:{"action":"start","command":"python3 -c \"import time;time.sleep(5)\"; echo tick"}' \
             '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' \
-            '!Escape' '!Escape' --expect 'new · Ctrl+End'
+            '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' \
+            --expect 'new · Ctrl+End'
           ./harness.py --size 80x24 --wait 1 --timeout 20 \
             'text:one' 'text:two' 'text:three' 'text:four' 'text:five' 'text:six' \
             '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' '@wheel:up:10:5' \
