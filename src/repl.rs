@@ -29,6 +29,10 @@ pub(crate) enum Input {
     Menu(usize),
     /// Esc on a chooser.
     Cancel,
+    /// Ctrl-C: the prompt settled a line and dropped it. The line itself is on
+    /// the screen (`Screen::take_dropped`) for the caller that owns the session
+    /// to write; it was never submitted, so it makes no transcript block.
+    Dropped,
     /// A `[bg]` note the prompt found waiting: a turn starts from it.
     Note(String),
 }
@@ -241,6 +245,10 @@ pub(crate) fn pump<T>(
                         queued = Some(screen.take());
                     }
                     ui::Action::Explore => shown.flip(screen),
+                    // A line Ctrl-C settled here is a history step like any
+                    // other, and `Screen` already holds it: the caller drains
+                    // it with `take_dropped` once the work is over.
+                    ui::Action::Dropped => {}
                     ui::Action::Eof => {
                         // Ctrl-D ends input: the work stops and the session
                         // ends with it.
@@ -377,6 +385,7 @@ pub(crate) fn readline(
                 ui::Action::Eof => return None,
                 // A queue belongs to a turn, and none is running here.
                 ui::Action::Recall => {}
+                ui::Action::Dropped => return Some(Input::Dropped),
                 ui::Action::None => {
                     screen.repaint();
                 }
@@ -457,6 +466,10 @@ pub(crate) fn choose(
             }
             Some(Input::Query(line)) | Some(Input::Line(line)) => query = line.trim().to_string(),
             Some(Input::Explore) => continue,
+            // Ctrl-C clears the filter like any line, and a filter is not a
+            // typed prompt: nothing is written to the history file. The walk
+            // still holds what was typed, the way any settled line does.
+            Some(Input::Dropped) => continue,
             Some(Input::Note(note)) => {
                 crate::tools::restore_note(note);
                 continue;

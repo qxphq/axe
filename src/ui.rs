@@ -176,6 +176,7 @@ pub enum Block {
 // ---- keys and actions ----
 
 /// What a key asked the caller to do.
+#[derive(Debug, PartialEq)]
 pub enum Action {
     /// Nothing to submit.
     None,
@@ -189,6 +190,10 @@ pub enum Action {
     MenuStep(isize),
     /// Enter on an empty line with a chooser open.
     MenuAccept,
+    /// Ctrl-C: the line is settled without being submitted. It is on the
+    /// screen for the caller to write (`Screen::take_dropped`); nothing is
+    /// echoed and no turn follows.
+    Dropped,
     /// Up with lines waiting for the boundary: the caller takes them back into
     /// the prompt, and clears the queue.
     Recall,
@@ -621,6 +626,8 @@ pub struct Screen {
     selection: Option<Selection>,
     /// The lines typed here before, and where the prompt is in them.
     recall: Recall,
+    /// Lines Ctrl-C settled that the session has not written down yet.
+    dropped: Vec<String>,
     /// How a path token is completed, when the caller has a filesystem to
     /// complete it against. `None` leaves prose alone.
     complete: Option<fn(&str, usize) -> Vec<String>>,
@@ -830,6 +837,7 @@ impl Screen {
             slash: None,
             selection: None,
             recall: Recall::default(),
+            dropped: Vec::new(),
             complete: None,
             last: None,
             md: markdown::Stream::new(),
@@ -1060,6 +1068,14 @@ impl Screen {
         self.ed.take()
     }
 
+    /// The lines Ctrl-C settled and no one has written down yet. The screen
+    /// sees the key wherever the prompt is live — idle, mid-turn or behind a
+    /// `!cmd` — and only the session can write the file, so the line waits
+    /// here for the caller that owns one.
+    pub fn take_dropped(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dropped)
+    }
+
     /// Scroll the transcript `delta` rows: positive is back into the history,
     /// negative toward the tail. Back at the tail, the count of what arrived
     /// since the viewport left it goes.
@@ -1196,12 +1212,20 @@ impl Screen {
             // host for the selection, and what it inserts is a pointer, not a
             // copy.
             KeyCode::Char('q') if alt => return Action::Quote,
-            // A shell's Ctrl-C: drop what was typed, keep the prompt.
+            // A shell's Ctrl-C: drop what was typed, keep the prompt. The line
+            // is a history step like a committed one, so it is handed back for
+            // the caller to remember: the screen holds the walk, the state tree
+            // holds the file, and both must learn of it. A repeat of the newest
+            // is the one line neither takes twice, as `append_history_file`
+            // reads it too.
             KeyCode::Char('c') if ctrl => {
                 let line = self.take();
-                if !self.recall.history.contains(&line) {
-                    self.remember(&line);
+                // A step on the walk is a step on the file, by the same rule:
+                // the screen holds it for the session that writes the file.
+                if self.remember(&line) {
+                    self.dropped.push(line);
                 }
+                return Action::Dropped;
             }
             KeyCode::Char('d') if ctrl && self.ed.buf.is_empty() => return Action::Eof,
             KeyCode::Char('d') if ctrl => self.ed.delete(),
@@ -2475,15 +2499,17 @@ impl Screen {
     }
 
     /// Remember a submitted line, unless it is a blank, a leading space or a
-    /// repeat of the newest.
-    pub fn remember(&mut self, line: &str) {
+    /// repeat of the newest. Returns whether it became a step, which is the
+    /// rule `append_history_file` reads too.
+    pub fn remember(&mut self, line: &str) -> bool {
         if line.trim().is_empty() || line.starts_with(' ') {
-            return;
+            return false;
         }
         if self.recall.history.last().map(String::as_str) == Some(line) {
-            return;
+            return false;
         }
         self.recall.history.push(line.to_string());
+        true
     }
 
     /// An arrow over the candidates when the line put some under the prompt,
@@ -4595,14 +4621,20 @@ mod tests {
 
     /// Ctrl-C settles the line without submitting it: the prompt clears, but
     /// the line is still a history step, so Up brings back what was
-    /// cancelled. A cancelled blank is not a step, and a line the walk was
-    /// showing is already in the history and gains no second one.
+    /// cancelled. A cancelled blank is not a step, and a repeat of the newest
+    /// is not either — the one rule the file and the walk share, so a line
+    /// that is older than the newest gains a step on Ctrl-C exactly as it
+    /// would on Enter.
     #[test]
     fn a_cancelled_line_stays_a_history_step() {
         let mut screen = Screen::test_screen(40, 10);
         screen.set_history(vec!["old".into()]);
         typed(&mut screen, "cancelled");
-        press(&mut screen, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(
+            screen.apply_key(ctrl('c')),
+            Action::Dropped,
+            "the line is handed back so the caller remembers it on disk"
+        );
         assert_eq!(screen.ed.buf, "", "Ctrl-C drops what was typed");
         assert_eq!(
             screen.recall.history,
@@ -4618,18 +4650,35 @@ mod tests {
         press(&mut screen, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(screen.recall.history.len(), 2);
 
-        // Cancelling a line the walk was showing adds no second step for it,
-        // and the walk itself ends: Up starts from the newest again.
+        // A repeat of the newest is not a step, on the walk as on the file:
+        // the same rule keeps the two in agreement.
         typed(&mut screen, "newest");
         press(&mut screen, KeyCode::Enter, KeyModifiers::NONE);
         screen.commit();
-        press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
-        press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
-        assert_eq!(screen.ed.buf, "cancelled");
+        assert_eq!(screen.recall.history.last().unwrap(), "newest");
+        typed(&mut screen, "newest");
         press(&mut screen, KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(screen.recall.history.len(), 3, "no second `cancelled`");
+        assert_eq!(
+            screen.recall.history.last().unwrap(),
+            "newest",
+            "no second `newest`"
+        );
+        // Cancelling a line that is not the newest is a step, as submitting it
+        // would be; the walk restarts from the step it just pushed.
+        typed(&mut screen, "older");
+        press(&mut screen, KeyCode::Enter, KeyModifiers::NONE);
+        screen.commit();
+        typed(&mut screen, "newest");
+        press(&mut screen, KeyCode::Enter, KeyModifiers::NONE);
+        screen.commit();
+        let len = screen.recall.history.len();
         press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
-        assert_eq!(screen.ed.buf, "newest", "the walk was settled, not kept");
+        press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(screen.ed.buf, "older", "the walk reaches the older line");
+        press(&mut screen, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(screen.recall.history.len(), len + 1, "and it was a step");
+        press(&mut screen, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(screen.ed.buf, "older", "from the step it pushed");
     }
 
     #[test]

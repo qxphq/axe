@@ -289,7 +289,10 @@ invariants a change must not break.
   selection goes. A click opens what the row carries — a clipped `bash`
   command, a failed call's whole result — in place, under the row, and a second
   click or Esc puts it away. The info row is pieces (`Info`), each with its own
-  ANSI color: the caller says what a piece is, the screen how it looks. `Block`
+  ANSI color: the caller says what a piece is, the screen how it looks. A line
+  Ctrl-C settled waits on the screen (`take_dropped`) until a session writes it,
+  because the screen sees the key wherever the prompt is live and no session is
+  in reach behind a `!cmd`. `Block`
   and `separated` are the one rule for the blank row between two blocks, which
   both writers use.
 - `editor.rs` — the prompt's buffer and motions: a char cursor, the kill ring's
@@ -478,7 +481,8 @@ invariants a change must not break.
   there: one JSON string per line,
   the newest 500, the same `0600`, and `mcp-trust.json`, the approved project
   MCP files by path and content hash. A blank, a leading space and a repeat of
-  the newest are not steps.
+  the newest are not steps; a line Ctrl-C settled is a step like a submitted
+  one, with no block in the transcript to show for it.
 - A session boundary is `/new`, a resume and the process's exit alike: the
   session's `bg` tasks are killed and forgotten (`tools::end_session`), their
   undelivered notes dropped, and the title request in flight cancelled, so

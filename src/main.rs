@@ -907,6 +907,13 @@ impl Session {
                             self.startup.clear();
                             continue;
                         }
+                        // Ctrl-C: the line is gone from the prompt and stays a
+                        // history step, so it is remembered where the next
+                        // start reads it from.
+                        Some(Input::Dropped) => {
+                            self.keep_dropped(&mut screen);
+                            continue;
+                        }
                         // No chooser here: the startup list closes the moment a
                         // key is typed, so a Submit always commits.
                         Some(Input::Query(_)) => continue,
@@ -1195,6 +1202,15 @@ impl Session {
         }
         if let Err(e) = state::append_history(&self.state.cwd, line) {
             self.warn(format!("history: {e}"));
+        }
+    }
+
+    /// Write the lines Ctrl-C settled and no one has written down yet. The
+    /// screen saw the key wherever the prompt was live — idle, mid-turn,
+    /// behind a `!cmd` — so it holds them until a session can write them.
+    fn keep_dropped(&mut self, screen: &mut ui::Screen) {
+        for line in screen.take_dropped() {
+            self.keep_history(&line);
         }
     }
 
@@ -2118,6 +2134,8 @@ impl Session {
             joined.unwrap_or_else(|| "error: shell thread panicked".into())
         });
         self.ended |= ended;
+        // A line Ctrl-C settled while the command ran is a history step.
+        self.keep_dropped(screen);
         screen.set_status("");
         screen.set_alert(None);
         let command_rows: Vec<Row> = shell_rows(command, Some(false));
@@ -2254,6 +2272,9 @@ impl Session {
                 });
                 screen.set_status("");
                 screen.set_alert(None);
+                // A line Ctrl-C settled while the summary was written is a
+                // history step, like the one `!cmd` keeps.
+                self.keep_dropped(screen);
                 result
             }
             Console::Stdout => compact_request(
@@ -2512,6 +2533,9 @@ impl Session {
         for line in &read {
             self.remember(line, screen);
         }
+        // Lines Ctrl-C settled while the turn ran: the screen saw the key and
+        // holds them, and only the session can write them down.
+        self.keep_dropped(screen);
 
         // A switch no boundary reached — pressed during the last round —
         // is taken now, so the note sits below the answer and above whatever
@@ -2754,6 +2778,9 @@ impl Session {
                         if let Some(change) = startup::manage(screen, rx, &self.sid, &in_use) {
                             self.apply_provider(change);
                         }
+                        // A line Ctrl-C settled while a provider was checked is
+                        // a history step, like the ones `!cmd` keeps.
+                        self.keep_dropped(screen);
                     }
                     Console::Stdout => console.error("/provider needs a terminal"),
                 }
@@ -3005,6 +3032,9 @@ impl TurnState {
             // turn owns nothing of, so a selection still lands in the prompt.
             ui::Action::Quote => clip::quote(screen),
             ui::Action::MenuStep(_) | ui::Action::MenuAccept | ui::Action::MenuCancel => {}
+            // Ctrl-C during a turn settles the line as a history step too: the
+            // screen holds it, and the session writes it when the turn ends.
+            ui::Action::Dropped => {}
             ui::Action::None => {}
         }
         false
@@ -5689,6 +5719,59 @@ mod tests {
         held.submit(&mut screen, &queue);
         assert!(held.queued.is_empty(), "a blank line takes no queue row");
         assert!(screen.is_empty(), "and the prompt is cleared");
+    }
+
+    /// A line Ctrl-C settled while a turn ran is a history step: the screen saw
+    /// the key and holds it, since the turn has no session to write the file.
+    #[test]
+    fn a_line_ctrl_c_dropped_mid_turn_is_remembered() {
+        let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
+        let cancel = http::Cancel::new();
+        let mut screen = ui::Screen::test_screen(60, 20);
+        let mut held = TurnState::default();
+        let mut used = None;
+        screen.insert_text("half a thought");
+        held.event(
+            Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            &mut screen,
+            &queue,
+            &cancel,
+            &mut used,
+        );
+        assert_eq!(
+            screen.take_dropped(),
+            vec!["half a thought".to_string()],
+            "the line waits for the session that owns the state tree"
+        );
+        assert!(screen.take_dropped().is_empty(), "and only once");
+        assert!(screen.is_empty(), "the prompt is clear");
+    }
+
+    /// A line Ctrl-C settled reaches the file, not only the walk: that is the
+    /// whole fix, so the test reads `history.jsonl` back. A repeat of the
+    /// newest is not a second step, as in the screen's walk.
+    #[test]
+    fn a_dropped_line_is_written_to_the_history_file() {
+        state::testenv::home("ctrl-c-history", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let mut session = bare_session();
+            session.state.cwd = cwd.clone();
+            let mut screen = ui::Screen::test_screen(40, 10);
+            screen.insert_text("settled by Ctrl-C");
+            screen.apply_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            session.keep_dropped(&mut screen);
+            assert_eq!(
+                state::read_history(&cwd),
+                vec!["settled by Ctrl-C".to_string()],
+                "the next start reads it back"
+            );
+            // The same line again: the file already ends with it.
+            screen.insert_text("settled by Ctrl-C");
+            screen.apply_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            session.keep_dropped(&mut screen);
+            assert_eq!(state::read_history(&cwd).len(), 1, "a repeat is not a step");
+        });
     }
 
     #[test]

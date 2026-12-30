@@ -60,6 +60,11 @@ transcript above it is axe's own and is never the terminal's scrollback: a
 chooser closed without resuming joins it, and `/new` clears it. Keys, the
 chooser and completion are listed under `/help`.
 
+Ctrl-C settles the line on the prompt: it leaves no block in the transcript, and
+it is remembered like a submitted one — on the walk and in `history.jsonl` — so
+Up, and the next session, bring it back. A line settled while a `!cmd`, a
+`/compact` or a provider check runs is remembered the same way.
+
 What axe says has its own marks — `█` for the user's line, `▷` and `✓`/`✗` for
 a call, `⏺` for a child session, `◦` for a notice, `axe:` for a harness line —
 and its colors are the terminal's own named ANSI, never an RGB of its own, so
@@ -254,7 +259,7 @@ nor `HOME` naming an absolute directory axe says so and keeps nothing.
 | file | contents |
 | --- | --- |
 | `state.json` | model, thinking levels, thoughts toggle |
-| `history.jsonl` | prompt lines typed here, newest 500 |
+| `history.jsonl` | prompt lines typed here, newest 500; a line Ctrl-C settled counts |
 | `mcp-trust.json` | approved project MCP files, by path and content hash |
 | `plan/` | explore mode's writable directory, kept across sessions |
 | `sessions/<id>.json` | title, summary, dates, message count |
