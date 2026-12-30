@@ -91,11 +91,13 @@ enum Cli {
     /// An argument axe does not take. Ignored, it would look like a setting
     /// that did nothing; named, it is the usage line.
     Unknown(String),
+    /// A flag axe takes with a value it cannot take: the flag and the value.
+    BadValue(String, String),
 }
 
 /// The flags a run takes. `--unsafe` and `--explore` are the two ways a
-/// session starts on a mode the config does not choose; `-C`, `-m` and
-/// `--thinking` are what an `agent` call hands a child session.
+/// session starts on a mode the config does not choose; `-C`, `-m`,
+/// `--thinking` and `--subagents` are what an `agent` call hands a child.
 #[derive(Debug, PartialEq, Default)]
 struct Options {
     /// `--unsafe` (`-u`): normal mode whatever the config says.
@@ -112,6 +114,11 @@ struct Options {
     thinking: Option<String>,
     /// `--no-session`: keep no session file and nothing in the state tree.
     no_session: bool,
+    /// `--subagents true|false`: whether this session may call `agent`.
+    /// Command-line sessions default to true; an `agent` child gets false.
+    /// `None` until the flag is supplied, so even an explicit true is not
+    /// mistaken for no flag when `upgrade` checks that no session flag came first.
+    subagents: Option<bool>,
     /// `--prompt TEXT`: one request, answered on stdout, and the process ends.
     /// The REPL never starts, so the text is a message, not a line to parse.
     prompt: Option<String>,
@@ -138,10 +145,15 @@ fn cli(mut args: impl Iterator<Item = String>) -> Cli {
             "--unsafe" | "-u" => options.unsafe_mode = true,
             "--explore" => options.explore = true,
             "--no-session" => options.no_session = true,
-            "-C" | "-m" | "--prompt" | "--thinking" => match args.next() {
+            "-C" | "-m" | "--prompt" | "--thinking" | "--subagents" => match args.next() {
                 Some(value) if arg == "-C" => options.dir = Some(value),
                 Some(value) if arg == "--prompt" => options.prompt = Some(value),
                 Some(value) if arg == "--thinking" => options.thinking = Some(value),
+                Some(value) if arg == "--subagents" => match value.as_str() {
+                    "true" => options.subagents = Some(true),
+                    "false" => options.subagents = Some(false),
+                    _ => return Cli::BadValue(arg, value),
+                },
                 Some(value) => options.model = Some(value),
                 None => return Cli::Unknown(arg),
             },
@@ -167,7 +179,7 @@ impl Cli {
 /// config lives. The manual is `INTERNAL.md`, which `about` hands the model.
 fn usage() -> String {
     format!(
-        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--thinking LEVEL] [--prompt TEXT] [--no-session] [--version | --help | upgrade]
+        "usage: axe [-u | --unsafe] [-C DIR] [-m MODEL] [--thinking LEVEL] [--subagents BOOL] [--prompt TEXT] [--no-session] [--version | --help | upgrade]
 
   axe            interactive session in the working directory
   axe < prompts  one request per line; stdout is the model's text
@@ -177,6 +189,7 @@ fn usage() -> String {
   -m MODEL       start on MODEL (`provider/id`), over the state and the config
   --thinking     start on a thinking level, over the state and the config
   --no-session   keep no session file and nothing under the state tree
+  --subagents BOOL  allow the agent tool (true, the default, or false)
   --prompt TEXT  one request on a pipe: stdout is its answer, then axe exits
   --version      print the version and exit
   --help         print this and exit
@@ -219,6 +232,15 @@ fn main() {
             crate::text::err(&format!("\n{}", usage()));
             std::process::exit(2);
         }
+        Cli::BadValue(flag, value) => {
+            crate::text::warn(&format!(
+                "{}: cannot take {} (expected true or false)",
+                strip_control(&flag),
+                strip_control(&value)
+            ));
+            crate::text::err(&format!("\n{}", usage()));
+            std::process::exit(2);
+        }
         Cli::Run(_) => {}
     }
     // The directory the session runs in: the real cwd, set before anything
@@ -256,6 +278,7 @@ fn main() {
     // that follows a raw one is unusable.
     signals::install();
     let start = asked.start();
+    tools::set_subagents(options.subagents.unwrap_or(true));
     let result = startup::run(start, options);
     reap();
     if let Err(e) = result {
@@ -3639,20 +3662,21 @@ mod tests {
             })
         );
         // What an `agent` call hands its child: a directory, a model, a
-        // thinking level, and a session that leaves no file.
+        // thinking level, a session that leaves no file, and no recursion.
         assert_eq!(
-            cli(args("-C sub -m m/m --thinking high --no-session").into_iter()),
+            cli(args("-C sub -m m/m --thinking high --no-session --subagents false").into_iter()),
             Cli::Run(Options {
                 dir: Some("sub".into()),
                 model: Some("m/m".into()),
                 thinking: Some("high".into()),
                 no_session: true,
+                subagents: Some(false),
                 ..Options::default()
             })
         );
         // A flag that wants a value and has none is an argument axe does not
         // take, not a session that silently ran without it.
-        for arg in ["-C", "-m", "--thinking"] {
+        for arg in ["-C", "-m", "--thinking", "--subagents"] {
             assert_eq!(
                 cli(args(arg).into_iter()),
                 Cli::Unknown(arg.to_string()),
@@ -3677,6 +3701,16 @@ mod tests {
             cli(args("upgrade --nope").into_iter()),
             Cli::Unknown("--nope".to_string())
         );
+        assert_eq!(
+            cli(args("--subagents perhaps").into_iter()),
+            Cli::BadValue("--subagents".into(), "perhaps".into()),
+            "the value, not the flag, is what axe cannot take"
+        );
+        assert_eq!(
+            cli(args("--subagents true upgrade").into_iter()),
+            Cli::Unknown("upgrade".into()),
+            "an explicit default is still a flag before upgrade"
+        );
         // Anything else is named, not ignored: a flag that does nothing reads
         // as a setting that did nothing.
         for arg in ["--nope", "notes.txt"] {
@@ -3697,6 +3731,7 @@ mod tests {
             "-m MODEL",
             "--thinking",
             "--no-session",
+            "--subagents",
             "< prompts",
             "commands:",
             "upgrade",

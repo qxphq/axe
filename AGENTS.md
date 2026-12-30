@@ -20,9 +20,12 @@ invariants a change must not break.
    output is the child's final text and whose trace is display-only: the call
    returns the id at once, and `bg wait` or the `[bg]` note brings the answer.
    The prompt arrives as one message, so no line of it
-   is ever parsed as a command. Messaging, a roster and continuing a child are
-   not in it. MCP servers are the one addition that is a capability
-   axe will never build in, and they are additive — no built-in tool moves
+   is ever parsed as a command. Recursive agents are not allowed: the child
+   gets `--subagents false`, which keeps `agent` out of its tool array and
+   refuses a direct call; command-line sessions default to `--subagents true`.
+   Messaging, a roster and continuing a child are not in it. MCP servers are
+   the one addition that is a capability axe will never build in, and they are
+   additive — no built-in tool moves
    behind one. One feature per change.
 3. **Small surface.** Twenty-eight modules; a new module needs a separate concern,
    not a line count.
@@ -230,7 +233,7 @@ invariants a change must not break.
 ## Architecture
 
 - `main.rs` — what a session is: the flags (`-C`, `-m`, `--thinking`,
-  `--explore`, `--prompt`, `--no-session`), the lifecycle (startup chooser,
+  `--subagents`, `--explore`, `--prompt`, `--no-session`), the lifecycle (startup chooser,
   `/sessions`, `/new`,
   naming), model and thinking selection (a chooser that typing narrows),
   slash commands, driving a turn (`messages_turn`, `turn`), and the screen's sink

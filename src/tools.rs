@@ -74,7 +74,7 @@ const ABOUT: Spec = Spec {
 
 const AGENT: Spec = Spec {
     name: "agent",
-    description: "Run a prompt in a fresh axe session — its own history and working directory — as a `bg` task and return its task id at once. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model and thinking level unless `model` or `thinking` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); this transcript keeps one summary row for the call, naming its task; the child's trace is display-only, though a failed child's result carries its exit status and the last words of its trace. The child's final text is the task's output: `bg wait` blocks for it, or it arrives as a `[bg]` note, and the child is killed with this session like any bg task. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
+    description: "Run a prompt in a fresh axe session — its own history and working directory — as a `bg` task and return its task id at once. The prompt is one message, whole: newlines are its own, and nothing in it is taken for a command. The child sees none of this conversation, so `prompt` must carry what it needs. It starts in this session's mode, and on this session's model and thinking level unless `model` or `thinking` names another. It keeps no session file and leaves nothing in the state tree (an explore-mode child may write its scratch, not a plan directory); the child starts with `--subagents false`, so it has no `agent` tool. This transcript keeps one summary row for the call, naming its task; the child's trace is display-only, though a failed child's result carries its exit status and the last words of its trace. The child's final text is the task's output: `bg wait` blocks for it, or it arrives as a `[bg]` note, and the child is killed with this session like any bg task. A result past the cap names an owner-only file holding the whole text. Network unconfined.",
     parameters: r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The task for the child session; it sees none of this conversation"},"cwd":{"type":"string","description":"Working directory the child starts in, relative to this session's; default this session's"},"model":{"type":"string","description":"provider/id for the child; default this session's model"},"thinking":{"type":"string","description":"Thinking level for the child; default this session's"}},"required":["prompt"]}"#,
 };
 
@@ -240,7 +240,9 @@ static CATALOGUE: Mutex<Option<Catalogue>> = Mutex::new(None);
 /// The `tools` array: the built-in schemas and whatever an MCP server
 /// contributed. It is the cached prefix, so it is rebuilt only when the MCP
 /// catalogue grew — at startup, and when the user runs `/mcp load` — and a
-/// tool once in it stays.
+/// tool once in it stays. `--subagents` is fixed before the first build, so a
+/// session started with `--subagents false` simply omits `agent` from the array
+/// it builds.
 pub fn definitions() -> Arc<Value> {
     catalogue(|c| c.tools.clone())
 }
@@ -272,7 +274,11 @@ fn catalogue<T>(read: impl FnOnce(&Catalogue) -> T) -> T {
                 })
                 .collect()
         });
-        let mut all = builtin.clone();
+        let mut all: Vec<Value> = builtin
+            .iter()
+            .filter(|tool| subagents() || tool["function"]["name"] != "agent")
+            .cloned()
+            .collect();
         all.extend(crate::mcp::definitions());
         let tools = Value::Array(all);
         let bytes = tools.to_string().len() as u64;
@@ -946,6 +952,18 @@ pub(crate) fn set_agent_model(spec: Option<String>) {
 /// the model for the same reason.
 static AGENT_THINKING: Mutex<Option<String>> = Mutex::new(None);
 
+/// Whether this session may call `agent`, set once from `--subagents` before
+/// startup builds the tool catalogue. Command-line sessions default to true.
+static SUBAGENTS: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_subagents(allowed: bool) {
+    SUBAGENTS.store(allowed, Ordering::SeqCst);
+}
+
+pub(crate) fn subagents() -> bool {
+    SUBAGENTS.load(Ordering::SeqCst)
+}
+
 /// The thinking level an `agent` call that names none hands its child: the one
 /// this session settled on, so a child in another directory does not start on a
 /// level of its own.
@@ -1033,6 +1051,9 @@ fn tail(text: &str, lines: usize) -> String {
 /// child's stdout is its answer and its stderr the harness's own lines, which
 /// is its trace.
 fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
+    if !subagents() {
+        return "error: agent: subagents are disabled for this session".to_string();
+    }
     let prompt = match string(args, "prompt") {
         Ok(prompt) => prompt,
         Err(e) => return e,
@@ -1094,6 +1115,7 @@ fn agent(args: &Value, cancel: &Cancel, mode: Mode) -> String {
     // wrote can reach a shell the child's mode refuses. The environment is
     // inherited — the child needs the provider keys, HOME and PATH.
     cmd.arg("--no-session");
+    cmd.arg("--subagents").arg("false");
     cmd.arg("--prompt").arg(prompt);
     cmd.arg(if mode.explore() {
         "--explore"

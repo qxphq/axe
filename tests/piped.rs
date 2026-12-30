@@ -581,6 +581,19 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     assert!(
         child_bodies
             .iter()
+            .all(|body| !body.contains("\"name\":\"agent\"")),
+        "a real agent child has no agent tool: {child_bodies:?}"
+    );
+    assert!(
+        bodies.iter().any(|body| {
+            working_dir_of(body).as_deref() != Some(&sub_marker)
+                && body.contains("\"name\":\"agent\"")
+        }),
+        "the command-line parent keeps the agent tool"
+    );
+    assert!(
+        child_bodies
+            .iter()
             .all(|body| body.contains("explore mode: on")),
         "the child stayed on its parent's mode"
     );
@@ -994,6 +1007,64 @@ fn a_prompt_flag_is_one_message_no_line_of_it_a_command() {
     assert!(
         !dir.join("state/axe/projects").exists(),
         "--no-session wrote under the state tree"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--subagents false` cannot recurse: its request has no `agent` schema, and
+/// a provider's forged call gets a refusal rather than another process.
+#[test]
+fn disabled_subagents_cannot_spawn_an_agent() {
+    let dir = scratch("agent-recursion");
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    thread::spawn(move || {
+        let mut round = 0;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            if head.starts_with("GET /v1/models") {
+                answer(
+                    &mut stream,
+                    "{\"data\":[{\"id\":\"m\",\"context_length\":200000}]}",
+                    "application/json",
+                );
+                continue;
+            }
+            seen.lock().unwrap().push(body.clone());
+            round += 1;
+            let reply = if round == 1 {
+                sse(
+                    "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":\"{\\\"prompt\\\":\\\"again\\\"}\"}}]}",
+                    "\"tool_calls\"",
+                )
+            } else {
+                sse("{\"content\":\"refused\"}", "null")
+            };
+            answer(&mut stream, &reply, "text/event-stream");
+        }
+    });
+    write_config(&dir, port);
+    let out = run(
+        &dir,
+        &["--no-session", "--subagents", "false", "--prompt", "review"],
+        None,
+        &envs(&dir),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("subagents are disabled for this session"),
+        "{stderr:?}"
+    );
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(!bodies[0].contains("\"name\":\"agent\""), "{bodies:?}");
+    assert!(
+        bodies[1].contains("subagents are disabled for this session"),
+        "{bodies:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

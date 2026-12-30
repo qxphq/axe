@@ -90,6 +90,7 @@ the model and its reasoning level, Shift+Tab flips the mode.
 | `--explore` / `--unsafe` | name the starting mode, whatever the config says |
 | `--prompt TEXT` | one request, answer on stdout, then exit |
 | `--no-session` | keep no session file and nothing under the state tree |
+| `--subagents BOOL` | allow the `agent` tool (`true`, the default, or `false`) |
 | `axe upgrade` | rebuild this install: nix profile, or install.sh |
 
 ## Modes
@@ -120,8 +121,9 @@ array, so the prefix stays byte-identical between requests and the provider can
 cache it.
 
 The model gets nine tools: `read`, `write`, `edit`, `bash`, `bg`, `agent`,
-`about`, `fetch` and `web_search`, plus MCP servers' own. There is no `glob`,
-`grep` or `list`; `bash` with `rg` and `fd` covers those. Confinement is in the
+`about`, `fetch` and `web_search`, plus MCP servers' own. An `agent` child has
+no `agent` tool (`--subagents false`): recursive agents are refused. There is
+no `glob`, `grep` or `list`; `bash` with `rg` and `fd` covers those. Confinement is in the
 kernel, never a leading-word check: Landlock plus seccomp on Linux.
 
 ## Documentation
