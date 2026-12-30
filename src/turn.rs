@@ -277,6 +277,9 @@ pub struct Turn<'a> {
     pub explore: Option<&'a AtomicBool>,
     /// A line typed while the turn runs, taken at the next round boundary.
     pub queue: Option<&'a Queue>,
+    /// A `[bg]` note opened this turn, not a line the user typed: a reply
+    /// with no text is silence, not a round that returned nothing.
+    pub quiet: bool,
     pub cancel: &'a Cancel,
 }
 
@@ -442,9 +445,11 @@ pub fn run_turn(
             history.push(assistant_message(&reply));
             if let Some(why) = cut {
                 sink.cut(why);
-            } else if reply.text.trim().is_empty() {
+            } else if reply.text.trim().is_empty() && !turn.quiet {
                 // Neither text nor a call: the turn would end with nothing
                 // above the user's line, so the line says what the reply did.
+                // A `[bg]` note is answered with nothing when it needs
+                // nothing: there the empty reply is the answer.
                 sink.cut(&format!(
                     "the model returned nothing ({})",
                     crate::summary::no_text(&reply)
@@ -687,6 +692,7 @@ mod tests {
             mode: tools::Mode::Normal,
             explore: None,
             queue,
+            quiet: false,
             cancel,
         }
     }
@@ -987,6 +993,32 @@ mod tests {
         assert!(
             line.contains("returned nothing") && line.contains("finish reason: stop"),
             "{line}"
+        );
+    }
+
+    /// A `[bg]` note's turn is the model's to answer: an empty reply is
+    /// silence, so nothing is said about it.
+    #[test]
+    fn a_quiet_turn_answers_an_empty_reply_with_silence() {
+        use crate::http::support::{sse, Server};
+
+        let server = Server::new(vec![sse(&[
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ])]);
+        let cancel = Cancel::new();
+        let turn = Turn {
+            quiet: true,
+            ..turn_at(&server.ep, &cancel, None)
+        };
+        let mut history = log();
+        let mut sink = Recorder::default();
+        run_turn(&turn, &mut history, &mut sink).unwrap();
+        assert_eq!(history.0.len(), 2, "the empty answer is still in history");
+        assert!(
+            !sink.seen.iter().any(|line| line.starts_with("cut:")),
+            "nothing is said about it: {:?}",
+            sink.seen
         );
     }
 

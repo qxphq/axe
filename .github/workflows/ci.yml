@@ -124,12 +124,13 @@ jobs:
         run: |
           # An `agent` call starts a sessionless child as a bg task: the turn
           # goes on, and the child's final text reaches the model as the task's
-          # output, which the transcript shows as its `[bg]` note. `once:` asks
-          # the mock for the call once: an instant tool would loop on it.
+          # output. The note that brings it is not echoed: the transcript shows
+          # the model's answer alone. `once:` asks the mock for the call once:
+          # an instant tool would loop on it.
           ./harness.py --size 80x24 --scroll 0 --wait 1 \
             'once:tool:agent:{"prompt":"text:child answer"}' \
             --expect '⏺  agent (text:child answer, background task 1)' \
-            --expect '[bg] task 1: exit 0' --expect 'child answer'
+            --refute '[bg] task 1' --expect 'child answer'
 
       - name: Alt+Q asks the host selection
         run: |

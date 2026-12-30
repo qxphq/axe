@@ -72,7 +72,9 @@ invariants a change must not break.
    `web_search` at 1 MiB/20
    results; a `bash`, `bg`, `agent` or MCP result cut to fit names an owner-only file holding
    the whole text, so the middle is never reachable only by re-running the
-   command that wrote it.
+   command that wrote it. A `[bg]` note is not echoed and opens a turn of its
+   own: the transcript shows only the model's answer, and an empty answer to a
+   note is silence — no line says the round returned nothing.
 8. **No approval prompts.** Bash runs unprompted by explicit user decision. Do not
    add a permission layer without being asked. A directory's `AGENTS.md` and its
    skills also load without a question: a trust prompt gates text the model could
@@ -613,7 +615,7 @@ answers `text:done` instead.
 ./harness.py --size 80x24 --scroll 0 --wait 1 \
   'once:tool:agent:{"prompt":"text:child answer"}' \
   --expect '⏺  agent (text:child answer, background task 1)' \
-  --expect '[bg] task 1: exit 0' --expect 'child answer'
+  --refute '[bg] task 1: exit 0' --expect 'child answer'
 ```
 
 MCP is checked with a project file that names `sh` and a fixture server: the

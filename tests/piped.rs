@@ -550,9 +550,10 @@ fn an_agent_call_runs_a_child_session_whose_trace_stays_out_of_the_request() {
     // task's exit delivers: a piped run has no prompt to wake.
     assert!(stdout.contains("parent done"), "{stdout:?}");
     // The transcript carries the child's summary row, not its trace; the
-    // answer is the task's output, which the exit note brought.
+    // answer is the task's output, which the exit note brought — and the
+    // note itself is not echoed: the model's answer is all that shows.
     assert!(stderr.contains("⏺  agent (child-prompt"), "{stderr:?}");
-    assert!(stderr.contains("◦ [bg] task 1: exit 0"), "{stderr:?}");
+    assert!(!stderr.contains("◦ [bg]"), "{stderr:?}");
     assert!(
         !stderr.contains("about ✓"),
         "the trace is not the transcript: {stderr:?}"

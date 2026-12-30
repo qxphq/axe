@@ -922,12 +922,12 @@ impl Session {
                 }
             };
             // A committed line is echoed by `readline`; a queued one was not.
-            // A note is the harness's, so the transcript shows it as a notice.
+            // A note is the harness's, not the user's, and the transcript
+            // shows only what the model answers it with: a task's end is
+            // silence until the model says otherwise.
             if was_queued {
                 screen.echo_user(&line);
                 self.remember(&line, &mut screen);
-            } else if note {
-                screen.output(&format!("◦ {}\n", line.trim_end()));
             }
             let cmd = self.dispatch(
                 &line,
@@ -948,7 +948,14 @@ impl Session {
                         .filter(|line| matches!(parse_command(line), Command::Thoughts))
                         .count();
                     let owed = flips % 2 == 1;
-                    pending.extend(self.messages_turn(&input, owed, &tx, &rx, &mut screen)?);
+                    pending.extend(self.messages_turn(
+                        &input,
+                        owed,
+                        note,
+                        &tx,
+                        &rx,
+                        &mut screen,
+                    )?);
                 }
                 Cmd::Shell(command) => pending.extend(self.shell(&command, &mut screen, &rx)),
                 Cmd::Compact => pending.extend(self.compact(&mut Console::Screen {
@@ -983,7 +990,7 @@ impl Session {
             let cancel = http::Cancel::new();
             let mut sink = PlainSink::flush_top().with_thoughts(self.state.thoughts);
             self.record(json!({ "role": "user", "content": prompt }));
-            if let Err(e) = self.turn(&mut sink, &cancel) {
+            if let Err(e) = self.turn(&mut sink, &cancel, false) {
                 crate::text::warn(&e);
             }
             self.finalize_session();
@@ -1024,7 +1031,7 @@ impl Session {
                     // No naming request: a piped run is over when its answer
                     // is, and the session takes its first request as its title
                     // when it is finalized.
-                    if let Err(e) = self.turn(&mut sink, &cancel) {
+                    if let Err(e) = self.turn(&mut sink, &cancel, false) {
                         crate::text::warn(&e);
                     }
                     self.piped_notes(false);
@@ -1068,12 +1075,11 @@ impl Session {
                 crate::tools::take_note()
             };
             let Some(note) = note else { break };
-            crate::text::err(&format!("◦ {}\n", note.trim_end()));
             self.auto_compact(&note, &mut Console::Stdout);
             let cancel = http::Cancel::new();
             let mut sink = PlainSink::default().with_thoughts(self.state.thoughts);
             self.record(json!({ "role": "user", "content": note }));
-            if let Err(e) = self.turn(&mut sink, &cancel) {
+            if let Err(e) = self.turn(&mut sink, &cancel, true) {
                 crate::text::warn(&e);
             }
             self.flush_warnings(None);
@@ -2373,10 +2379,12 @@ impl Session {
     /// Run one turn on its own thread while this one keeps drawing.
     /// `owed`: a `/thoughts` queued behind this request already flipped the
     /// setting the transcript shows, so the turn starts from the flipped one.
+    /// `quiet`: a `[bg]` note opened this turn, not a line the user typed.
     fn messages_turn(
         &mut self,
         input: &str,
         owed: bool,
+        quiet: bool,
         tx: &Sender<Event>,
         rx: &Receiver<Event>,
         screen: &mut ui::Screen,
@@ -2457,6 +2465,7 @@ impl Session {
                     mode,
                     explore: Some(turn_explore),
                     queue: Some(&turn_queue),
+                    quiet,
                     cancel: turn_cancel,
                 };
                 let result = turn::run_turn(&turn, &mut live, &mut sink);
@@ -2602,7 +2611,13 @@ impl Session {
         screen.notify(crate::text::notification(notify.via, "axe", &body, tmux));
     }
 
-    fn turn(&mut self, sink: &mut dyn Sink, cancel: &http::Cancel) -> Result<(), String> {
+    /// `quiet`: a `[bg]` note opened the turn, so an empty reply is silence.
+    fn turn(
+        &mut self,
+        sink: &mut dyn Sink,
+        cancel: &http::Cancel,
+        quiet: bool,
+    ) -> Result<(), String> {
         // A piped turn starts the same way: no earlier turn's reasoning rides
         // into this request.
         self.messages.drop_reasoning();
@@ -2623,6 +2638,7 @@ impl Session {
             mode: self.mode,
             explore: None,
             queue: None,
+            quiet,
             cancel,
         };
         let mut live = Live {
@@ -3560,7 +3576,7 @@ mod tests {
         );
 
         session
-            .messages_turn("go on", false, &tx, &rx, &mut screen)
+            .messages_turn("go on", false, false, &tx, &rx, &mut screen)
             .unwrap();
         let roles: Vec<&str> = session
             .messages
@@ -3629,13 +3645,13 @@ mod tests {
         let mut session = session_at(&server);
         session.record(json!({ "role": "user", "content": "hi" }));
         session
-            .turn(&mut PlainSink::default(), &http::Cancel::new())
+            .turn(&mut PlainSink::default(), &http::Cancel::new(), false)
             .unwrap();
         let first = body_of(&server.text());
         session.set_mode(tools::Mode::Normal);
         session.record(json!({ "role": "user", "content": "again" }));
         session
-            .turn(&mut PlainSink::default(), &http::Cancel::new())
+            .turn(&mut PlainSink::default(), &http::Cancel::new(), false)
             .unwrap();
         let second = body_of(&server.text());
 
@@ -4374,7 +4390,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(40, 20);
 
         let leftover = session
-            .messages_turn("say hello", false, &tx, &rx, &mut screen)
+            .messages_turn("say hello", false, false, &tx, &rx, &mut screen)
             .unwrap();
         assert!(leftover.is_empty());
         assert_eq!(session.messages.conversation()[0]["content"], "say hello");
@@ -4401,7 +4417,7 @@ mod tests {
         let (tx, rx) = events();
         let mut screen = ui::Screen::test_screen(40, 20);
         session
-            .messages_turn("go", true, &tx, &rx, &mut screen)
+            .messages_turn("go", true, false, &tx, &rx, &mut screen)
             .unwrap();
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("pondering")), "{rows:?}");
@@ -4422,7 +4438,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
 
         session
-            .messages_turn("look it up", false, &tx, &rx, &mut screen)
+            .messages_turn("look it up", false, false, &tx, &rx, &mut screen)
             .unwrap();
         assert_eq!(
             session.messages.conversation()[1]["tool_calls"][0]["id"],
@@ -4442,7 +4458,7 @@ mod tests {
         let mut screen = ui::Screen::test_screen(60, 20);
 
         let leftover = session
-            .messages_turn("do it", false, &tx, &rx, &mut screen)
+            .messages_turn("do it", false, false, &tx, &rx, &mut screen)
             .unwrap();
         assert!(leftover.is_empty());
         assert_eq!(
@@ -4471,7 +4487,7 @@ mod tests {
         tx.send(Event::Key(esc)).unwrap();
 
         session
-            .messages_turn("stop me", false, &tx, &rx, &mut screen)
+            .messages_turn("stop me", false, false, &tx, &rx, &mut screen)
             .unwrap();
         let rows = screen.transcript();
         assert!(
@@ -4491,7 +4507,7 @@ mod tests {
         let (tx, rx) = events();
         let mut screen = ui::Screen::test_screen(60, 20);
         session
-            .messages_turn("go", false, &tx, &rx, &mut screen)
+            .messages_turn("go", false, false, &tx, &rx, &mut screen)
             .unwrap();
         let rows = screen.transcript();
         assert!(rows.iter().any(|row| row.contains("half")), "{rows:?}");
@@ -4514,7 +4530,7 @@ mod tests {
         tx.send(Event::Eof).unwrap();
 
         session
-            .messages_turn("go", false, &tx, &rx, &mut screen)
+            .messages_turn("go", false, false, &tx, &rx, &mut screen)
             .unwrap();
         // The paste went into the line, which the turn never took: the event
         // loop is the only place it could land.
@@ -5103,7 +5119,9 @@ mod tests {
         session.record(json!({ "role": "user", "content": "hi" }));
         let at_request = session.messages.bytes();
         let mut sink = PlainSink::default();
-        session.turn(&mut sink, &http::Cancel::new()).unwrap();
+        session
+            .turn(&mut sink, &http::Cancel::new(), false)
+            .unwrap();
         assert_eq!(session.used, Some(32));
         assert_eq!(session.cached, 20);
         // The bytes of the round that reported the count, not of the turn's
@@ -5127,7 +5145,9 @@ mod tests {
         let mut session = session_at(&server);
         session.record(json!({ "role": "user", "content": "hi" }));
         let mut sink = PlainSink::default();
-        session.turn(&mut sink, &http::Cancel::new()).unwrap();
+        session
+            .turn(&mut sink, &http::Cancel::new(), false)
+            .unwrap();
         assert_eq!(session.used, Some(32));
         let after = session.messages.bytes() - session.used_bytes;
         assert!(after > 1000, "the tool result is past the round: {after}");

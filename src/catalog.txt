@@ -1759,6 +1759,7 @@ m	fireworks-ai	accounts/fireworks/models/qwen3p8-max	45	-	0
 m	fireworks-ai	accounts/fireworks/models/qwen4-max	53	-	0
 m	fireworks-ai	accounts/fireworks/models/ultramarine-1-flash	84	-	0
 m	fireworks-ai	accounts/fireworks/models/ultramarine-1-flash-us	84	-	0
+m	fireworks-ai	accounts/fireworks/models/ultramarine-1p5-flash	127	4	0
 m	fireworks-ai	accounts/fireworks/routers/deepseek-flash-latest	84	-	t
 m	fireworks-ai	accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex	84	-	t
 m	fireworks-ai	accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot	84	-	t
@@ -3681,7 +3682,6 @@ m	nano-gpt	Gemma-4-31B-Novelist	17	-	0
 m	nano-gpt	Gemma-4-31B-Queen	17	-	0
 m	nano-gpt	Gemma-4-31B-SDFT-Heretic-RP	17	-	0
 m	nano-gpt	Gemma-4-31B-StyleTune	17	-	0
-m	nano-gpt	TEE/deepseek-v4.1-flash	93	-	0
 m	nano-gpt	TEE/deepseek-v4.1-flash-1214	85	-	0
 m	nano-gpt	TEE/deepseek-v4.1-flash-1214-uncensored	85	-	0
 m	nano-gpt	TEE/deepseek-v4.1-flash-1214:thinking	85	-	0
@@ -3799,6 +3799,7 @@ m	nano-gpt	google/gemini-4-neon	60	-	0
 m	nano-gpt	google/gemini-flash-latest	60	-	0
 m	nano-gpt	google/gemini-flash-lite-latest	30	-	0
 m	nano-gpt	google/gemini-pro-latest	28	-	0
+m	nano-gpt	hauhaucs/qwen3.6-35b-a3b-uncensored-hauhaucs-aggressive	125	-	0
 m	nano-gpt	heabsy/cyberheabsy	29	-	0
 m	nano-gpt	heabsy/deepseek-v4.1-flash-1214-uncensored	17	-	0
 m	nano-gpt	heabsy/qwen3.8-27b-uncensored-fast	17	-	0
@@ -3893,8 +3894,14 @@ m	nano-gpt	openai/gpt-oss-20b	28	-	0
 m	nano-gpt	openai/gpt-oss-safeguard-20b	28	-	0
 m	nano-gpt	openai/gpt-sol-latest	124	-	0
 m	nano-gpt	openai/gpt-terra-latest	125	-	0
+m	nano-gpt	openuncensored/deepseek-rsi	125	-	0
+m	nano-gpt	openuncensored/deepseek-rsi:thinking	124	-	0
 m	nano-gpt	openuncensored/deepseek-v4.1-flash-1214-uncensored	125	-	0
 m	nano-gpt	openuncensored/deepseek-v4.1-flash-1214-uncensored:thinking	125	-	0
+m	nano-gpt	openuncensored/inkling-2-mini-uncensored	125	-	0
+m	nano-gpt	openuncensored/inkling-2-small-uncensored	125	-	0
+m	nano-gpt	openuncensored/kimi-k3.1-pro-uncensored	125	-	0
+m	nano-gpt	openuncensored/muse-glimmer-1.5-30b-uncensored	124	-	0
 m	nano-gpt	openuncensored/nemochonk-nano-95b-a7b-uncensored	124	-	0
 m	nano-gpt	orca/orcacyber-ergo-1.0	124	-	0
 m	nano-gpt	orca/orcacyber-flash-1.0	85	-	0
