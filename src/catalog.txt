@@ -4247,6 +4247,7 @@ m	openai	gpt-6.3-astra	124	-	0
 m	opencode	amazon-ergo-1.0	124	3	0
 m	opencode	beam-free	124	-	0
 m	opencode	cat-jam-free	124	-	0
+m	opencode	crux-alpha-free	125	-	0
 m	opencode	deepseek-v4-flash	84	-	t
 m	opencode	deepseek-v4-flash-free	84	-	0
 m	opencode	deepseek-v4-flash-vision-exp	84	-	t

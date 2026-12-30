@@ -47,7 +47,8 @@ compete in features with your shell, your tools or your OS.
 
 ## Install
 
-Every install builds from source; there are no prebuilt binaries.
+On Linux `x86_64`/`aarch64` there is a static tarball per release; every other
+platform builds from source.
 
 On NixOS — the flake, which wraps what a confined `bash` needs: `sh`, `git`,
 `gzip`, `kill`, `sha256sum`, `rg`, `fd`:
@@ -56,14 +57,17 @@ On NixOS — the flake, which wraps what a confined `bash` needs: `sh`, `git`,
 nix profile add --no-write-lock-file github:qxphq/axe#default
 ```
 
-Everywhere else — with [stable Rust](https://rustup.rs) and `git`:
+Everywhere else:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/qxphq/axe/main/install.sh | sh
 ```
 
-It runs `cargo install --git` and installs to `~/.local/bin` (`AXE_INSTALL_DIR`
-overrides); without cargo it says so and stops. Or by hand:
+On Linux it downloads the release tarball for this machine, checks its sha256
+and asks the binary to run before replacing anything. Anywhere else — or when
+that download does not run here — it needs [stable Rust](https://rustup.rs) and
+`git`, runs `cargo install --git`, and without cargo it says so and stops. Both
+install to `~/.local/bin` (`AXE_INSTALL_DIR` overrides). Or by hand:
 
 ```sh
 git clone https://github.com/qxphq/axe && cd axe && cargo build --release
@@ -75,7 +79,7 @@ git clone https://github.com/qxphq/axe && cd axe && cargo build --release
 axe              # a session in this directory
 axe --unsafe     # -u: start with write, edit and a full bash
 axe < prompts    # no terminal: one request per line, answers on stdout
-axe upgrade      # rebuild this install: nix profile, or install.sh
+axe upgrade      # replace this install: nix profile, or install.sh
 ```
 
 The first start in a terminal asks which providers to add and writes
@@ -91,7 +95,7 @@ environment. `/help` lists the commands and keys, `/model` picks the model and
 | `--prompt TEXT` | one request, answer on stdout, then exit |
 | `--no-session` | keep no session file and nothing under the state tree |
 | `--subagents BOOL` | allow the `agent` tool (`true`, the default, or `false`) |
-| `axe upgrade` | rebuild this install: nix profile, or install.sh |
+| `axe upgrade` | replace this install: nix profile, or install.sh |
 
 ## Modes
 

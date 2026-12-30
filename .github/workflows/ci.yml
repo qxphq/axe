@@ -17,6 +17,41 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
 
+  # Every release target is built on every push, and what it builds is the
+  # artifact `release.yml` publishes: a change that breaks one fails the push
+  # rather than the release. Static musl: a glibc build from these runners
+  # needs the runner's own glibc (2.39), which most servers do not have.
+  targets:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # ring compiles C, and a musl target needs musl's compiler for it.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: strip target/${{ matrix.target }}/release/axe
+      - name: Package
+        run: |
+          tar=axe-${{ matrix.target }}.tar.gz
+          cp target/${{ matrix.target }}/release/axe axe
+          tar -czf "$tar" axe
+          sha256sum "$tar" > "$tar.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axe-${{ matrix.target }}
+          path: axe-${{ matrix.target }}.tar.gz*
+          if-no-files-found: error
+
   # NixOS installs the flake and is the one build CI can run itself, so the
   # flake is evaluated on every change: a renamed input, a stale cargoLock or
   # a nixpkgs platform error would otherwise reach the first user who installs.

@@ -233,11 +233,14 @@ invariants a change must not break.
     harness, CI or doc-only change keeps the version, so it releases nothing.
     No second copy and no generated file — except `src/catalog.txt`, the
     models.dev reasoning snapshot `catalog.py` writes and `catalog.rs` embeds.
-    There are no prebuilt binaries: every install builds from source.
-    `install.sh` installs the flake on NixOS and elsewhere builds with
-    `cargo install --git` (naming cargo and stopping when the machine has
-    none). `axe upgrade` upgrades the nix profile element of a store binary,
-    refuses one the system package manager owns, and else re-runs `install.sh`.
+    There are prebuilt binaries only for Linux: CI packages a static musl
+    `x86_64`/`aarch64` tarball per version and the release workflow publishes
+    it, and `install.sh` uses one when the platform matches, the checksum
+    holds and the binary runs there. `install.sh` installs the flake on NixOS
+    and otherwise builds with `cargo install --git` (naming cargo and stopping
+    when the machine has none). `axe upgrade` upgrades the nix profile element
+    of a store binary, refuses one the system package manager owns, and else
+    re-runs `install.sh`.
 
 ## Architecture
 
@@ -374,8 +377,8 @@ invariants a change must not break.
   needs.
 - `upgrade.rs` — `axe upgrade`: a store binary belongs to a nix profile element
   and is upgraded through it; a binary under `/usr` is the package manager's;
-  every other install is the source build `install.sh` made, so the script is
-  asked again.
+  every other install is the one `install.sh` made, so the script is asked
+  again.
 
 ## Conventions
 

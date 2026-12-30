@@ -20,7 +20,7 @@ axe --no-session # keep no session file and nothing under the state tree
 axe --subagents false # refuse the agent tool; the default is true
 axe --version / --help
 axe upgrade      # replace this install: `nix profile upgrade` when the binary
-                 # lives in the store, else install.sh rebuilds from source
+                 # lives in the store, else install.sh runs again
 ```
 
 Without a terminal stdout is the model's text and the harness's own lines (tool

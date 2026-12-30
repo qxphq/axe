@@ -15,9 +15,9 @@ do not fix speculatively.
    patch for a fix, refactor, doc or internal change; minor for a new
    user-facing capability; a breaking change bumps minor too, until
    `1.0.0` is declared. That file is the only place the number lives.
-   The build refreshes `Cargo.lock`, so both are staged. Do not tag: nothing
-   is published — every install builds from source, so the version is just
-   the number the build and the banner carry.
+   The build refreshes `Cargo.lock`, so both are staged. Do not tag: a push
+   of a new version to `main` makes CI publish `v<version>`, and the release
+   workflow attach the Linux tarballs the run built.
 2. Refresh the embedded thinking catalog: `python3 catalog.py` (fetches
    models.dev v2 and rewrites `src/catalog.txt`). Stage it only if it changed;
    a network failure stops the ship.
