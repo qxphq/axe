@@ -1834,9 +1834,15 @@ impl Session {
         if mode.explore() {
             parts.push((ui::Info::Mode, "read-only".to_string()));
         }
-        // Last, so a narrow row loses the measurement before the mode.
+        // A narrow row loses the measurement before the mode.
         if let Some(speed) = self.speed {
             parts.push((ui::Info::Speed, format!("{speed:.0} t/s")));
+        }
+        // Last, so a narrow row gives the cache count up before the rate, the
+        // mode and the window: those kept it while the cache was glued to the
+        // window, and the rate was what went.
+        if let Some(cache) = self.cache() {
+            parts.push(cache);
         }
         parts
     }
@@ -1874,24 +1880,25 @@ impl Session {
     /// colors: without a count there is nothing to measure.
     fn fill(&self) -> (String, Option<u8>) {
         let used = self.used_tokens();
-        let cached = match (self.cached, self.cache_write) {
-            (0, 0) => String::new(),
-            (cached, 0) => format!(" · {} cached", scaled(cached)),
-            (0, write) => format!(" · {} written", scaled(write)),
-            (cached, write) => format!(" · {} cached, {} written", scaled(cached), scaled(write)),
-        };
         match self.context() {
             Some(ctx) => (
-                format!(
-                    "{}/{} ({}){cached}",
-                    scaled(used),
-                    scaled(ctx),
-                    percent(used, ctx)
-                ),
+                format!("{}/{} ({})", scaled(used), scaled(ctx), percent(used, ctx)),
                 Some(fullness(used, ctx)),
             ),
-            None => (format!("{}{cached}", scaled(used)), None),
+            None => (scaled(used), None),
         }
+    }
+
+    /// The cache the last request measured, as a piece of its own: a narrow row
+    /// gives it up whole instead of keeping it and cutting the rate.
+    fn cache(&self) -> Option<(ui::Info, String)> {
+        let text = match (self.cached, self.cache_write) {
+            (0, 0) => return None,
+            (cached, 0) => format!("{} cached", scaled(cached)),
+            (0, write) => format!("{} written", scaled(write)),
+            (cached, write) => format!("{} cached, {} written", scaled(cached), scaled(write)),
+        };
+        Some((ui::Info::Cache, text))
     }
 
     /// The request's size in tokens: the provider's count plus an estimate of
@@ -4841,8 +4848,8 @@ mod tests {
     }
 
     /// The fill is the measured request plus an estimate of what came after it,
-    /// and the tools array when nothing was measured; the row also reports the
-    /// cache hit the provider counted.
+    /// and the tools array when nothing was measured; the cache hit the provider
+    /// counted is a piece beside it, never part of it.
     #[test]
     fn the_fill_measures_what_the_provider_counted_and_estimates_the_rest() {
         let mut session = bare_session();
@@ -4855,7 +4862,11 @@ mod tests {
         session.used_bytes = session.messages.bytes();
         session.cached = 900;
         assert_eq!(session.used_tokens(), 1000);
-        assert!(session.fill().0.contains("cached"), "{}", session.fill().0);
+        assert!(!session.fill().0.contains("cached"), "{}", session.fill().0);
+        assert_eq!(
+            session.cache(),
+            Some((ui::Info::Cache, "900 cached".to_string()))
+        );
         let grown = session.messages.bytes();
         session.record(json!({ "role": "user", "content": "y".repeat(400) }));
         // Exactly what the request grew by, four chars to a token.

@@ -109,7 +109,7 @@ pub fn info_text(parts: &[(Info, String)]) -> String {
 /// A piece of the info row. The caller says what a piece is, not how it looks:
 /// every color below is one of the terminal's own ANSI names, so the theme the
 /// user chose decides what it actually is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Info {
     /// The directory the session runs in: dim, the color of what is only there
     /// to be read.
@@ -126,6 +126,9 @@ pub enum Info {
     /// How fast the last answer was written: a measurement, read only when
     /// wanted, so dim.
     Speed,
+    /// The cache the last request hit and wrote: also a measurement, and the
+    /// first a narrow row does without.
+    Cache,
     /// A mode that takes tools away.
     Mode,
 }
@@ -143,6 +146,7 @@ impl Info {
                 _ => ERROR_STYLE,
             },
             Info::Speed => DIM,
+            Info::Cache => DIM,
             Info::Mode => CAUTION,
         }
     }
@@ -4162,6 +4166,46 @@ mod tests {
         assert!(text.contains("Thinking…"), "{text}");
         assert!(text.contains("a long session title"), "{text}");
         assert!(text.contains("34k/1.0M (3%)"), "{text}");
+    }
+
+    /// The cache yields the row to everything ahead of it. Pushed last, a
+    /// terminal too short for the cache gives that up whole — the rate and the
+    /// mode stay legible — where the glued suffix kept the cache and cut the
+    /// rate instead.
+    #[test]
+    fn a_narrow_row_drops_the_cache_before_the_mode_and_the_rate() {
+        let row = |width: u16| {
+            let mut screen = Screen::test_screen(width, 10);
+            screen.set_info([
+                (Info::Selection, "mock/mock-1".to_string()),
+                (Info::Fill(Some(3)), "34k/1.0M (3%)".to_string()),
+                (Info::Mode, "read-only".to_string()),
+                (Info::Speed, "42 t/s".to_string()),
+                (Info::Cache, "900 cached".to_string()),
+            ]);
+            screen.draw().unwrap();
+            let y = screen.frame().status.y;
+            (0..width)
+                .map(|x| screen.test_buffer()[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
+        // Wide enough: every piece, the cache last and whole.
+        let wide = row(72);
+        assert!(wide.contains("900 cached"), "{wide:?}");
+        assert!(wide.contains("42 t/s"), "{wide:?}");
+        // Room for the window, the mode and the rate but not the cache: the
+        // cache is what goes, and at this width it goes unpainted rather than
+        // as `900 cac…`, which is where a clipped tail lands.
+        let narrow = row(60);
+        assert!(narrow.contains("34k/1.0M (3%)"), "{narrow:?}");
+        assert!(narrow.contains("read-only"), "{narrow:?}");
+        assert!(narrow.contains("42 t/s"), "{narrow:?}");
+        assert!(!narrow.contains("cached"), "{narrow:?}");
+        // Less room still: the mode is the last thing that stays.
+        let shorter = row(50);
+        assert!(shorter.contains("read-only"), "{shorter:?}");
+        assert!(!shorter.contains("cached"), "{shorter:?}");
+        assert!(!shorter.contains("t/s"), "{shorter:?}");
     }
 
     #[test]
