@@ -209,7 +209,7 @@ invariants a change must not break.
     `plan/` under the state tree, which survives exit so a plan outlives the
     session; neither is executable — and exec outside an allowlist, the
     built-in set plus the config's `explore_commands`, taken as given
-    (Landlock, plus seccomp denying `io_uring_setup` and the mode,
+    (Landlock/Seatbelt, plus seccomp denying `io_uring_setup` and the mode,
     owner and xattr calls, which Landlock cannot mediate), in a session of its
     own so it cannot `TIOCSTI` into axe's prompt; it degrades with one startup line, which the history
     carries too, because the model must not be told a rule the kernel is not
@@ -270,11 +270,11 @@ invariants a change must not break.
   itself as OSC 52 (inside tmux both plain, for its `set-clipboard`, and in a
   DCS passthrough, for outer terminals whose terminfo has no `Ms`) and to the
   tools that put a selection on it (`tmux load-buffer`, `wl-copy`, `xclip`,
-  `xsel`, tried in that order on a thread of its own; nothing
+  `xsel`, `pbcopy`, tried in that order on a thread of its own; nothing
   reports back, since OSC 52 has no answer to wait for; the escape is cut at
   100 KB, the tools take the selection whole), and the tools that
   report the host's selection (`tmux show-buffer`, `wl-paste`, `xclip`,
-  `xsel`), the order the environment puts them in, the cap, and the
+  `xsel`, `pbpaste`), the order the environment puts them in, the cap, and the
   blockquote a press lays on the prompt. A drag axe saw is its own selection
   and is quoted as it stands; any other is the host's, asked for by name.
 - `catalog.rs` — the embedded models.dev thinking snapshot: ladder, default,
@@ -364,7 +364,7 @@ invariants a change must not break.
   Brave/DuckDuckGo parsers, paging.
 - `skills.rs` — Agent Skills discovery, the frontmatter subset, the catalogue,
   and the body read on `/skill:` activation.
-- `sandbox.rs` — `unsafe` syscalls: seccomp, Landlock, exec allowlist,
+- `sandbox.rs` — `unsafe` syscalls: seccomp, Landlock, Seatbelt, exec allowlist,
   and the two directories explore mode may write: the session's scratch and the
   project's plan. The write-only ruleset an MCP server gets is built here too.
 - `signals.rs` — the other `unsafe`: SIGINT, SIGTERM and SIGHUP write one byte

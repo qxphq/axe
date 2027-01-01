@@ -39,6 +39,11 @@ fn sources() -> Vec<(&'static str, &'static [&'static str])> {
         out.push(("xclip", &["-o", "-selection", "primary"]));
         out.push(("xsel", &["-o", "-p"]));
     }
+    // macOS has no primary selection: Cmd+C is the selection, and pbpaste is
+    // the only tool that answers.
+    if cfg!(target_os = "macos") {
+        out.push(("pbpaste", &[]));
+    }
     out
 }
 
@@ -67,6 +72,9 @@ fn sinks() -> Vec<(&'static str, &'static [&'static str])> {
     if set("DISPLAY") {
         out.push(("xclip", &["-i", "-selection", "clipboard"]));
         out.push(("xsel", &["-i", "-b"]));
+    }
+    if cfg!(target_os = "macos") {
+        out.push(("pbcopy", &[]));
     }
     out
 }
