@@ -164,7 +164,10 @@ invariants a change must not break.
     The prompt box answers the mouse the same way the transcript does: a drag
     selects the line being typed — the covered cells reversed, the release
     copied and left for `Alt+Q` — a click puts the cursor where it landed, and
-    a middle click pastes the host's selection there.
+    a middle click pastes the host's selection there. A double click on the same
+    cell takes the word under it and a third press its line, in either the
+    transcript or the box, copied as a drag's is; on a call's row it closes the
+    detail the first click opened.
     A drag covers the chars its cells cross, whichever way it went; a cell past
     a row's last char is the row's end, the break that ends it. The span is
     char indices into the line, so it survives a rewrap, and an edit to the

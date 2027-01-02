@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::backend::CrosstermBackend;
 #[cfg(test)]
@@ -89,6 +89,9 @@ const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 /// Rows one wheel notch scrolls.
 const WHEEL: usize = 3;
+/// How soon the same cell pressed again is a double click, and a third press
+/// the line it is on.
+const DOUBLE: Duration = Duration::from_millis(400);
 /// The column a tool block's text starts at: after `  ▷ `, `  │ ` and the
 /// four spaces a failure's words carry.
 const TOOL_HANG: usize = 4;
@@ -672,6 +675,9 @@ pub struct Screen {
     /// The drag over the transcript: where the button went down and where the
     /// pointer is, as a row of `rows` and a text column.
     drag: Option<Drag>,
+    /// The last press of the left button: when, where, and how many in a row
+    /// — a second selects the word under it, a third its line.
+    click: Option<Click>,
     /// The drag inside the prompt box: the line as it was when the drag began,
     /// and where the button went down and the pointer is, as boundaries between
     /// the line's chars. An edit rewraps the rows, so a line that changed takes
@@ -705,6 +711,22 @@ struct Row {
     line: Line<'static>,
     /// The item of `log` this row belongs to: a click reads it.
     item: usize,
+}
+
+/// The last press of the left button, for the clicks that follow it on the
+/// same cell.
+#[derive(Clone, Copy)]
+struct Click {
+    at: Instant,
+    column: u16,
+    row: u16,
+    /// How many presses of the cell this is in a row: a double click at two, a
+    /// triple at three.
+    count: u8,
+    /// The transcript row and text column the press landed on, when it was the
+    /// transcript's: a detail the first click opened moves the rows, and the
+    /// word is the one under the pointer that clicked, not what slid under it.
+    at_row: Option<(usize, usize)>,
 }
 
 /// A mouse drag over the transcript, as a row of `rows` and a text column.
@@ -856,6 +878,7 @@ impl Screen {
             rebuilt: 0,
             expanded: None,
             drag: None,
+            click: None,
             pdrag: None,
             copied: None,
             spin: 0,
@@ -1667,6 +1690,7 @@ impl Screen {
         self.follow_tail();
         self.expanded = None;
         self.drop_selection();
+        self.click = None;
         self.copied = None;
         self.menu = None;
         self.name.clear();
@@ -2166,11 +2190,59 @@ impl Screen {
                 self.drop_selection();
                 self.pdrag = None;
                 if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.click = None;
                     self.dirty = true;
                     return;
                 }
+                let (clicks, was) = self.clicks(&mouse);
                 if let Some(at) = prompt_at(self, mouse.row, mouse.column) {
-                    self.pdrag = Some((self.ed.buf.clone(), at, at));
+                    if clicks > 1 {
+                        // A double click takes the word under the pointer, a
+                        // third press its line, as a terminal's selection does.
+                        if let Some((lo, hi)) = prompt_word_span(&self.ed.buf, at.0, clicks >= 3) {
+                            self.pdrag = Some((self.ed.buf.clone(), (lo, true), (hi - 1, true)));
+                        }
+                    } else {
+                        self.pdrag = Some((self.ed.buf.clone(), at, at));
+                    }
+                    self.dirty = true;
+                    return;
+                }
+                if clicks > 1 {
+                    // The word under the pointer, not a detail: what the first
+                    // click opened closes again, and the word is the one that
+                    // was under the pointer before the rows moved.
+                    if self.expanded.is_some() {
+                        self.collapse();
+                    }
+                    let at = match was {
+                        Some(at) => Some(at),
+                        None => self
+                            .viewport()
+                            .filter(|&(top, _, vy)| mouse.row >= vy && mouse.row < top)
+                            .map(|(_, start, vy)| {
+                                (start + usize::from(mouse.row - vy), col(mouse.column))
+                            }),
+                    };
+                    // The rows the collapse put back are laid out again on the
+                    // way in, not at the next paint.
+                    let cols = self.cols();
+                    self.sync_rows(cols);
+                    if let Some((row, column)) = at.filter(|&(_, c)| c != usize::MAX) {
+                        if let Some(c) = self.click.as_mut() {
+                            c.at_row = Some((row, column));
+                        }
+                        let cols = self
+                            .rows
+                            .get(row)
+                            .and_then(|row| word_cols(&row.line, column, clicks >= 3));
+                        if let Some((lo, hi)) = cols {
+                            self.drag = Some(Drag {
+                                anchor: (row, lo),
+                                head: (row, hi),
+                            });
+                        }
+                    }
                     self.dirty = true;
                     return;
                 }
@@ -2179,6 +2251,9 @@ impl Screen {
                     return;
                 }
                 let at = (start + usize::from(mouse.row - vy), col(mouse.column));
+                if let Some(c) = self.click.as_mut() {
+                    c.at_row = Some(at);
+                }
                 self.drag = Some(Drag {
                     anchor: at,
                     head: at,
@@ -2186,6 +2261,9 @@ impl Screen {
                 self.dirty = true;
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                // The pointer moved between press and release: that is a drag,
+                // and no part of a double click.
+                self.click = None;
                 if let Some((anchor, _)) = self.prompt_drag() {
                     if let Some(at) = prompt_at(self, mouse.row, mouse.column) {
                         self.pdrag = Some((self.ed.buf.clone(), anchor, at));
@@ -2316,6 +2394,30 @@ impl Screen {
             out.push(slice_cols(line, from, to).trim_end().to_string());
         }
         out.join("\n").trim_end().to_string()
+    }
+
+    /// How many clicks in a row a press is: the same cell pressed again within
+    /// `DOUBLE` counts one higher, up to a triple. The press is remembered for
+    /// the next one.
+    fn clicks(&mut self, mouse: &MouseEvent) -> (u8, Option<(usize, usize)>) {
+        let now = Instant::now();
+        let (count, was) = match self.click {
+            Some(c)
+                if (c.column, c.row) == (mouse.column, mouse.row)
+                    && now.duration_since(c.at) <= DOUBLE =>
+            {
+                ((c.count + 1).min(3), c.at_row)
+            }
+            _ => (1, None),
+        };
+        self.click = Some(Click {
+            at: now,
+            column: mouse.column,
+            row: mouse.row,
+            count,
+            at_row: None,
+        });
+        (count, was)
     }
 
     /// The drag inside the prompt box, as the boundaries the press and the
@@ -3187,6 +3289,60 @@ fn prompt_span(map: &PromptMap, lo: usize, hi: usize) -> Vec<(usize, usize, usiz
         }
     }
     out
+}
+
+/// The chars a click in the prompt box takes: the word under it, or its line
+/// when the click came a third time. `None` where they cover no char.
+fn prompt_word_span(buf: &str, at: usize, line_wide: bool) -> Option<(usize, usize)> {
+    let chars: Vec<char> = buf.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let at = at.min(chars.len());
+    let (lo, hi) = if line_wide {
+        let lo = chars[..at]
+            .iter()
+            .rposition(|&c| c == '\n')
+            .map_or(0, |i| i + 1);
+        let hi = chars[at..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map_or(chars.len(), |i| at + i);
+        (lo, hi)
+    } else {
+        token_span(buf, at)
+    };
+    (lo < hi).then_some((lo, hi))
+}
+
+/// The columns a click on a transcript row takes: the word under the cell, or
+/// the row's line when the click came a third time. `None` where the span
+/// covers no char of the row.
+fn word_cols(line: &Line<'static>, col: usize, line_wide: bool) -> Option<(usize, usize)> {
+    let mut starts = Vec::new();
+    let mut text = String::new();
+    let mut at = 0usize;
+    for span in &line.spans {
+        for c in span.content.chars() {
+            starts.push(at);
+            at += c.width().unwrap_or(1).max(1);
+            text.push(c);
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let (lo, hi) = if line_wide {
+        (0, text.trim_end().chars().count())
+    } else {
+        // The char the cell covers; a cell past the row's end is its last one.
+        let i = starts
+            .iter()
+            .position(|&s| s > col)
+            .map_or(starts.len(), |i| i);
+        token_span(&text, i.saturating_sub(1))
+    };
+    (lo < hi).then(|| (starts[lo], starts[hi - 1]))
 }
 
 /// The chars from the start of the whitespace-delimited token the cursor is in
@@ -5999,6 +6155,93 @@ mod tests {
         assert!(plain, "the highlight outlived its selection");
     }
 
+    /// The same cell pressed again soon after is a double click: it takes the
+    /// word under the pointer instead of opening anything, and a third press
+    /// takes the whole row.
+    #[test]
+    fn a_double_click_takes_the_word_and_a_triple_the_line() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.output("first line\n");
+        screen.draw().unwrap();
+        let top = screen.frame_top();
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD + 7,
+            row: top - 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        let press = |screen: &mut Screen| {
+            screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+            screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        };
+        press(&mut screen);
+        assert_eq!(screen.copied(), None, "one click is no selection");
+        press(&mut screen);
+        assert_eq!(screen.copied(), Some("line"));
+        press(&mut screen);
+        assert_eq!(screen.copied(), Some("first line"));
+    }
+
+    /// A double click on a call's row is a selection, not a detail: what the
+    /// first click opened closes again.
+    #[test]
+    fn a_double_click_closes_the_detail_it_opens() {
+        let mut screen = Screen::test_screen(40, 24);
+        screen.insert_opens(
+            vec![Line::from("  ✚ tool")],
+            vec![Some(Arc::new(Detail {
+                title: "✗ tool".to_string(),
+                text: "line 1\n".to_string(),
+            }))],
+            Block::Tool,
+        );
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "✚ tool");
+        screen.click = None;
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: PAD + 4,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let press = |screen: &mut Screen| {
+            screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+            screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        };
+        press(&mut screen);
+        assert!(screen.detail_open());
+        press(&mut screen);
+        assert!(!screen.detail_open());
+        assert_eq!(screen.copied(), Some("tool"));
+    }
+
+    /// A double click in the prompt box takes the word under the pointer, and
+    /// a third press its line.
+    #[test]
+    fn a_double_click_in_the_prompt_box_takes_the_word() {
+        let mut screen = Screen::test_screen(40, 10);
+        screen.insert_text("hello world");
+        screen.draw().unwrap();
+        let row = find_row(&mut screen, "hello world");
+        let x = PAD + PROMPT_EDGE + PROMPT_PAD as u16;
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let press = |screen: &mut Screen, column: u16| {
+            screen.mouse(mouse(MouseEventKind::Down(MouseButton::Left), column));
+            screen.mouse(mouse(MouseEventKind::Up(MouseButton::Left), column));
+        };
+        press(&mut screen, x + 8);
+        assert_eq!(screen.copied(), None, "one click is no selection");
+        press(&mut screen, x + 8);
+        assert_eq!(screen.copied(), Some("world"));
+        press(&mut screen, x + 8);
+        assert_eq!(screen.copied(), Some("hello world"));
+    }
+
     /// A click is no selection: the cell under the pointer is not copied, and
     /// the clipboard is not touched.
     #[test]
@@ -6589,8 +6832,10 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle} is not on screen"))
     }
 
-    /// A click at a cell: down and up in the same one.
+    /// A click at a cell: down and up in the same one, long after the last —
+    /// no second press of a double click.
     fn click(screen: &mut Screen, row: u16, column: u16) {
+        screen.click = None;
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
