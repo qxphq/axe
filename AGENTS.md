@@ -532,6 +532,10 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+`rust-toolchain.toml` pins the compiler and its `rustfmt`/`clippy`: rustup
+reads it in the checkout, and CI installs the same one, so a new lint lands
+on both in the same bump rather than on whichever runner updated first.
+
 No test reads the terminal it runs in: an agent's shell keeps stdin open, so a
 test that waited for its end would hang the gate. Read input through a reader
 the test supplies. `clippy.toml` holds these rules as lint errors: no

@@ -1,0 +1,7 @@
+# The compiler the gate runs: `rustup` reads this file in the checkout, so the
+# local clippy and CI's are the same one. Bump it deliberately, not on a
+# runner's release schedule — a new clippy lint otherwise fails a push the
+# local gate passed.
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]
