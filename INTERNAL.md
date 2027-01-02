@@ -37,7 +37,8 @@ whole command. A viewport scrolled back holds the rows it shows while text
 arrives; the row above the prompt box counts what came in since (`↓ N new ·
 Ctrl+End`), and Ctrl+End takes the viewport down to the newest row. The
 prompt box answers the mouse the same way: a drag selects and copies what is
-typed there, and a click puts the cursor where it landed. A copy goes to the
+typed there, a click puts the cursor where it landed, and a middle click
+pastes the host's selection there. A copy goes to the
 terminal itself as OSC 52 and to the first clipboard tool that takes it
 (tmux, wl-copy, xclip, xsel, pbcopy); inside
 tmux the sequence goes out plain and in a DCS passthrough, so it lands

@@ -429,7 +429,7 @@ def main():
             "An argument starting with ! is sent as tmux keys, not as a turn; "
             "@resize:COLSxROWS resizes the pane like a terminal does; "
             "@wheel:up|down:COL:ROW is a wheel notch over that cell; "
-            "@mouse:down|drag|up:COL:ROW sends a mouse event (0-based); "
+            "@mouse:down|drag|up|middle:COL:ROW sends a mouse event (0-based); "
             "@buffer:TEXT sets the tmux buffer, the host selection Alt+Q asks for; "
             "@signal:TERM|INT|HUP sends that signal to the pane's axe (tmux only)."
         ),
@@ -541,9 +541,15 @@ def main():
                 tmux.send_keys(arg[1:].split())
             elif arg.startswith("@mouse:"):
                 # A mouse event, as the SGR bytes a pane reads: press, drag or
-                # release of the left button, at a 0-based column and row.
-                kind, column, row = arg[len("@mouse:"):].split(":")
-                buttons = {"down": (0, "M"), "drag": (32, "M"), "up": (0, "m")}
+                # release of the left button, or a middle press, at a 0-based
+                # column and row.
+                kind, column, row = arg[len("@mouse:") :].split(":")
+                buttons = {
+                    "down": (0, "M"),
+                    "drag": (32, "M"),
+                    "up": (0, "m"),
+                    "middle": (1, "M"),
+                }
                 extra, mark = buttons[kind]
                 bytes_ = f"\x1b[<{extra};{int(column) + 1};{int(row) + 1}{mark}"
                 tmux.send_bytes(bytes_)

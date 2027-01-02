@@ -163,7 +163,8 @@ invariants a change must not break.
     click or Esc puts it away. There is no modal and no dimmed screen.
     The prompt box answers the mouse the same way the transcript does: a drag
     selects the line being typed — the covered cells reversed, the release
-    copied and left for `Alt+Q` — and a click puts the cursor where it landed.
+    copied and left for `Alt+Q` — a click puts the cursor where it landed, and
+    a middle click pastes the host's selection there.
     A drag covers the chars its cells cross, whichever way it went; a cell past
     a row's last char is the row's end, the break that ends it. The span is
     char indices into the line, so it survives a rewrap, and an edit to the

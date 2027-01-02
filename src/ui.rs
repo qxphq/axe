@@ -2131,8 +2131,9 @@ impl Screen {
     /// A mouse event. The wheel scrolls the transcript, a drag selects the rows
     /// it crosses and copies them on release, a click opens what a row
     /// carries. The same over the prompt box selects and copies the line being
-    /// typed, a click there putting the cursor where it landed. Shift+drag is
-    /// the host's selection, not axe's, so it only drops axe's.
+    /// typed, a click there putting the cursor where it landed, and a middle
+    /// click pasting the host's selection there. Shift+drag is the host's
+    /// selection, not axe's, so it only drops axe's.
     pub fn mouse(&mut self, mouse: MouseEvent) {
         // The frame is not a widget: the mouse is the transcript's — save the
         // prompt box, whose cells are the line being typed.
@@ -2263,6 +2264,25 @@ impl Screen {
                     self.drop_selection();
                 }
                 self.dirty = true;
+            }
+            MouseEventKind::Down(MouseButton::Middle) => {
+                // X11's middle click pastes the host's selection where it
+                // landed: the text joins the line at the click, as if typed
+                // there.
+                let Some(at) = prompt_at(self, mouse.row, mouse.column) else {
+                    return;
+                };
+                // A test screen has no clipboard, and must not reach one.
+                if !matches!(self.term, Term::Real { .. }) {
+                    return;
+                }
+                let Some(text) = crate::clip::selection() else {
+                    return;
+                };
+                self.drop_selection();
+                self.pdrag = None;
+                self.ed.cursor = at.0;
+                self.insert_text(&text);
             }
             _ => {}
         }
