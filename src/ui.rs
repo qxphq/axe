@@ -3343,10 +3343,7 @@ fn word_cols(line: &Line<'static>, col: usize, line_wide: bool) -> Option<(usize
         (0, text.trim_end().chars().count())
     } else {
         // The char the cell covers; a cell past the row's end is its last one.
-        let i = starts
-            .iter()
-            .position(|&s| s > col)
-            .map_or(starts.len(), |i| i);
+        let i = starts.iter().position(|&s| s > col).unwrap_or(starts.len());
         token_span(&text, i.saturating_sub(1))
     };
     (lo < hi).then(|| (starts[lo], starts[hi - 1]))

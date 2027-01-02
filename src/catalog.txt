@@ -3933,8 +3933,6 @@ m	nano-gpt	openuncensored/deepseek-rsi	125	-	0
 m	nano-gpt	openuncensored/deepseek-rsi:thinking	124	-	0
 m	nano-gpt	openuncensored/deepseek-v4.1-flash-1214-uncensored	125	-	0
 m	nano-gpt	openuncensored/deepseek-v4.1-flash-1214-uncensored:thinking	125	-	0
-m	nano-gpt	openuncensored/inkling-2-mini-uncensored	125	-	0
-m	nano-gpt	openuncensored/inkling-2-small-uncensored	125	-	0
 m	nano-gpt	openuncensored/muse-glimmer-1.5-30b-uncensored	124	-	0
 m	nano-gpt	openuncensored/nemochonk-nano-95b-a7b-uncensored	124	-	0
 m	nano-gpt	orca/orcacyber-ergo-1.0	124	-	0
