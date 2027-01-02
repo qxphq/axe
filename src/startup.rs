@@ -18,7 +18,7 @@ use crate::http;
 use crate::mcp;
 use crate::prompt::system_with_instructions;
 use crate::render::Paint;
-use crate::repl::{self, choose, narrow, Event};
+use crate::repl::{self, choose, narrow, Chooser, Event};
 use crate::sandbox;
 use crate::sessions;
 use crate::skills;
@@ -1013,9 +1013,18 @@ pub(crate) fn add(
         .iter()
         .map(|(key, row)| (key.to_string(), row.to_string()))
         .collect();
-    let picked = choose(screen, rx, "Add a provider", "narrow", "", None, |query| {
-        narrow(&items, query)
-    })?;
+    let picked = choose(
+        screen,
+        rx,
+        &Chooser {
+            title: "Add a provider",
+            verb: "narrow",
+            query: "",
+            on: None,
+            remove: None,
+        },
+        |query| narrow(&items, query),
+    )?;
     let draft = match config::preset(&picked) {
         Some(entry) => Draft::Fixed(picked, entry),
         None => Draft::Typed(config::Endpoint {
@@ -1052,9 +1061,18 @@ pub(crate) fn manage(
         }
         items.push((format!("remove:{name}"), format!("Remove {name}")));
     }
-    let picked = choose(screen, rx, "Providers", "narrow", "", None, |query| {
-        narrow(&items, query)
-    })?;
+    let picked = choose(
+        screen,
+        rx,
+        &Chooser {
+            title: "Providers",
+            verb: "narrow",
+            query: "",
+            on: None,
+            remove: None,
+        },
+        |query| narrow(&items, query),
+    )?;
     // An answer here is in the transcript it was said on; there is nothing to
     // keep for a screen that is still up.
     let mut said = StartLog::default();
@@ -1085,10 +1103,13 @@ pub(crate) fn manage(
             let answer = choose(
                 screen,
                 rx,
-                &format!("Remove {name}?"),
-                "narrow",
-                "",
-                None,
+                &Chooser {
+                    title: &format!("Remove {name}?"),
+                    verb: "narrow",
+                    query: "",
+                    on: None,
+                    remove: None,
+                },
                 |q| narrow(&confirm, q),
             )?;
             if answer != "remove" {
@@ -1209,10 +1230,13 @@ fn settle(
                 let answer = choose(
                     screen,
                     rx,
-                    &format!("{name} did not answer"),
-                    "narrow",
-                    "",
-                    None,
+                    &Chooser {
+                        title: &format!("{name} did not answer"),
+                        verb: "narrow",
+                        query: "",
+                        on: None,
+                        remove: None,
+                    },
                     |q| narrow(&options, q),
                 )?;
                 match answer.as_str() {

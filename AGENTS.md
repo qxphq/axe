@@ -352,9 +352,9 @@ invariants a change must not break.
   prompt history file `Up` and Ctrl+R walk, and `default.json`, the model and
   the `provider/id` thinking levels a directory without a selection follows.
 - `sessions.rs` — meta sidecar and append-only JSONL body per session; listing,
-  search, system gzip for old bodies, UTC stamp, the compaction marker a body
-  continues from, and the `role: "subagent"` records the loader keeps out of
-  the request and hands to replay.
+  search, removal (meta and body alike), system gzip for old bodies, UTC stamp,
+  the compaction marker a body continues from, and the `role: "subagent"`
+  records the loader keeps out of the request and hands to replay.
 - `tools.rs` — tool registry, schemas, generated prompt, local tools, `bg`'s
   task registry (a task is a child the turn does not wait for — `bg start`, or
   a `bash` call past its wait — which `bg check` polls; confined when it

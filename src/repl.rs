@@ -27,6 +27,8 @@ pub(crate) enum Input {
     Explore,
     /// Enter on a chooser: the selected row.
     Menu(usize),
+    /// Delete on a chooser: the caller deletes the selected row.
+    Delete,
     /// Esc on a chooser.
     Cancel,
     /// Ctrl-C: the prompt settled a line and dropped it. The line itself is on
@@ -373,6 +375,7 @@ pub(crate) fn readline(
                     screen.repaint();
                 }
                 ui::Action::MenuAccept => return Some(Input::Menu(screen.menu_selected())),
+                ui::Action::MenuDelete => return Some(Input::Delete),
                 ui::Action::MenuCancel => {
                     // The list stays in the transcript: a chooser that closes
                     // must not leave blank rows where it was. The query goes
@@ -421,44 +424,95 @@ pub(crate) fn narrow(items: &[(String, String)], query: &str) -> Vec<(String, St
         .collect()
 }
 
+/// What a chooser does with a row Delete asks it to remove: `Ok` when it is
+/// gone, `Err` with the words the transcript shows otherwise.
+pub(crate) type Remove<'a> = &'a dyn Fn(&str) -> Result<(), String>;
+
+/// A chooser's own words: what it is called, what typing does to it, the query
+/// it opens with, the key its marker starts on — the session already in use, so
+/// the list opens where the session is — and what Delete removes, when the
+/// chooser removes anything at all.
+pub(crate) struct Chooser<'a> {
+    pub title: &'a str,
+    /// What typing does: `/model` narrows a list, `/sessions` searches one.
+    pub verb: &'a str,
+    pub query: &'a str,
+    pub on: Option<&'a str>,
+    pub remove: Option<Remove<'a>>,
+}
+
 /// Walk a chooser until Enter, Esc or the end of input: the arrows move, a
 /// typed line narrows the list, Enter takes a row. `find` answers a query with
 /// the rows to offer, as (key, row) — the key is what Enter is worth, the row
-/// what the screen draws — and `on` is the key the marker starts on, so a
-/// chooser opens where the session already is. `verb` is what typing does:
-/// `/model` narrows a list, `/sessions` searches one.
+/// what the screen draws.
 pub(crate) fn choose(
     screen: &mut ui::Screen,
     rx: &Receiver<Event>,
-    title: &str,
-    verb: &str,
-    query: &str,
-    on: Option<&str>,
+    opts: &Chooser<'_>,
     find: impl Fn(&str) -> Vec<(String, String)>,
 ) -> Option<String> {
+    let Chooser {
+        title,
+        verb,
+        query,
+        on,
+        remove,
+    } = *opts;
     let mut query = query.trim().to_string();
+    // The row the marker stood on when a Delete took a row away, so a run of
+    // deletions walks the list instead of jumping back to its top.
+    let mut keep: Option<usize> = None;
     loop {
         let found = find(&query);
         if found.is_empty() {
+            if query.is_empty() && remove.is_some() {
+                // The last row was deleted: there is nothing left to choose.
+                screen.clear_menu(false);
+                screen.output(&format!("no {} left\n", title.to_lowercase()));
+                return None;
+            }
             // The header is prose for a title; the sentence needs it lower.
             screen.output(&format!("no {} match {query:?}\n", title.to_lowercase()));
             query.clear();
             continue;
         }
         let rows: Vec<String> = found.iter().map(|(_, row)| row.clone()).collect();
-        let header = if query.is_empty() {
-            format!("{title} (↑↓ · Enter; type to {verb}; Esc)")
+        let del = if remove.is_some() {
+            " · Del removes"
         } else {
-            format!("{title} matching {query:?} (↑↓ · Enter; type to refine; Esc)")
+            ""
+        };
+        let header = if query.is_empty() {
+            format!("{title} (↑↓ · Enter; type to {verb}{del}; Esc)")
+        } else {
+            format!("{title} matching {query:?} (↑↓ · Enter; type to refine{del}; Esc)")
         };
         screen.set_menu(&header, rows, false);
-        if let Some(at) = on.and_then(|key| found.iter().position(|(k, _)| k == key)) {
+        if let Some(at) = on
+            .and_then(|key| found.iter().position(|(k, _)| k == key))
+            .or(keep)
+        {
             screen.menu_select(at);
         }
         match readline(screen, rx, &mut |_| {}) {
             Some(Input::Menu(at)) => {
                 screen.clear_menu(false);
                 return found.get(at).map(|(key, _)| key.clone());
+            }
+            Some(Input::Delete) => {
+                // The chooser stays open and lists what is left, so a run of
+                // deletions takes one key each, the marker staying on the row
+                // that took the deleted row's place.
+                keep = Some(screen.menu_selected());
+                if let Some(remove) = remove {
+                    if let Some((key, _)) = found.get(screen.menu_selected()) {
+                        match remove(key) {
+                            Ok(()) => screen.output(&format!("◦ Deleted {key}\n")),
+                            Err(e) => screen.error(&format!("axe: {e}\n")),
+                        }
+                    }
+                }
+                continue;
             }
             Some(Input::Cancel) | None => {
                 screen.clear_menu(true);
@@ -533,6 +587,7 @@ mod tests {
 
     use crate::turn::Queue;
     use crate::ui;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn a_chooser_query_narrows_by_spec_not_by_row() {
@@ -563,6 +618,48 @@ mod tests {
         // The context window is drawn, not searched.
         assert!(keys("ctx").is_empty());
         assert!(keys("open/code").is_empty());
+    }
+
+    /// Delete takes the row the marker stands on, the marker stays where it
+    /// was so the next Delete takes the row that replaced it, and the chooser
+    /// closes once the last row is gone rather than searching an empty list.
+    #[test]
+    fn a_delete_walks_the_chooser_and_closes_it_when_the_list_empties() {
+        let rows = std::cell::RefCell::new(vec!["a".to_string(), "b".into(), "c".into()]);
+        let removed = std::cell::RefCell::new(Vec::new());
+        let erase = |id: &str| -> Result<(), String> {
+            removed.borrow_mut().push(id.to_string());
+            rows.borrow_mut().retain(|row| row != id);
+            Ok(())
+        };
+        let (tx, rx) = mpsc::channel();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        tx.send(key(KeyCode::Down)).unwrap();
+        tx.send(key(KeyCode::Delete)).unwrap();
+        tx.send(key(KeyCode::Delete)).unwrap();
+        tx.send(key(KeyCode::Delete)).unwrap();
+        let mut screen = ui::Screen::test_screen(40, 14);
+        let picked = choose(
+            &mut screen,
+            &rx,
+            &Chooser {
+                title: "Rows",
+                verb: "search",
+                query: "",
+                on: None,
+                remove: Some(&erase),
+            },
+            |_| {
+                rows.borrow()
+                    .iter()
+                    .map(|row| (row.clone(), row.clone()))
+                    .collect()
+            },
+        );
+        assert!(picked.is_none(), "nothing was left to pick");
+        assert_eq!(*removed.borrow(), vec!["b", "c", "a"]);
+        assert!(rows.borrow().is_empty());
+        assert!(!screen.menu_open(), "the chooser closed with its last row");
     }
 
     #[test]

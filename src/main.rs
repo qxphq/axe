@@ -50,8 +50,8 @@ use render::{
     shell_echo, shell_rows, shell_status, Row,
 };
 use repl::{
-    choose, narrow, pump, readline, recall_lines, show_queue, spawn_keys, take_back, Event, Input,
-    Pending, Shown,
+    choose, narrow, pump, readline, recall_lines, show_queue, spawn_keys, take_back, Chooser,
+    Event, Input, Pending, Shown,
 };
 use sessions::COMPACT_NOTE;
 use startup::{
@@ -728,7 +728,7 @@ const HELP: &str = "/model [id]        list the models, or switch to one for thi
                     /thinking [level]  show the current and available levels, or set one\n\
                     /thinking -g [level]  show or set the level new directories start with\n\
                     /thoughts          show or hide the model's reasoning\n\
-                    /sessions [query]  list, search and resume sessions\n\
+                    /sessions [query]  list, search and resume sessions; Del deletes\n\
                     /compact           replace the history with a summary of itself\n\
                     /compact --at N    compact on its own at N tokens (0 clears it)\n\
                     /skills            list the skills and where they came from\n\
@@ -907,6 +907,9 @@ impl Session {
                             self.startup.clear();
                             continue;
                         }
+                        // No chooser is open here: the startup list closes the
+                        // moment a key is typed, so a Delete has nothing to take.
+                        Some(Input::Delete) => continue,
                         // Ctrl-C: the line is gone from the prompt and stays a
                         // history step, so it is remembered where the next
                         // start reads it from.
@@ -1346,10 +1349,13 @@ impl Session {
                 let picked = choose(
                     screen,
                     rx,
-                    "Thinking levels for this model",
-                    "narrow",
-                    "",
-                    None,
+                    &Chooser {
+                        title: "Thinking levels for this model",
+                        verb: "narrow",
+                        query: "",
+                        on: None,
+                        remove: None,
+                    },
                     |query| narrow(&items, query),
                 );
                 let chosen = picked
@@ -1723,11 +1729,42 @@ impl Session {
             return;
         }
         // The bodies are read once for the whole chooser: every submitted
-        // query searches the same corpus.
+        // query searches the same corpus, whose hits name the rows it was
+        // built from.
         let corpus = sessions::Corpus::new(&self.state.cwd, &metas);
-        let Some(id) = choose(screen, rx, "Sessions", "search", query, None, |query| {
-            hit_rows(&metas, corpus.search(query))
-        }) else {
+        // What Delete took out: the corpus still holds it, so the hits it
+        // answers with are filtered here.
+        let gone = std::cell::RefCell::new(Vec::<String>::new());
+        // The live session is the one being written: it is not the chooser's
+        // to remove.
+        let live = self.sid.clone();
+        let cwd = &self.state.cwd;
+        let erase = |id: &str| -> Result<(), String> {
+            if id == live {
+                return Err("the live session cannot be deleted".to_string());
+            }
+            sessions::remove(cwd, id)?;
+            gone.borrow_mut().push(id.to_string());
+            Ok(())
+        };
+        let Some(id) = choose(
+            screen,
+            rx,
+            &Chooser {
+                title: "Sessions",
+                verb: "search",
+                query,
+                on: None,
+                remove: Some(&erase),
+            },
+            |query| {
+                let gone = gone.borrow();
+                hit_rows(&metas, corpus.search(query))
+                    .into_iter()
+                    .filter(|(id, _)| !gone.contains(id))
+                    .collect()
+            },
+        ) else {
             return;
         };
         if let Err(e) = self.resume(&id, Some(screen)) {
@@ -1764,9 +1801,18 @@ impl Session {
             Scope::Global => "Default model",
         };
         let on = self.spec();
-        let Some(picked) = choose(screen, rx, header, "narrow", query, Some(&on), |query| {
-            narrow(&items, query)
-        }) else {
+        let Some(picked) = choose(
+            screen,
+            rx,
+            &Chooser {
+                title: header,
+                verb: "narrow",
+                query,
+                on: Some(&on),
+                remove: None,
+            },
+            |query| narrow(&items, query),
+        ) else {
             return;
         };
         let Some((provider, id)) = find(&self.providers, &picked) else {
@@ -3052,7 +3098,10 @@ impl TurnState {
             // A chooser only exists while idle. Alt+Q asks the host, which the
             // turn owns nothing of, so a selection still lands in the prompt.
             ui::Action::Quote => clip::quote(screen),
-            ui::Action::MenuStep(_) | ui::Action::MenuAccept | ui::Action::MenuCancel => {}
+            ui::Action::MenuStep(_)
+            | ui::Action::MenuAccept
+            | ui::Action::MenuCancel
+            | ui::Action::MenuDelete => {}
             // Ctrl-C during a turn settles the line as a history step too: the
             // screen holds it, and the session writes it when the turn ends.
             ui::Action::Dropped => {}
@@ -6195,6 +6244,48 @@ mod tests {
                 rows.iter().any(|row| row.contains("working directory")),
                 "{rows:?}"
             );
+        });
+    }
+
+    /// Delete in `/sessions` takes the row it stands on off disk and out of
+    /// the list, refuses the session that is running, and the chooser goes on
+    /// listing what is left.
+    #[test]
+    fn deleting_removes_the_row_it_stands_on_and_refuses_the_live_session() {
+        crate::state::testenv::home("main-browse-delete", |home| {
+            let cwd = home.join("work");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let dir = sessions::dir(&cwd).unwrap();
+            // Rows come newest id first: bbb222 is the one a Delete lands on.
+            stored_session(&dir, "aaa111", "the live one", "shared needle");
+            stored_session(&dir, "bbb222", "the other one", "shared needle");
+            let (tx, rx) = events();
+            tx.send(down(KeyCode::Delete)).unwrap();
+            tx.send(down(KeyCode::Delete)).unwrap();
+            tx.send(down(KeyCode::Esc)).unwrap();
+            let mut session = bare_session();
+            session.sid = "aaa111".into();
+            session.state.cwd = cwd.clone();
+            session.store = Some(Store::fresh(dir.clone(), "aaa111"));
+            let mut screen = ui::Screen::test_screen(80, 24);
+            session.browse_sessions(&mut screen, &rx, "");
+            let rows = screen.transcript();
+            assert!(
+                rows.iter().any(|row| row.contains("Deleted bbb222")),
+                "{rows:?}"
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("the live session cannot be deleted")),
+                "{rows:?}"
+            );
+            // The deleted one is off disk and out of the listing; the live one
+            // is still what it was.
+            let left: Vec<String> = sessions::list(&cwd).into_iter().map(|m| m.id).collect();
+            assert_eq!(left, vec!["aaa111".to_string()]);
+            assert!(!dir.join("bbb222.jsonl").exists());
+            assert!(!dir.join("bbb222.json").exists());
+            assert!(!screen.menu_open(), "Esc closed the chooser");
         });
     }
 

@@ -282,6 +282,11 @@ child session's answer and trace are logged beside its call as a
 generated after the first answer, falling back to the first request. A session
 belongs to one running axe: selection is last-write-wins.
 
+`/sessions` opens on the list, typing searches it, and Del removes the row it
+stands on — its meta and its body from disk, the marker staying where it was
+so a run of deletes walks the list. The session running is not removable, and
+the chooser closes once its last row is gone.
+
 `/compact` replaces the history with a summary, and so does axe on its own when
 the request plus its reserve would cross the window — the reserve is 16384
 tokens or the provider's `max_tokens`, whichever is larger, capped at half the

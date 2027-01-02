@@ -60,6 +60,28 @@ fn gz_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.jsonl.gz"))
 }
 
+/// Remove a session: its meta and its body, plain or archived. The id is a
+/// file name, so only the shape `session_id` produces may pass.
+pub fn remove(cwd: &Path, id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("not a session id: {id}"));
+    }
+    let Some(dir) = dir(cwd) else {
+        return Err("no working directory to keep sessions in".to_string());
+    };
+    // The bodies go first and the meta last: the meta is what makes a session
+    // exist to the listing, so a failure part way leaves a session that still
+    // reads as there rather than one whose meta names a body that is gone.
+    for path in [log_path(&dir, id), gz_path(&dir, id), meta_path(&dir, id)] {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {}: {e}", path.display())),
+        }
+    }
+    Ok(())
+}
+
 /// Ids name files, so only the shape `session_id` produces may pass.
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -843,6 +865,40 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert!(warnings.is_empty(), "{warnings:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a session takes its meta and its body alike: nothing is left
+    /// for the listing to find, and a body it never wrote is no error.
+    #[test]
+    fn removing_a_session_takes_the_meta_and_the_body() {
+        let cwd = std::env::temp_dir().join(format!("axe-test-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cwd);
+        let dir = dir(&cwd).unwrap();
+        let mut meta = Meta::new("aa11");
+        meta.title = "Gone".into();
+        meta.save(&dir).unwrap();
+        let mut log = Log::open(&dir, "aa11").unwrap();
+        log.append(&json!({ "role": "user", "content": "hello" }))
+            .unwrap();
+        let mut keep = Meta::new("bb22");
+        keep.title = "Stays".into();
+        keep.save(&dir).unwrap();
+        remove(&cwd, "aa11").unwrap();
+        let left = list(&cwd);
+        assert_eq!(
+            left.len(),
+            1,
+            "{:?}",
+            left.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
+        assert_eq!(left[0].id, "bb22");
+        assert!(!meta_path(&dir, "aa11").exists());
+        assert!(!log_path(&dir, "aa11").exists());
+        // A session already gone is gone, not an error; an id that names no
+        // session of this shape is refused.
+        remove(&cwd, "aa11").unwrap();
+        assert!(remove(&cwd, "../x").is_err());
+        let _ = std::fs::remove_dir_all(&cwd);
     }
 
     #[test]

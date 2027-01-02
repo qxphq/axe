@@ -194,6 +194,8 @@ pub enum Action {
     MenuStep(isize),
     /// Enter on an empty line with a chooser open.
     MenuAccept,
+    /// Delete on a chooser: the caller removes the row it stands on.
+    MenuDelete,
     /// Ctrl-C: the line is settled without being submitted. It is on the
     /// screen for the caller to write (`Screen::take_dropped`); nothing is
     /// echoed and no turn follows.
@@ -1168,6 +1170,11 @@ impl Screen {
             KeyCode::Esc if self.menu.is_some() => return Action::MenuCancel,
             KeyCode::Enter if self.menu_active() && self.ed.buf.is_empty() => {
                 return Action::MenuAccept
+            }
+            // Delete belongs to the chooser only while no query is being
+            // typed: a query's own Delete edits the line, never a row.
+            KeyCode::Delete if self.menu_active() && self.ed.buf.is_empty() => {
+                return Action::MenuDelete
             }
             // Esc closes a detail that a click opened, before it is anything
             // else: it belongs to the row, not to the turn.
@@ -5066,6 +5073,25 @@ mod tests {
         assert!(matches!(
             screen.apply_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             Action::MenuAccept
+        ));
+        // Delete is the chooser's while it is open and no query is typed, and
+        // the line's otherwise: forward-deleting a query edits the query.
+        assert!(matches!(
+            screen.apply_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE)),
+            Action::MenuDelete
+        ));
+        screen.insert_text("ab");
+        screen.apply_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        assert!(!matches!(
+            screen.apply_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE)),
+            Action::MenuDelete
+        ));
+        assert_eq!(screen.take(), "b");
+        screen.clear_menu(true);
+        screen.clear_menu(true);
+        assert!(!matches!(
+            screen.apply_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE)),
+            Action::MenuDelete
         ));
     }
 
